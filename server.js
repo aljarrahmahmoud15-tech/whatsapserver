@@ -2646,26 +2646,33 @@ async function notifyOfficialGroupInsufficientAcceptanceBalance({ groupId, sourc
   }
 }
 const cancellationPartyNotificationInFlight = new Set();
-async function notifyOrderCancellationParty({ order, recipient, role, reason = "producer_thumb_removed" }) {
+async function notifyOrderCancellationParty({ order, recipient, role, reason = "producer_thumb_removed", settlementReversed = true, recordType = "order" }) {
   const phone = phoneWithCountry(recipient?.phone);
   const orderId = Number(order?.id || 0);
-  const orderNo = Number(order?.order_no || 0);
-  if (!orderId || !orderNo || !recipient?.id || !isValidJordanPhone(phone)) return { status: "invalid" };
-  const normalizedRole = role === "executor" ? "executor" : "producer";
-  const idempotencyKey = `ORDER-CANCEL-NOTICE-${orderId}-${normalizedRole}`;
+  const orderNo = Number(order?.order_no || order?.public_trip_no || 0);
+  if (role !== "executor") return { status: "suppressed", reason: "captain_only" };
+  if (!orderId || !recipient?.id || !isValidJordanPhone(phone)) return { status: "invalid" };
+  const normalizedRole = "executor";
+  const recordScope = recordType === "candidate" ? "CANDIDATE-" : "";
+  const idempotencyKey = recordType === "candidate"
+    ? `ORDER-CANCEL-NOTICE-CANDIDATE-${orderId}-${normalizedRole}`
+    : `ORDER-CANCEL-NOTICE-${orderId}-${normalizedRole}`;
   if (cancellationPartyNotificationInFlight.has(idempotencyKey)) return { status: "already_in_flight", idempotencyKey };
-  const title = "إلغاء الرحلة وعكس التسوية";
+  const title = settlementReversed ? "إلغاء الرحلة وعكس التسوية" : "إلغاء الطلب قبل التسوية";
   const reasonText = reason === "producer_thumb_removed"
-    ? "بسبب إزالة علامة الإعجاب من الكابتن المنزّل"
-    : "بناءً على إلغاء الرحلة من المالك";
-  const message = normalizedRole === "executor"
+    ? (settlementReversed ? "بسبب إزالة علامة الإعجاب من الكابتن المنزّل" : "بعد إلغاء الطلب من صاحبه")
+    : "بناءً على قرار المالك";
+  const orderLabel = orderNo > 0 ? ` رقم #${orderNo}` : "";
+  const message = settlementReversed
     ? `تم إلغاء الرحلة رقم #${orderNo} ${reasonText}، وتمت إعادة العمولة إلى رصيدك.`
-    : `تم إلغاء الرحلة رقم #${orderNo} ${reasonText}، وتم عكس التسوية المالية وإعادة العملية إلى ما قبل التثبيت.`;
+    : `تم إلغاء الطلب${orderLabel} ${reasonText} قبل التثبيت؛ لا توجد تسوية مالية أو عمولة على هذا الطلب.`;
+  const sourceMessageId = order.accepted_message_id || order.pending_message_id || order.source_message_id || null;
+  const notificationEvent = settlementReversed ? "order.cancellation.reversal.executor" : "order.cancellation.pending.executor";
   const existing = db.prepare("SELECT id,delivery_status,message_id FROM notifications WHERE idempotency_key=? LIMIT 1").get(idempotencyKey);
   if (existing?.delivery_status === "sent" || existing?.delivery_status === "uncertain") return { status: "already_sent", notificationId: existing.id, messageId: existing.message_id || null };
   const row = existing
     ? { lastInsertRowid: existing.id }
-    : db.prepare("INSERT OR IGNORE INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key,created_at) VALUES(?,'captain',?,?,?,'pending',?,?,?)").run(phone, `order.cancellation.reversal.${normalizedRole}`, title, message, order.accepted_message_id || null, idempotencyKey, now());
+    : db.prepare("INSERT OR IGNORE INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key,created_at) VALUES(?,'captain',?,?,?,'pending',?,?,?)").run(phone, notificationEvent, title, message, sourceMessageId, idempotencyKey, now());
   const notificationId = row.lastInsertRowid || existing?.id;
   if (!notificationId) return { status: "duplicate" };
   cancellationPartyNotificationInFlight.add(idempotencyKey);
@@ -2675,22 +2682,28 @@ async function notifyOrderCancellationParty({ order, recipient, role, reason = "
     const deliveryStatus = result.status === "sent" ? "sent" : result.status === "uncertain" ? "uncertain" : "failed";
     const messageId = serializedMessageId(result?.message) || result?.message?.id?._serialized || result?.message?.id?.id || result?.messageId || null;
     db.prepare("UPDATE notifications SET delivery_status=?,message_id=? WHERE id=?").run(deliveryStatus, messageId, notificationId);
-    audit(`order.cancellation.reversal_notification.${normalizedRole}`, "user", recipient.id, { orderId, orderNo, reason, deliveryStatus, idempotencyKey });
+    audit(notificationEvent, "user", recipient.id, { orderId, orderNo: orderNo || null, reason, recordScope, deliveryStatus, idempotencyKey, groupNotification: false });
     return { status: deliveryStatus, notificationId, messageId };
   } catch (error) {
     db.prepare("UPDATE notifications SET delivery_status='failed' WHERE id=?").run(notificationId);
-    audit(`order.cancellation.reversal_notification_failed.${normalizedRole}`, "user", recipient.id, { orderId, orderNo, reason, error: String(error?.message || error).slice(0, 180), idempotencyKey });
+    audit(`${notificationEvent}.failed`, "user", recipient.id, { orderId, orderNo: orderNo || null, reason, error: String(error?.message || error).slice(0, 180), idempotencyKey, groupNotification: false });
     return { status: "failed", notificationId };
   } finally {
     cancellationPartyNotificationInFlight.delete(idempotencyKey);
   }
 }
-async function notifyOrderCancellationParties({ order, producer, captain, reason = "producer_thumb_removed" }) {
-  const [producerNotice, executorNotice] = await Promise.all([
-    notifyOrderCancellationParty({ order, recipient: producer, role: "producer", reason }),
-    notifyOrderCancellationParty({ order, recipient: captain, role: "executor", reason }),
-  ]);
-  return { producer: producerNotice, executor: executorNotice };
+async function notifyOrderCancellationCaptain({ order, captain, reason = "producer_thumb_removed", settlementReversed = true, recordType = "order" }) {
+  return notifyOrderCancellationParty({ order, recipient: captain, role: "executor", reason, settlementReversed, recordType });
+}
+async function notifyPendingOrderCancellationCaptain({ candidate, acceptance, reason = "producer_thumb_removed" }) {
+  const captainId = Number(acceptance?.captain_user_id || candidate?.pending_captain_user_id || 0);
+  const captain = captainId ? db.prepare("SELECT * FROM users WHERE id=? LIMIT 1").get(captainId) : null;
+  const candidateNotice = {
+    ...candidate,
+    order_no: candidate?.public_trip_no || null,
+    accepted_message_id: acceptance?.acceptance_message_id || candidate?.pending_message_id || null,
+  };
+  return notifyOrderCancellationCaptain({ order: candidateNotice, captain, reason, settlementReversed: false, recordType: "candidate" });
 }
 async function deleteAcceptanceMessagesForInsufficientBalance({ groupId, messageId, message, providedMessageIdCandidates, reason, candidateId, captainId, candidateSourceMessageId, balanceCents, requiredCents }) {
   const targetGroupId = String(groupId || "").trim();
@@ -4042,8 +4055,8 @@ const OWNER_NOTIFICATION_DEFINITIONS = Object.freeze({
   operationsAlerts: { key: "notification_operations_alerts", label: "تنبيهات التشغيل للمالك", defaultValue: true },
   captainStatus: { key: "notification_captain_status", label: "رسائل حالة الكابتن", defaultValue: false },
   balanceAlerts: { key: "notification_balance_alerts", label: "تنبيهات الرصيد للكابتن", defaultValue: true },
-  bookingCards: { key: "notification_booking_cards", label: "بطاقات تثبيت وإلغاء الحجز في القروب الرسمي", defaultValue: true },
-  cancellationCards: { key: "notification_cancellation_cards", label: "بطاقات إلغاء الحجز في القروب الرسمي", defaultValue: true },
+  bookingCards: { key: "notification_booking_cards", label: "بطاقات تثبيت الحجز في القروب الرسمي", defaultValue: true },
+  cancellationCards: { key: "notification_cancellation_cards", label: "إشعار إلغاء خاص بالكابتن فقط؛ بطاقة القروب متوقفة", defaultValue: true },
   captainWelcome: { key: "notification_captain_welcome", label: "ترحيب الكابتن الجديد داخل القروب", defaultValue: true },
   captainAnnouncements: { key: "notification_captain_announcements", label: "إعلانات التشغيل العامة للكباتن", defaultValue: true },
   pendingBookingApproval: { key: "notification_pending_booking_approval", label: "تنبيه الحجز المعلّق للمالك", defaultValue: false },
@@ -8208,23 +8221,8 @@ function observeFinalBookingConfirmationMessage(message) {
   return { orderId: order.id, orderNo, messageId, updated: Boolean(updated.changes) };
 }
 async function sendFinalBookingCancellation(groupId, order = null) {
-  if (!notificationEnabled("cancellationCards")) {
-    audit("notification.order.cancellation_card.suppressed", "order", order?.id || null, { deliveryStatus: "suppressed", reason: "owner_notification_setting_disabled", category: "bookingCards", financialMutation: false });
-    return null;
-  }
-  if (!client || !isOfficialGroupTarget(groupId)) {
-    console.warn(`[WhatsApp] final booking cancellation blocked: official group required target=${String(groupId || "").slice(0, 80)}`);
-    return null;
-  }
-  try {
-    const sent = await sendServer2DirectAtMostOnce(groupId, finalBookingCancellationText(order), undefined, 15000);
-    if (!sent) throw new Error("cancellation message was not acknowledged");
-    return sent;
-  } catch (error) {
-    console.error("[WhatsApp] final booking cancellation not sent:", error.message);
-    void notifyOperations({ event: `order.cancellation_card.failed.${orderTraceKey(groupId)}`, title: "تعذر إرسال بطاقة إلغاء الطلب", lines: [order?.order_no ? `تم إلغاء الحجز #${order.order_no} وعكس تسويته داخل التطبيق، لكن بطاقة القروب لم تصل.` : "تم تسجيل إلغاء الطلب دون حركة مالية، لكن رسالة الإلغاء لم تصل إلى القروب."], ownersOnly: true });
-    return null;
-  }
+  audit("notification.order.cancellation_card.suppressed", "order", order?.id || null, { deliveryStatus: "suppressed", reason: "captain_private_only", category: "cancellationCards", groupNotification: false, financialMutation: false });
+  return null;
 }
 function formatAcceptance(order, captain, producer) {
   return brandedMessage("تم توثيق الرحلة", [
@@ -12695,7 +12693,7 @@ async function handleMessageReactionUnlocked(reaction) {
         return;
       }
       const cancelled = cancelPendingOrderForProducerReaction(sourceCandidate.id, pendingAcceptance.acceptance_message_id, approverPhone, ownerAuthorized);
-      if (cancelled.state === "cancelled") void sendFinalBookingCancellation(target.from).catch(() => null);
+      if (cancelled.state === "cancelled") void notifyPendingOrderCancellationCaptain({ candidate: cancelled.candidate || sourceCandidate, acceptance: cancelled.acceptance, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] private cancellation notice failed:", error.message));
       return;
     }
     const sourceOrder = findEquivalentOrder(target.from, messageId);
@@ -12707,9 +12705,8 @@ async function handleMessageReactionUnlocked(reaction) {
     if (cancelled.state === "cancelled" && cancelled.reversed && cancelled.captain) {
       const captainBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(cancelled.captain.id)?.wallet_cents;
       void enforceCaptainWalletThresholds({ captainId: cancelled.captain.id, balanceCents: captainBalance, reason: "عكس حصة الطلب بعد إلغاء رسالة السعر", reference: `ORDER-${sourceOrder.order_no}-CANCEL` });
-      void notifyOrderCancellationParties({ order: cancelled.order || sourceOrder, producer: cancelled.producer, captain: cancelled.captain, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] cancellation party notices failed:", error.message));
+      void notifyOrderCancellationCaptain({ order: cancelled.order || sourceOrder, captain: cancelled.captain, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] private cancellation notice failed:", error.message));
     }
-    if (cancelled.state === "cancelled") void sendFinalBookingCancellation(target.from, cancelled.order || sourceOrder).catch(() => null);
     return;
   }
   if (targetIsOrderSource) return;
@@ -12724,7 +12721,7 @@ async function handleMessageReactionUnlocked(reaction) {
         return;
       }
       const cancelled = cancelPendingOrderForProducerReaction(pendingAcceptance.candidate_id, messageId, approverPhone, ownerAuthorized);
-      if (cancelled.state === "cancelled") void sendFinalBookingCancellation(target.from).catch(() => null);
+      if (cancelled.state === "cancelled") void notifyPendingOrderCancellationCaptain({ candidate: cancelled.candidate, acceptance: cancelled.acceptance, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] private cancellation notice failed:", error.message));
       return;
     }
     const acceptedOrder = findSettledOrderByAcceptanceMessage(target.from, messageId);
@@ -12759,9 +12756,8 @@ async function handleMessageReactionUnlocked(reaction) {
       });
     }
     if (cancelled.state === "cancelled" && cancelled.reversed) {
-      void notifyOrderCancellationParties({ order: cancelled.order || acceptedOrder, producer: cancelled.producer, captain: cancelled.captain, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] cancellation party notices failed:", error.message));
+      void notifyOrderCancellationCaptain({ order: cancelled.order || acceptedOrder, captain: cancelled.captain, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] private cancellation notice failed:", error.message));
     }
-    if (cancelled.state === "cancelled") void sendFinalBookingCancellation(target.from, cancelled.order || acceptedOrder).catch(() => null);
     return;
   }
   if (removedThumb) {
@@ -12774,7 +12770,7 @@ async function handleMessageReactionUnlocked(reaction) {
       const ownerAuthorized = removedThumbActorRole === "owner";
       if (!producer || (!captainAuthorized && !producerAuthorized && !ownerAuthorized) || isBlockedPhone(approverPhone)) return;
       const cancelled = cancelPendingOrderForProducerReaction(acceptance.candidate_id, messageId, approverPhone, ownerAuthorized, producerAuthorized);
-      if (cancelled.state === "cancelled") void sendFinalBookingCancellation(target.from).catch(() => null);
+      if (cancelled.state === "cancelled") void notifyPendingOrderCancellationCaptain({ candidate: cancelled.candidate, acceptance: cancelled.acceptance, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] private cancellation notice failed:", error.message));
       return;
     }
     const order = findSettledOrderByAcceptanceMessage(target.from, messageId);
@@ -12836,9 +12832,8 @@ async function handleMessageReactionUnlocked(reaction) {
     if (result.state === "cancelled" && result.reversed && result.producer) {
       const producerBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(result.producer.id)?.wallet_cents;
       void enforceCaptainWalletThresholds({ captainId: result.producer.id, balanceCents: producerBalance, reason: "عكس حصة الطلب بعد إزالة التفاعل", reference: `ORDER-${order.order_no}-CANCEL` });
-      void notifyOrderCancellationParties({ order: result.order || order, producer: result.producer, captain: result.captain, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] cancellation party notices failed:", error.message));
+      void notifyOrderCancellationCaptain({ order: result.order || order, captain: result.captain, reason: "producer_thumb_removed" }).catch((error) => console.warn("[WhatsApp] private cancellation notice failed:", error.message));
     }
-    if (result.state === "cancelled") void sendFinalBookingCancellation(target.from, result.order || order).catch(() => null);
     return;
   }
   let acceptance = findPendingAcceptanceByMessage(target.from, messageId);
@@ -21046,11 +21041,10 @@ app.post("/api/admin/orders/:id/cancel-and-reverse", requireBotWalletOwner, asyn
     if (result.state === "already_reversed") {
       return res.json({ success: true, state: result.state, alreadyReversed: true, financialMutation: false, orderId, message: "الحجز ملغى ومعكوس مسبقًا؛ لم تتكرر الحركة" });
     }
-    const producer = result.order?.producer_user_id ? db.prepare("SELECT * FROM users WHERE id=? LIMIT 1").get(result.order.producer_user_id) : null;
     const captain = result.order?.captain_user_id ? db.prepare("SELECT * FROM users WHERE id=? LIMIT 1").get(result.order.captain_user_id) : null;
-    const partyNotifications = await notifyOrderCancellationParties({ order: result.order, producer, captain, reason: "owner_cancelled" });
-    const message = await sendFinalBookingCancellation(result.order.group_id, result.order);
-    audit("order.cancellation_card.owner_delivery", "order", orderId, { orderNo: result.order.order_no, sent: Boolean(message), messageId: message?.id?._serialized || null, financialMutation: false, synchronizedState: "cancelled_reversed" });
+    const captainNotification = await notifyOrderCancellationCaptain({ order: result.order, captain, reason: "owner_cancelled" });
+    const partyNotifications = { producer: { status: "suppressed", reason: "captain_only_policy" }, executor: captainNotification };
+    audit("order.cancellation_card.suppressed", "order", orderId, { orderNo: result.order.order_no, deliveryStatus: "suppressed", reason: "captain_private_only", groupNotification: false, financialMutation: false, synchronizedState: "cancelled_reversed" });
     res.status(201).json({
       success: true,
       state: result.state,
@@ -21061,8 +21055,9 @@ app.post("/api/admin/orders/:id/cancel-and-reverse", requireBotWalletOwner, asyn
       orderNo: result.order.order_no,
       reversal: result.reversal,
       partyNotifications,
-      groupNotification: message ? "sent" : "failed_or_unavailable",
-      messageId: message?.id?._serialized || null,
+      captainNotification: captainNotification.status,
+      captainMessageId: captainNotification.messageId || null,
+      groupNotification: "suppressed",
     });
   } catch (error) {
     console.error("[OwnerCancellation] failed:", error);

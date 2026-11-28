@@ -14,7 +14,12 @@ assert.match(sendCard, /non_official_group/);
 assert.match(sendCard, /result\.error/);
 assert.match(source, /function isOfficialGroupTarget\(target\)/);
 assert.match(source, /server2_official_group_target_required/);
-assert.match(source, /final booking cancellation blocked: official group required/);
+const cancellationSenderStart = source.indexOf('async function sendFinalBookingCancellation');
+const cancellationSenderEnd = source.indexOf('\nfunction formatAcceptance', cancellationSenderStart);
+const cancellationSender = source.slice(cancellationSenderStart, cancellationSenderEnd);
+assert.match(cancellationSender, /reason: "captain_private_only"/);
+assert.match(cancellationSender, /groupNotification: false/);
+assert.doesNotMatch(cancellationSender, /sendServer2DirectAtMostOnce\(|client\.sendMessage\(/);
 assert.match(source, /isProtectedOwnerIdentity\(phone\) \|\| isBotPhone\(phone\)/);
 
 console.log('bot branding guardrail and captain-only welcome path verified');

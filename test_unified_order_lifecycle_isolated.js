@@ -61,7 +61,7 @@ const state = {
   messages: new Set(),
   confirmations: [],
   cancellations: [],
-  partyNotifications: [],
+  captainNotifications: [],
   reactionSender: PRODUCER,
   lifecycle: [],
 };
@@ -77,7 +77,7 @@ function reset({ archived = false, executorBalance = 5000 } = {}) {
   state.messages = new Set();
   state.confirmations = [];
   state.cancellations = [];
-  state.partyNotifications = [];
+  state.captainNotifications = [];
   state.reactionSender = PRODUCER;
   state.lifecycle = [];
   users.producer.wallet_cents = 0;
@@ -307,7 +307,8 @@ function message(id, body, sender, quoted = null) {
   enforceCaptainWalletThresholds: async () => {},
   sendFinalBookingConfirmation: async (_groupId, details) => { state.confirmations.push(details); return { id: { _serialized: `confirmation-${details.orderNo}` } }; },
   sendFinalBookingCancellation: async () => { state.cancellations.push(true); return { id: { _serialized: "cancellation-1" } }; },
-  notifyOrderCancellationParties: async ({ reason }) => { state.partyNotifications.push(reason); return { producer: { status: "sent" }, executor: { status: "sent" } }; },
+  notifyOrderCancellationCaptain: async ({ order, captain }) => { state.captainNotifications.push({ recordType: "order", orderId: order?.id, captainId: captain?.id }); return { status: "sent" }; },
+  notifyPendingOrderCancellationCaptain: async ({ candidate, acceptance }) => { state.captainNotifications.push({ recordType: "candidate", candidateId: candidate?.id, captainId: Number(acceptance?.captain_user_id || candidate?.pending_captain_user_id || 0) }); return { status: "sent" }; },
   findPendingAcceptanceByMessage: null,
 };
 
@@ -479,7 +480,9 @@ async function approve(doneId = "done-1", approverPhone = PRODUCER) {
   await context.handleMessageReaction({ reaction: "❌", msgId: canonicalMessageId("done-cancel", EXECUTOR) });
   assert.equal(state.candidate.status, "cancelled", "X من صاحب السعر يلغي الطلب المعلق");
   assert.equal(state.ledgers.length, 0, "الإلغاء قبل التسوية لا ينشئ حركات مالية");
-  assert.equal(state.cancellations.length, 1, "الإلغاء يرسل بطاقة واحدة");
+  assert.equal(state.cancellations.length, 0, "إلغاء الطلب المعلق لا يرسل بطاقة إلى القروب");
+  assert.equal(state.captainNotifications.length, 1, "إلغاء الطلب المعلق يرسل إشعارًا خاصًا واحدًا");
+  assert.equal(state.captainNotifications[0].captainId, users.executor.id, "الإشعار الخاص يصل إلى الكابتن المنفذ فقط");
 
   reset();
   await ingestPrice();
@@ -489,7 +492,8 @@ async function approve(doneId = "done-1", approverPhone = PRODUCER) {
   await context.handleMessageReaction({ reaction: "", msgId: canonicalMessageId("done-remove-thumb", EXECUTOR) });
   assert.equal(state.candidate.status, "pending", "إزالة 👍 غير المثبتة بهوية صاحبها لا تلغي الطلب المعلق");
   assert.equal(state.ledgers.length, 0, "إزالة 👍 قبل التسوية لا تنشئ حركات مالية");
-  assert.equal(state.cancellations.length, 0, "لا تُرسل بطاقة إلغاء عند عدم وجود دليل إعجاب من الفاعل");
+  assert.equal(state.cancellations.length, 0, "لا تُرسل بطاقة قروب عند غياب دليل الإعجاب");
+  assert.equal(state.captainNotifications.length, 0, "لا يرسل إشعار خاص عند غياب دليل الإعجاب");
 
   reset();
   await ingestPrice();
@@ -500,7 +504,9 @@ async function approve(doneId = "done-1", approverPhone = PRODUCER) {
   await context.handleMessageReaction({ reaction: "❌", msgId: sourceMessageId });
   assert.equal(state.candidate.status, "cancelled", "❌ على رسالة السعر يلغي القبول المعلق المرتبط بها");
   assert.equal(state.ledgers.length, 0, "إلغاء رسالة السعر قبل التسوية لا ينشئ حركات مالية");
-  assert.equal(state.cancellations.length, 1, "إلغاء رسالة السعر قبل التسوية يرسل بطاقة واحدة");
+  assert.equal(state.cancellations.length, 0, "إلغاء رسالة السعر قبل التسوية لا يرسل بطاقة إلى القروب");
+  assert.equal(state.captainNotifications.length, 1, "إلغاء رسالة السعر قبل التسوية يرسل إشعارًا خاصًا واحدًا");
+  assert.equal(state.captainNotifications[0].captainId, users.executor.id, "الإلغاء قبل التسوية يخطر الكابتن المعني فقط");
 
   reset();
   await ingestPrice();
@@ -516,8 +522,10 @@ async function approve(doneId = "done-1", approverPhone = PRODUCER) {
   assert.equal(users.producer.wallet_cents, 0, "عكس رسالة السعر يعيد حصة المنزل");
   assert.equal(users.company.wallet_cents, 0, "عكس رسالة السعر يعيد حصة الشركة");
   assert.equal(users.executor.wallet_cents, 5000, "عكس رسالة السعر يعيد خصم المنفذ");
-  assert.equal(state.cancellations.length, 1, "عكس رسالة السعر يرسل بطاقة إلغاء واحدة");
-  assert.equal(state.partyNotifications.length, 1, "عكس رسالة السعر يرسل إشعارَي الأطراف مرة واحدة");
+  assert.equal(state.cancellations.length, 0, "عكس رسالة السعر لا يرسل إشعار إلغاء إلى القروب");
+  assert.equal(state.captainNotifications.length, 1, "عكس رسالة السعر يرسل إشعارًا خاصًا واحدًا فقط");
+  assert.equal(state.captainNotifications[0].recordType, "order");
+  assert.equal(state.captainNotifications[0].captainId, users.executor.id, "بعد التسوية يخطر الكابتن المنفذ وحده");
 
   console.log("unified order lifecycle race, identity, debt, idempotency, and archive guards verified");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

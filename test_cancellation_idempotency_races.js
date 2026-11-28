@@ -135,14 +135,11 @@ class CancellationHarness {
     }
   }
 
-  async cancelNotifyBoth(reason) {
+  async cancelNotifyCaptain(reason) {
     const reversal = await this.cancelAndReverse(reason);
     if (!["cancelled", "already_reversed"].includes(reversal.state)) return { reversal };
-    const [producer, executor] = await Promise.all([
-      this.notifyParty("producer", reason),
-      this.notifyParty("executor", reason),
-    ]);
-    return { reversal, producer, executor };
+    const captain = await this.notifyParty("executor", reason);
+    return { reversal, captain };
   }
 }
 
@@ -153,54 +150,49 @@ async function fanout(size, fn) {
 async function testConcurrentSameOrder() {
   for (let round = 1; round <= ROUNDS; round += 1) {
     const harness = new CancellationHarness();
-    const results = await fanout(CONCURRENCY, () => harness.cancelNotifyBoth("producer_thumb_removed"));
+    const results = await fanout(CONCURRENCY, () => harness.cancelNotifyCaptain("producer_thumb_removed"));
     const cancelled = results.filter((item) => item.reversal.state === "cancelled");
     assert.equal(cancelled.length, 1, `round ${round}: exactly one caller must mutate reversal`);
     assert.equal(harness.state.mutationCount, 1, `round ${round}: wallet mutation count`);
     assert.equal(harness.state.ledger.length, 3, `round ${round}: exactly three reversal ledger rows`);
     assert.deepEqual(harness.state.wallets, harness.state.before, `round ${round}: wallets must return to pre-settlement values`);
-    assert.equal(harness.state.notifications.size, 2, `round ${round}: exactly producer + executor notifications`);
-    for (const role of ["producer", "executor"]) {
-      const row = [...harness.state.notifications.values()].find((item) => item.role === role);
-      assert.ok(row, `round ${round}: missing ${role} notification`);
-      assert.equal(row.status, "sent", `round ${round}: ${role} notification status`);
-    }
+    assert.equal(harness.state.notifications.size, 1, `round ${round}: only one executor-captain notification`);
+    const captainNotice = [...harness.state.notifications.values()][0];
+    assert.equal(captainNotice.role, "executor", `round ${round}: notification is addressed only to the executor captain`);
+    assert.equal(captainNotice.status, "sent", `round ${round}: captain notification status`);
   }
   return { rounds: ROUNDS, callersPerRound: CONCURRENCY };
 }
 
 async function testDuplicateRetries() {
   const harness = new CancellationHarness();
-  const first = await harness.cancelNotifyBoth("producer_thumb_removed");
+  const first = await harness.cancelNotifyCaptain("producer_thumb_removed");
   for (let i = 0; i < RETRY_ROUNDS; i += 1) {
-    const result = await harness.cancelNotifyBoth("producer_thumb_removed");
+    const result = await harness.cancelNotifyCaptain("producer_thumb_removed");
     assert.equal(result.reversal.state, "already_reversed", `retry ${i}: must not mutate reversal`);
-    assert.equal(result.producer.status, "already_sent", `retry ${i}: producer notice must be idempotent`);
-    assert.equal(result.executor.status, "already_sent", `retry ${i}: executor notice must be idempotent`);
+    assert.equal(result.captain.status, "already_sent", `retry ${i}: captain notice must be idempotent`);
   }
   assert.equal(first.reversal.state, "cancelled");
   assert.equal(harness.state.mutationCount, 1);
   assert.equal(harness.state.ledger.length, 3);
-  assert.equal(harness.state.notifications.size, 2);
+  assert.equal(harness.state.notifications.size, 1);
   return { retries: RETRY_ROUNDS };
 }
 
 async function testNotificationFailureCanRetryWithoutFinancialRetry() {
   const harness = new CancellationHarness({ failEvery: 1 });
-  const first = await harness.cancelNotifyBoth("producer_thumb_removed");
+  const first = await harness.cancelNotifyCaptain("producer_thumb_removed");
   assert.equal(first.reversal.state, "cancelled");
   assert.equal(harness.state.mutationCount, 1);
   assert.equal(harness.state.ledger.length, 3);
-  assert.equal(first.producer.status, "failed");
-  assert.equal(first.executor.status, "failed");
+  assert.equal(first.captain.status, "failed");
 
   // A later retry is allowed to retry failed notification rows, but cannot
   // enter the financial reversal again. Switch the mock transport to healthy.
   harness.failEvery = 0;
-  const retry = await harness.cancelNotifyBoth("producer_thumb_removed");
+  const retry = await harness.cancelNotifyCaptain("producer_thumb_removed");
   assert.equal(retry.reversal.state, "already_reversed");
-  assert.equal(retry.producer.status, "sent");
-  assert.equal(retry.executor.status, "sent");
+  assert.equal(retry.captain.status, "sent");
   assert.equal(harness.state.mutationCount, 1);
   assert.equal(harness.state.ledger.length, 3);
   return { firstNotificationStatus: "failed", retryNotificationStatus: "sent" };
@@ -209,7 +201,7 @@ async function testNotificationFailureCanRetryWithoutFinancialRetry() {
 async function testDistinctOrdersDoNotShareKeys() {
   const first = new CancellationHarness();
   const second = new CancellationHarness();
-  await Promise.all([first.cancelNotifyBoth("producer_thumb_removed"), second.cancelNotifyBoth("producer_thumb_removed")]);
+  await Promise.all([first.cancelNotifyCaptain("producer_thumb_removed"), second.cancelNotifyCaptain("producer_thumb_removed")]);
   assert.notEqual([...first.state.notifications.keys()][0], undefined);
   assert.deepEqual([...first.state.notifications.keys()].map((key) => key.replace("7001", "ORDER")), [...second.state.notifications.keys()].map((key) => key.replace("7001", "ORDER")));
   return { isolatedOrders: 2 };
@@ -224,7 +216,8 @@ function testSourceGuardrails() {
   assert.match(source, /status: "already_in_flight"/);
   assert.match(source, /UPDATE order_settlements SET status='reversed'/);
   assert.match(source, /reversalOperationKey/);
-  assert.match(source, /notifyOrderCancellationParties\(\{ order: result\.order \|\| order/);
+  assert.match(source, /notifyOrderCancellationCaptain\(\{ order: result\.order \|\| order, captain: result\.captain/);
+  assert.doesNotMatch(source, /notifyOrderCancellationParties\(/);
   return { sourceGuardrails: "passed" };
 }
 
