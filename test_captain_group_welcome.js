@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
+const fs = require('node:fs');
 
 const source = fs.readFileSync('server.js', 'utf8');
 
@@ -19,8 +19,8 @@ test('captain welcome is idempotent by normalized phone and does not target owne
   assert.match(source, /sendWhatsAppAtMostOnce\(recipient, media, \{ caption: message \}/);
   assert.match(source, /ensureCaptainUser\(phone, name\)/);
   assert.match(source, /ensureCaptainAccessCredentials\(captain/);
-  assert.match(source, /الرمز السري المؤقت/);
-  assert.match(source, /temporaryPin/);
+  assert.match(source, /الرمز السري الثابت لجميع الكباتن/);
+  assert.match(source, /const temporaryPin = CAPTAIN_SHARED_PIN/);
   assert.match(source, /رقم هاتف الكابتن للنسخ/);
 });
 
@@ -41,7 +41,7 @@ test('welcome instructions accept quoted or unquoted تم and use the captain po
   assert.match(source, /captainLoginUrl\(baseUrl\)/);
 });
 
-test('captain welcome card keeps the explanation inside a green and gold card', () => {
+test('captain welcome card displays the fixed PIN inside the green and gold card', () => {
   assert.match(source, /async function renderCaptainWelcomeCardMedia\(name/);
   assert.match(source, /safePin/);
   assert.match(source, /الرمز السري: \$\{safePin\}/);

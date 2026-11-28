@@ -10,8 +10,10 @@ assert.match(script, /function bindCaptainActions\(\)/);
 assert.match(script, /v26ActionsBound/);
 assert.match(script, /closest\('\[data-safe-action\]'\)/);
 assert.match(script, /bindCaptainActions\(\)/);
-assert.match(page, /pattern="\[0-9\]\{5\}"/);
-assert.doesNotMatch(page, /pattern="\\d\{5\}"/);
+assert.doesNotMatch(page, /pattern="\[0-9\]\{5\}"/, 'V26 does not expose an editable captain PIN field');
+assert.doesNotMatch(page, /data-safe-action="pin"|function updateCaptainPin|captainActionPinConfirm|\/api\/admin\/captains\/.*\/pin/,
+  'V26 has no captain PIN change control or client request');
+assert.match(page, /PIN موحد ثابت: 00000 · لا يمكن تغييره/);
 assert.match(script, /function zeroBalancePreviewContractIsValid\(preview\)/);
 assert.match(script, /function zeroBalancePreviewSafeForExecution\(preview\)/);
 const gateStart = script.indexOf('function zeroBalancePreviewContractIsValid(');

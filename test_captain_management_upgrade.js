@@ -24,9 +24,11 @@ assert(owner.includes('إدارة الكباتن'), 'owner navigation exposes ca
 assert(owner.includes('تسجيل مثبتات آخر 24 ساعة'), 'owner UI exposes 24-hour confirmed-order import');
 assert(owner.includes('الحسابات المفعلة'), 'owner UI shows active captain accounts');
 assert(owner.includes('دمج حساب'), 'owner UI exposes audited merge action');
-assert(captain.includes('id="reg-auth-method"'), 'registration offers authentication method choice');
-assert(captain.includes('value="whatsapp"'), 'WhatsApp authentication is selectable');
+assert(captain.includes('id="reg-pin-policy"') && captain.includes('00000'), 'registration advertises the shared fixed PIN');
+assert(!captain.includes('id="reg-auth-method"'), 'registration cannot choose a different PIN/authentication policy');
 assert(captain.includes('id="phone"'), 'captain login accepts the registered phone');
 assert(captain.includes('id="pin"'), 'captain login accepts the five-digit PIN');
+assert(captain.includes('id="whatsapp-login-btn"'), 'the legacy WhatsApp OTP login path remains available');
+assert(captain.includes('رمز تحقق WhatsApp'), 'PIN login still requires WhatsApp and official-group verification');
 assert(!captain.includes('id="login-auth-method"'), 'captain login has no second authentication selector');
 console.log('captain management, authentication, and historical-order guardrails verified');

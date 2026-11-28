@@ -139,6 +139,15 @@ const OWNER_VAULT_SECRET = process.env.OWNER_VAULT_SECRET || "";
 const CAPTAIN_USERNAME = process.env.CAPTAIN_USERNAME || process.env.ADMIN_USERNAME || "admin";
 const CAPTAIN_PASSWORD = process.env.CAPTAIN_PASSWORD || process.env.ADMIN_PASSWORD || "";
 const CAPTAIN_PASSWORD_HASH = process.env.CAPTAIN_PASSWORD_HASH || ADMIN_PASSWORD_HASH;
+const CAPTAIN_SHARED_PIN = "00000";
+function captainPinHashMatchesSharedPin(hash) {
+  if (!hash) return false;
+  try { return bcrypt.compareSync(CAPTAIN_SHARED_PIN, String(hash)); } catch (_) { return false; }
+}
+function hashCaptainSharedPin() { return bcrypt.hashSync(CAPTAIN_SHARED_PIN, 10); }
+function hashCaptainSharedPinAsync() {
+  return new Promise((resolve, reject) => bcrypt.hash(CAPTAIN_SHARED_PIN, 10, (error, hash) => error ? reject(error) : resolve(hash)));
+}
 const CAPTAIN_SESSION_SECRET = JWT_SECRET || ADMIN_TOKEN || crypto.randomBytes(32).toString("hex");
 const CAPTAIN_MIN_BALANCE_CENTS = Number(process.env.CAPTAIN_MIN_BALANCE_CENTS || 0);
 // Owner-requested temporary pause: keep enabled until the owner explicitly asks to resume.
@@ -5348,9 +5357,8 @@ function ensureCaptainUser(phone, name) {
   if (existing && existing.role !== "company" && existing.is_bot !== 1) return existing;
   const stamp = now();
   const displayName = captainDisplayName(name).slice(0, 100);
-  const temporaryPin = createCaptainPin();
   try {
-    const result = db.prepare("INSERT INTO users(phone,name,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,account_status,approved_at,activated_at,captain_auth_method,created_at,updated_at) VALUES(?,?, 'captain',0,1,0,?,?, 'active',?,?, 'pin',?,?)").run(normalized, displayName, bcrypt.hashSync(temporaryPin, 10), cardEncryptionKey ? encryptCardCode(temporaryPin) : null, stamp, stamp, stamp, stamp);
+    const result = db.prepare("INSERT INTO users(phone,name,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,account_status,approved_at,activated_at,captain_auth_method,created_at,updated_at) VALUES(?,?, 'captain',0,1,0,?,?, 'active',?,?, 'pin',?,?)").run(normalized, displayName, hashCaptainSharedPin(), null, stamp, stamp, stamp, stamp);
     const captain = db.prepare("SELECT * FROM users WHERE id=?").get(result.lastInsertRowid);
     audit("captain.auto_registered_from_approved_group", "user", captain.id, { phone: normalized, source: "approved_group" });
     return captain;
@@ -5418,14 +5426,16 @@ async function addCaptainToConfiguredGroup(captain) {
 function ensureCaptainAccessCredentials(captain) {
   const phone = phoneWithCountry(captain && captain.phone);
   const current = captain && captain.id
-    ? captain
-    : db.prepare("SELECT id,phone,name,role,active,is_bot,account_status,captain_auth_method,captain_pin_hash FROM users WHERE phone=? AND role='captain' LIMIT 1").get(phone);
-  if (current && captain && captain.temporaryPin) return { ...current, temporaryPin: captain.temporaryPin };
-  if (current && normalizeCaptainAuthMethod(current.captain_auth_method) === "whatsapp") return { ...current, temporaryPin: null };
-  if (!current || current.captain_pin_hash) return { ...(current || captain), temporaryPin: null };
-  const temporaryPin = createCaptainPin();
-  db.prepare("UPDATE users SET captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain'").run(bcrypt.hashSync(temporaryPin, 10), now(), current.id);
-  return { ...current, temporaryPin };
+    ? db.prepare("SELECT id,phone,name,role,active,is_bot,account_status,captain_auth_method,captain_pin_hash,captain_pin_ciphertext FROM users WHERE id=? AND role='captain' LIMIT 1").get(captain.id)
+    : db.prepare("SELECT id,phone,name,role,active,is_bot,account_status,captain_auth_method,captain_pin_hash,captain_pin_ciphertext FROM users WHERE phone=? AND role='captain' LIMIT 1").get(phone);
+  if (!current || current.role !== "captain" || Number(current.is_bot) === 1) return { ...(current || captain || {}), temporaryPin: null };
+  const hashIsFixed = captainPinHashMatchesSharedPin(current.captain_pin_hash);
+  const pinHash = hashIsFixed ? String(current.captain_pin_hash) : hashCaptainSharedPin();
+  const needsUpdate = !hashIsFixed || Boolean(current.captain_pin_ciphertext);
+  if (needsUpdate) {
+    db.prepare("UPDATE users SET captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0").run(pinHash, now(), current.id);
+  }
+  return { ...current, captain_pin_hash: pinHash, captain_pin_ciphertext: null, temporaryPin: CAPTAIN_SHARED_PIN };
 }
 async function sendCaptainAppLink(captain, baseUrl = process.env.PUBLIC_BASE_URL || "") {
   const prepared = ensureCaptainAccessCredentials(captain);
@@ -5439,7 +5449,7 @@ async function sendCaptainAppLink(captain, baseUrl = process.env.PUBLIC_BASE_URL
     "مرحبًا بك، حسابك جاهز للدخول.",
     `رابط الدخول التلقائي لمرة واحدة: ${accessLink.url}`,
     "الرابط صالح لمدة 10 دقائق ويفتح الحساب تلقائيًا.",
-    whatsappAuth ? "إذا انتهت الصلاحية اختر WhatsApp واطلب رمز الدخول." : "إذا انتهت الصلاحية استخدم الهاتف والرقم السري.",
+    whatsappAuth ? `يمكنك الدخول برمز WhatsApp أو PIN الموحد ${CAPTAIN_SHARED_PIN} ثم إكمال تحقق عضوية القروب.` : `إذا انتهت الصلاحية استخدم الهاتف والرمز الثابت ${CAPTAIN_SHARED_PIN} ثم أكمل تحقق WhatsApp وعضوية القروب.`,
   ];
   const cardResult = await sendCompanyOperationsCard(`${phone}@c.us`, "مرحبًا بك يا كابتن", lines, { returnMessage: true }).catch(() => ({ sent: false, messageId: null }));
   const sent = Boolean(cardResult && cardResult.sent);
@@ -5504,7 +5514,7 @@ async function getOfficialGroupInviteUrl() {
 }
 function captainGroupWelcomeMessage(name, baseUrl = process.env.PUBLIC_BASE_URL || "", phone = "", groupInviteUrl = "", temporaryPin = "") {
   const displayName = String(name || "كابتن").trim().slice(0, 80) || "كابتن";
-  const safePin = String(temporaryPin || "").trim();
+  const safePin = CAPTAIN_SHARED_PIN;
   return [
     "━━━━━━━━━━━━━━━━━━",
     "بطاقة ترحيب الكابتن",
@@ -5516,7 +5526,8 @@ function captainGroupWelcomeMessage(name, baseUrl = process.env.PUBLIC_BASE_URL 
     "رابط دخول الكابتن: " + captainLoginUrl(baseUrl),
     ...(groupInviteUrl ? ["رابط القروب الرسمي: " + groupInviteUrl] : []),
     "رقم هاتف الكابتن للنسخ: " + String(phone || "").trim(),
-    "الرمز السري المؤقت: " + (safePin || "استخدم الرمز السري الحالي ولا تشاركه"),
+    "الرمز السري الثابت لجميع الكباتن: " + safePin,
+    "بعد PIN يبقى رمز WhatsApp والتحقق من عضوية القروب الرسمي مطلوبين.",
     "هذه البيانات خاصة بك؛ لا تُرسل إلى القروب ولا تشاركها مع أي شخص.",
     "نتمنى لك بداية موفقة ورزقًا طيبًا.",
     "━━━━━━━━━━━━━━━━━━"
@@ -5543,10 +5554,7 @@ async function sendCaptainGroupWelcome(participant, groupId) {
   const name = String(contact?.pushname || contact?.name || contact?.shortName || "كابتن").trim();
   const captain = ensureCaptainUser(phone, name);
   const preparedCaptain = ensureCaptainAccessCredentials(captain || { phone, name, role: "captain" });
-  let temporaryPin = String(preparedCaptain?.temporaryPin || "").trim();
-  if (!temporaryPin && preparedCaptain?.captain_pin_ciphertext) {
-    try { temporaryPin = String(decryptCardCode(preparedCaptain.captain_pin_ciphertext) || "").trim(); } catch (_) {}
-  }
+  const temporaryPin = CAPTAIN_SHARED_PIN;
   const groupInviteUrl = await getOfficialGroupInviteUrl();
   const message = captainGroupWelcomeMessage(name, process.env.PUBLIC_BASE_URL || "", phone, groupInviteUrl, temporaryPin);
   let row = existing;
@@ -5622,12 +5630,13 @@ function activateHumanCaptainAccount({ phone, name, reactivate = false }) {
     if (Number(existing.wallet_cents || 0) < 0) return { status: "skipped_negative_balance", phone: normalized, userId: existing.id, balanceCents: Number(existing.wallet_cents || 0) };
     if (!reactivate && (existing.active !== 1 || existing.account_status === "suspended")) return { status: "skipped_suspended", phone: normalized, userId: existing.id };
     const resolvedName = existing.name && !/^\+?\d+$/.test(String(existing.name).trim()) ? existing.name : displayName;
-    db.prepare("UPDATE users SET name=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=COALESCE(NULLIF(captain_auth_method,''),'whatsapp'),approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?")
-      .run(resolvedName, stamp, stamp, stamp, existing.id);
+    const pinHash = captainPinHashMatchesSharedPin(existing.captain_pin_hash) ? String(existing.captain_pin_hash) : hashCaptainSharedPin();
+    db.prepare("UPDATE users SET name=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=COALESCE(NULLIF(captain_auth_method,''),'whatsapp'),captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?")
+      .run(resolvedName, pinHash, stamp, stamp, stamp, existing.id);
     return { status: existing.role === "captain" && existing.active === 1 && existing.account_status === "active" ? "existing_captain" : "activated_captain", phone: normalized, userId: existing.id, name: resolvedName };
   }
-  const result = db.prepare("INSERT INTO users(phone,name,registration_name,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, 'captain',0,1,0,NULL,NULL,'whatsapp','active',?,?,?,?)")
-    .run(normalized, displayName, displayName, stamp, stamp, stamp, stamp);
+  const result = db.prepare("INSERT INTO users(phone,name,registration_name,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, 'captain',0,1,0,?,NULL,'whatsapp','active',?,?,?,?)")
+    .run(normalized, displayName, displayName, hashCaptainSharedPin(), stamp, stamp, stamp, stamp);
   return { status: "registered", phone: normalized, userId: result.lastInsertRowid, name: displayName };
 }
 const REQUESTED_CAPTAIN_NAME = "محمود الجراح";
@@ -6540,7 +6549,7 @@ async function fetchExactGroupEvidenceMessages(groupId, sourceMessageId, accepta
   return linkSourceToAcceptance(history.messages);
 }
 function createCaptainPin() {
-  return String(crypto.randomInt(10000, 100000));
+  return CAPTAIN_SHARED_PIN;
 }
 async function registerGroupMembersAsCaptains({ groupId = getSetting("group_id", null), sendLinks = false, baseUrl = process.env.PUBLIC_BASE_URL || "", inviteCode = "", reactivate = false } = {}) {
   if (!groupId || !isConfiguredGroup(groupId)) return { status: "group_not_configured", groupId: groupId || null, results: [] };
@@ -13245,14 +13254,14 @@ app.post("/api/captain/register", captainRegistrationLimiter, async (req, res) =
   expireCaptainInvites();
   const name = String(req.body?.name || "").trim();
   const phone = phoneWithCountry(String(req.body?.phone || "").trim());
-  const pin = String(req.body?.pin || "").trim();
+  const requestedPin = String(req.body?.pin || "").trim();
   const vehicleType = String(req.body?.vehicleType || "").trim().slice(0, 80) || null;
   const vehicleModel = String(req.body?.vehicleModel || "").trim().slice(0, 80) || null;
-  const authMethod = normalizeCaptainAuthMethod(req.body?.authMethod);
+  const authMethod = "pin";
   if (name.length < 2 || name.length > 100) return res.status(400).json({ error: "اسم الكابتن مطلوب" });
   if (!isValidJordanPhone(phone) || isBlockedPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
   if (isProtectedOwnerIdentity(phone)) return res.status(403).json({ error: "هذا الرقم محمي ولا يمكن تسجيله ككابتن" });
-  if (authMethod === "pin" && !validCaptainPin(pin)) return res.status(400).json({ error: "الرقم السري يجب أن يكون 5 أرقام" });
+  if (requestedPin && requestedPin !== CAPTAIN_SHARED_PIN) return res.status(409).json({ error: "رمز PIN للكباتن ثابت ولا يمكن تغييره", code: "CAPTAIN_PIN_FIXED" });
   const existing = db.prepare("SELECT id,role,active,account_status FROM users WHERE phone=? LIMIT 1").get(phone) || findCaptainByPhone(phone);
   if (existing) return res.status(409).json({ error: "هذا الرقم مسجل مسبقًا؛ استخدم تسجيل دخول الكابتن المسجل" });
   const openForPhone = db.prepare("SELECT id FROM captain_invites WHERE phone=? AND status IN ('issued','pending') LIMIT 1").get(phone);
@@ -13261,7 +13270,7 @@ app.post("/api/captain/register", captainRegistrationLimiter, async (req, res) =
   const stamp = now();
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
   const tokenCiphertext = cardEncryptionKey ? encryptCardCode(token) : null;
-  const pinHash = authMethod === "pin" ? bcrypt.hashSync(pin, 10) : null;
+  const pinHash = hashCaptainSharedPin();
   const created = db.prepare("INSERT INTO captain_invites(token_hash,token_last8,token_ciphertext,status,name,phone,vehicle_type,vehicle_model,pin_hash,pin_ciphertext,auth_method,approved_user_id,decision_note,created_at,updated_at,expires_at,submitted_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     .run(inviteTokenHash(token), token.slice(-8), tokenCiphertext, "pending", name, phone, vehicleType, vehicleModel, pinHash, null, authMethod, null, "بانتظار موافقة المالك؛ لم يُنشأ الحساب بعد", stamp, stamp, expiresAt, stamp);
   audit("captain.join.self_requested", "captain_invite", created.lastInsertRowid, { name, phone, authMethod, status: "pending", accountCreated: false }, null);
@@ -13334,7 +13343,7 @@ app.post("/api/admin/captain-invites/send", requireAdmin, async (req, res) => {
   const result = db.prepare("INSERT INTO captain_invites(token_hash,token_last8,token_ciphertext,status,created_at,updated_at,expires_at) VALUES(?,?,?, ?,?,?,?)").run(inviteTokenHash(token), token.slice(-8), tokenCiphertext, "issued", stamp, stamp, expiresAt);
   const inviteUrl = captainGatewayUrl(captainInviteBaseUrl(req), token);
   audit("captain.invite.issued_for_phone", "captain_invite", result.lastInsertRowid, { phone, expiresAt });
-  const notified = await sendBotText(`${phone}@c.us`, `دعوة التسجيل الأولى في وصلني الآن\n\nافتح بوابة التشغيل الرسمية، اضغط زر التشغيل الأصفر، ثم اختر «تسجيل كابتن جديد» لإدخال اسمك واختيار رقم سري من 5 أرقام.\nالرابط صالح لدعوة واحدة حتى ${expiresAt.slice(0, 10)}: ${inviteUrl}`);
+  const notified = await sendBotText(`${phone}@c.us`, `دعوة التسجيل الأولى في وصلني الآن\n\nافتح بوابة التشغيل الرسمية، اضغط زر التشغيل الأصفر، ثم اختر «تسجيل كابتن جديد» لإدخال اسمك ورقم هاتفك. رمز PIN للكباتن ثابت: ${CAPTAIN_SHARED_PIN} ولا يمكن تغييره، مع بقاء تحقق WhatsApp وعضوية القروب مطلوبين.\nالرابط صالح لدعوة واحدة حتى ${expiresAt.slice(0, 10)}: ${inviteUrl}`);
   res.status(201).json({ success: true, id: result.lastInsertRowid, phone, inviteUrl, expiresAt, notified });
 });
 app.post("/api/admin/captain-invites/import", requireAdmin, (req, res) => {
@@ -13397,20 +13406,20 @@ app.post("/api/captain/invites/:token/apply", captainRegistrationLimiter, async 
   const name = String(req.body?.name || "").trim();
   const rawPhone = String(req.body?.phone || "").trim();
   const phone = phoneWithCountry(rawPhone);
-  const pin = String(req.body?.pin || "").trim();
+  const requestedPin = String(req.body?.pin || "").trim();
   const vehicleType = String(req.body?.vehicleType || "").trim().slice(0, 80) || null;
   const vehicleModel = String(req.body?.vehicleModel || "").trim().slice(0, 80) || null;
-  const authMethod = normalizeCaptainAuthMethod(req.body?.authMethod);
+  const authMethod = "pin";
   if (name.length < 2 || name.length > 100) return res.status(400).json({ error: "اسم الكابتن مطلوب" });
   if (!isValidJordanPhone(phone) || isBlockedPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
   if (invite.phone && phoneWithCountry(invite.phone) !== phone) return res.status(403).json({ error: "هذه الدعوة مخصصة لرقم هاتف مختلف" });
-  if (authMethod === "pin" && !validCaptainPin(pin)) return res.status(400).json({ error: "الرقم السري يجب أن يكون 5 أرقام" });
+  if (requestedPin && requestedPin !== CAPTAIN_SHARED_PIN) return res.status(409).json({ error: "رمز PIN للكباتن ثابت ولا يمكن تغييره", code: "CAPTAIN_PIN_FIXED" });
   const existing = db.prepare("SELECT id,role,active,account_status FROM users WHERE phone=? LIMIT 1").get(phone) || findCaptainByPhone(phone);
   if (existing) return res.status(409).json({ error: "هذا الرقم مسجل مسبقًا؛ لا يمكن إنشاء طلب كابتن جديد" });
   const openForPhone = db.prepare("SELECT id FROM captain_invites WHERE phone=? AND status='pending' AND id<>? LIMIT 1").get(phone, invite.id);
   if (openForPhone) return res.status(409).json({ error: "يوجد طلب موافقة مفتوح لهذا الرقم" });
   const stamp = now();
-  const pinHash = authMethod === "pin" ? bcrypt.hashSync(pin, 10) : null;
+  const pinHash = hashCaptainSharedPin();
   db.prepare("UPDATE captain_invites SET status='pending',name=?,phone=?,vehicle_type=?,vehicle_model=?,pin_hash=?,pin_ciphertext=NULL,auth_method=?,approved_user_id=NULL,submitted_at=COALESCE(submitted_at,?),decided_at=NULL,decision_note=?,updated_at=? WHERE id=? AND status IN ('issued','pending')")
     .run(name, phone, vehicleType, vehicleModel, pinHash, authMethod, stamp, "بانتظار موافقة المالك؛ لم يُنشأ الحساب بعد", stamp, invite.id);
   audit("captain.join.requested", "captain_invite", invite.id, { name, phone, authMethod, status: "pending" }, null);
@@ -13489,20 +13498,21 @@ app.post("/api/admin/captain-invites/:id/decision", requireAdmin, adminMutationL
     void notifyOperations({ event: "captain.join.rejected", title: "تأكيد رفض طلب انضمام", lines: [`الاسم: ${invite.name || "غير محدد"}`, `الهاتف: ${invite.phone || "غير محدد"}`, note ? `السبب: ${note}` : "تم رفض الطلب من الشركة."], ownersOnly: true });
     return res.json({ success: true, status: "rejected", notified });
   }
-  const authMethod = normalizeCaptainAuthMethod(invite.auth_method);
-  if ((authMethod === "pin" && !invite.pin_hash) || !invite.phone || !invite.name) return res.status(409).json({ error: "بيانات طلب الكابتن غير مكتملة" });
+  const requestedAuthMethod = normalizeCaptainAuthMethod(invite.auth_method);
+  if (!invite.phone || !invite.name) return res.status(409).json({ error: "بيانات طلب الكابتن غير مكتملة" });
   let existing = db.prepare("SELECT * FROM users WHERE phone=? LIMIT 1").get(invite.phone) || findCaptainByPhone(invite.phone);
   if (existing && (existing.is_bot === 1 || existing.role === "company" || isProtectedOwnerIdentity(invite.phone))) return res.status(409).json({ error: "هذا الرقم مخصص لحساب المالك أو النظام" });
   if (existing && existing.role !== "captain") {
     const normalized = activateHumanCaptainAccount({ phone: invite.phone, name: invite.name, reactivate: true });
     existing = normalized.userId ? db.prepare("SELECT * FROM users WHERE id=? LIMIT 1").get(normalized.userId) : null;
   }
+  const authMethod = normalizeCaptainAuthMethod(existing?.captain_auth_method || requestedAuthMethod);
   let captainId;
   if (existing) {
-    db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, authMethod, authMethod === "pin" ? invite.pin_hash : null, stamp, stamp, stamp, existing.id);
+    db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, authMethod, hashCaptainSharedPin(), stamp, stamp, stamp, existing.id);
     captainId = existing.id;
   } else {
-    captainId = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?,\'captain\',0,1,0,?,NULL,?,'active',?,?,?,?)").run(invite.phone, invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, authMethod === "pin" ? invite.pin_hash : null, authMethod, stamp, stamp, stamp, stamp).lastInsertRowid;
+    captainId = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?,\'captain\',0,1,0,?,NULL,?,'active',?,?,?,?)").run(invite.phone, invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, hashCaptainSharedPin(), authMethod, stamp, stamp, stamp, stamp).lastInsertRowid;
   }
   db.prepare("UPDATE captain_invites SET status='approved',approved_user_id=?,decision_note=?,decided_at=?,updated_at=? WHERE id=? AND status='pending'").run(captainId, note || "تمت الموافقة", stamp, stamp, id);
   audit("captain.join.approved", "captain_invite", id, { captainId, phone: invite.phone });
@@ -13732,7 +13742,6 @@ app.post("/api/captain/login", async (req, res) => {
     if (invite?.status === "rejected") return res.status(403).json({ error: "تم رفض طلب تسجيل الكابتن؛ راجع الشركة لإعادة التفعيل" });
     return res.status(404).json({ error: "لا يوجد حساب كابتن بهذا الرقم؛ تأكد من رقم الهاتف أو سجّل الكابتن لأول مرة" });
   }
-  if (normalizeCaptainAuthMethod(user.captain_auth_method) !== "pin") return res.status(409).json({ error: "هذا الحساب يستخدم رمز تحقق WhatsApp" });
   const pinValid = Boolean(user.captain_pin_hash) && validCaptainPin(pin) && bcrypt.compareSync(pin, user.captain_pin_hash);
   if (!pinValid) return res.status(401).json({ error: "الرقم السري أو بيانات دخول الكابتن غير صحيحة" });
   if (!user.active || user.account_status !== "active") return res.status(403).json({ error: "حساب الكابتن غير مفعل" });
@@ -16357,15 +16366,15 @@ app.patch("/api/admin/users/:id", requireAdmin, adminMutationLimiter, (req, res)
   if (role !== "captain") return res.status(400).json({ error: "كل المستخدمين البشريين يُعاملون ككابتن" });
   const duplicate = db.prepare("SELECT id FROM users WHERE phone=? AND id<>? LIMIT 1").get(phone, id);
   if (duplicate) return res.status(409).json({ error: "رقم الهاتف مستخدم لحساب آخر" });
-  if (pin && !validCaptainPin(pin)) return res.status(400).json({ error: "الرمز السري يجب أن يكون 5 أرقام" });
+  if (pin && pin !== CAPTAIN_SHARED_PIN) return res.status(409).json({ error: "رمز PIN للكباتن ثابت ولا يمكن تغييره", code: "CAPTAIN_PIN_FIXED" });
   const requestedAuthMethod = req.body.authMethod === undefined ? null : String(req.body.authMethod || "").trim().toLowerCase();
   if (requestedAuthMethod && !["pin", "whatsapp"].includes(requestedAuthMethod)) return res.status(400).json({ error: "طريقة الدخول يجب أن تكون pin أو whatsapp" });
   const stamp = now();
-  const pinHash = pin ? bcrypt.hashSync(pin, 10) : user.captain_pin_hash;
+  const pinHash = captainPinHashMatchesSharedPin(user.captain_pin_hash) ? String(user.captain_pin_hash) : hashCaptainSharedPin();
   const authMethod = requestedAuthMethod || normalizeCaptainAuthMethod(user.captain_auth_method);
   db.prepare("UPDATE users SET phone=?,name=?,vehicle_type=?,vehicle_model=?,role=?,active=?,account_status=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,captain_auth_method=?,updated_at=? WHERE id=?")
     .run(phone, name, vehicleType, vehicleModel, role, active, active ? "active" : "suspended", pinHash, authMethod, stamp, id);
-  audit("admin.user.updated", "user", id, { phone, name, role, active, pinChanged: Boolean(pin), authMethod, authMethodChanged: requestedAuthMethod !== null });
+  audit("admin.user.updated", "user", id, { phone, name, role, active, pinChanged: !captainPinHashMatchesSharedPin(user.captain_pin_hash), fixedPinPolicy: true, authMethod, authMethodChanged: requestedAuthMethod !== null });
   res.json({ success: true, user: db.prepare("SELECT id,phone,name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,account_status,captain_auth_method,created_at,updated_at FROM users WHERE id=?").get(id) });
 });
 app.delete("/api/admin/users/:id", requireAdmin, (req, res) => {
@@ -16503,6 +16512,9 @@ app.post("/api/admin/captains/import-system-only", requireOwnerAdmin, adminMutat
         if (existing && existing.role !== "captain") { summary.skippedRoleConflict += 1; continue; }
         if (existing) {
           summary.existingCaptain += 1;
+          const existingCaptain = db.prepare("SELECT captain_pin_hash FROM users WHERE id=? AND role='captain'").get(existing.id);
+          const fixedHash = captainPinHashMatchesSharedPin(existingCaptain?.captain_pin_hash) ? String(existingCaptain.captain_pin_hash) : hashCaptainSharedPin();
+          db.prepare("UPDATE users SET captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0").run(fixedHash, stamp, existing.id);
           if (!existing.name || existing.name === phone || existing.name.startsWith("كابتن ")) {
             db.prepare("UPDATE users SET name=?,registration_name=?,updated_at=? WHERE id=? AND role='captain'").run(importedName, importedName, stamp, existing.id);
             summary.existingUpdated += 1;
@@ -16510,7 +16522,7 @@ app.post("/api/admin/captains/import-system-only", requireOwnerAdmin, adminMutat
           results.push({ phone: displayPhone(phone), status: "existing_captain", id: existing.id });
           continue;
         }
-        const inserted = db.prepare("INSERT INTO users(phone,name,registration_name,role,wallet_cents,active,is_bot,account_status,created_at,updated_at) VALUES(?,?,?,'captain',0,1,0,'active',?,?)").run(phone, importedName, importedName, stamp, stamp);
+        const inserted = db.prepare("INSERT INTO users(phone,name,registration_name,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,created_at,updated_at) VALUES(?,?,?,'captain',0,1,0,?,NULL,'pin','active',?,?)").run(phone, importedName, importedName, hashCaptainSharedPin(), stamp, stamp);
         summary.created += 1;
         results.push({ phone: displayPhone(phone), status: "created", id: inserted.lastInsertRowid });
       }
@@ -16566,20 +16578,20 @@ app.post("/api/admin/captain-balances/negative-floor/apply", requireOwnerAdmin, 
 app.post("/api/admin/captains", requireAdminOrDashboardApi, adminMutationLimiter, (req, res) => {
   const phone = phoneWithCountry(String(req.body.phone || ""));
   const name = String(req.body.name || "").trim();
-  const authMethod = normalizeCaptainAuthMethod(req.body?.authMethod || "whatsapp");
   const vehicleType = String(req.body?.vehicleType || "").trim().slice(0, 80) || null;
   const vehicleModel = String(req.body?.vehicleModel || "").trim().slice(0, 80) || null;
-  const pin = String(req.body?.pin || "").trim();
+  const requestedPin = String(req.body?.pin || "").trim();
   if (!/^\d{8,15}$/.test(phone) || !name || name.length > 100) return res.status(400).json({ error: "Captain name and a valid phone are required" });
-  if (authMethod === "pin" && !validCaptainPin(pin)) return res.status(400).json({ error: "PIN must contain exactly 5 digits" });
+  if (requestedPin && requestedPin !== CAPTAIN_SHARED_PIN) return res.status(409).json({ error: "Captain PIN is fixed and cannot be changed", code: "CAPTAIN_PIN_FIXED" });
   let existing = db.prepare("SELECT * FROM users WHERE phone=? LIMIT 1").get(phone) || findCaptainByPhone(phone);
   if (existing && (existing.is_bot === 1 || existing.role === "company" || isProtectedOwnerIdentity(phone))) return res.status(409).json({ error: "Owner and system identities cannot be registered as captains" });
   if (existing && existing.role !== "captain") {
     const normalized = activateHumanCaptainAccount({ phone, name, reactivate: true });
     existing = normalized.userId ? db.prepare("SELECT * FROM users WHERE id=? LIMIT 1").get(normalized.userId) : null;
   }
+  const authMethod = normalizeCaptainAuthMethod(existing?.captain_auth_method);
   const stamp = now();
-  const pinHash = authMethod === "pin" ? bcrypt.hashSync(pin, 10) : null;
+  const pinHash = hashCaptainSharedPin();
   if (existing) {
     db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(name, name, vehicleType, vehicleModel, authMethod, pinHash, stamp, stamp, stamp, existing.id);
     audit("captain.reactivated", "user", existing.id, { phone, name, authMethod });
@@ -16712,14 +16724,15 @@ app.patch("/api/admin/captains/:id", requireAdmin, (req, res) => {
 app.patch("/api/admin/captains/:id/pin", requireCompanyOwner, (req, res) => {
   const id = Number(req.params.id);
   const pin = String(req.body?.pin || "").trim();
-  const captain = db.prepare("SELECT id,phone,name,is_bot,role,account_status FROM users WHERE id=? LIMIT 1").get(id);
+  const captain = db.prepare("SELECT id,phone,name,is_bot,role,account_status,captain_auth_method FROM users WHERE id=? LIMIT 1").get(id);
   if (!Number.isInteger(id) || !captain || captain.role !== "captain" || captain.account_status === "merged") return res.status(404).json({ error: "الكابتن غير موجود" });
   if (captain.is_bot) return res.status(403).json({ error: "حساب البوت محمي" });
-  if (!validCaptainPin(pin)) return res.status(400).json({ error: "الرمز السري يجب أن يكون 5 أرقام" });
+  if (pin !== CAPTAIN_SHARED_PIN) return res.status(409).json({ error: "رمز PIN موحد وثابت ولا يمكن تغييره", code: "CAPTAIN_PIN_FIXED" });
   const stamp = now();
-  db.prepare("UPDATE users SET captain_pin_hash=?,captain_pin_ciphertext=NULL,captain_auth_method='pin',updated_at=? WHERE id=? AND role='captain' AND is_bot=0").run(bcrypt.hashSync(pin, 10), stamp, id);
-  audit("captain.pin.updated", "user", id, { phone: captain.phone, name: captain.name, actor: "company_owner", authMethod: "pin" });
-  res.json({ success: true, id, captain: { id: captain.id, name: captain.name, phone: captain.phone }, authMethod: "pin", pinChanged: true });
+  const authMethod = normalizeCaptainAuthMethod(captain.captain_auth_method);
+  db.prepare("UPDATE users SET captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0").run(hashCaptainSharedPin(), stamp, id);
+  audit("captain.pin.fixed_policy_reasserted", "user", id, { phone: captain.phone, name: captain.name, actor: "company_owner", authMethod, policy: "shared_fixed" });
+  res.json({ success: true, id, captain: { id: captain.id, name: captain.name, phone: captain.phone }, authMethod, pinChanged: false, fixed: true });
 });
 app.post("/api/admin/captains/:id/suspend-and-remove", requireOwnerAdmin, async (req, res) => {
   const id = Number(req.params.id);
@@ -16796,7 +16809,7 @@ app.post("/api/admin/captains/:id/restore", requireOwnerAdmin, (req, res) => {
   if (!captain) return res.status(404).json({ error: "الكابتن غير موجود", mutation: "none" });
   if (!captain.archived_at) return res.status(409).json({ error: "الحساب غير موجود في الأرشيف", mutation: "none" });
   const stamp = now();
-  const result = db.prepare("UPDATE users SET active=1,account_status='active',archived_at=NULL,archive_reason=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged' AND archived_at IS NOT NULL").run(stamp, id);
+  const result = db.prepare("UPDATE users SET active=1,account_status='active',archived_at=NULL,archive_reason=NULL,captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged' AND archived_at IS NOT NULL").run(hashCaptainSharedPin(), stamp, id);
   if (!result.changes) return res.status(409).json({ error: "تعذر استعادة الحساب؛ أعد تحميل الأرشيف", mutation: "none" });
   audit("captain.restored", "user", id, {
     phone: captain.phone,
@@ -20367,6 +20380,120 @@ app.get("/api/admin/bulk-topup/negative-one-3/:runKey", requireAdmin, (req, res)
   if (!run) return res.status(404).json({ error: "عملية البطاقات غير موجودة في الذاكرة الحالية" });
   res.json({ success: true, ...run });
 });
+const CAPTAIN_SHARED_PIN_PREVIEW_TTL_MS = 10 * 60 * 1000;
+const CAPTAIN_SHARED_PIN_APPLY_CONFIRMATION = "APPLY_SHARED_CAPTAIN_PIN_00000";
+const captainSharedPinPreviews = new Map();
+function getCurrentCaptainPinPolicyRows() {
+  return db.prepare("SELECT id,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,active,account_status,archived_at FROM users WHERE role='captain' AND is_bot=0 AND archived_at IS NULL AND COALESCE(account_status,'') NOT IN ('merged','deleted') ORDER BY id").all();
+}
+function captainPinNeedsSharedUpdate(captain) {
+  return !captainPinHashMatchesSharedPin(captain?.captain_pin_hash)
+    || Boolean(captain?.captain_pin_ciphertext);
+}
+function captainPinPolicyFingerprint(rows) {
+  const snapshot = rows.map((row) => [Number(row.id), String(row.captain_pin_hash || ""), String(row.captain_pin_ciphertext || ""), String(row.captain_auth_method || ""), Number(row.active || 0), String(row.account_status || ""), String(row.archived_at || "")]);
+  return crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+}
+function summarizeCaptainPinPolicy(rows) {
+  const summary = { total: rows.length, alreadyFixed: 0, needsUpdate: 0, byAuthMethod: { pin: 0, whatsapp: 0 } };
+  for (const captain of rows) {
+    const authMethod = normalizeCaptainAuthMethod(captain.captain_auth_method);
+    summary.byAuthMethod[authMethod] = Number(summary.byAuthMethod[authMethod] || 0) + 1;
+    if (captainPinNeedsSharedUpdate(captain)) summary.needsUpdate += 1;
+    else summary.alreadyFixed += 1;
+  }
+  return summary;
+}
+async function buildCaptainSharedPinPlan(rows) {
+  const plan = [];
+  for (const captain of rows) {
+    if (!captainPinNeedsSharedUpdate(captain)) continue;
+    const hash = captainPinHashMatchesSharedPin(captain.captain_pin_hash)
+      ? String(captain.captain_pin_hash)
+      : await hashCaptainSharedPinAsync();
+    plan.push({ id: Number(captain.id), hash });
+  }
+  return plan;
+}
+function applyCaptainSharedPinPlan(rows, plan, stamp = now()) {
+  const planById = new Map(plan.map((item) => [Number(item.id), item]));
+  const update = db.prepare("UPDATE users SET captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND archived_at IS NULL AND COALESCE(account_status,'') NOT IN ('merged','deleted')");
+  let updated = 0;
+  for (const captain of rows) {
+    if (!captainPinNeedsSharedUpdate(captain)) continue;
+    const item = planById.get(Number(captain.id));
+    if (!item) throw new Error("captain_pin_plan_incomplete");
+    updated += update.run(item.hash, stamp, Number(captain.id)).changes;
+  }
+  return { updated, total: rows.length, alreadyFixed: rows.length - plan.length };
+}
+function pruneCaptainSharedPinPreviews() {
+  const at = Date.now();
+  for (const [id, preview] of captainSharedPinPreviews) if (preview.expiresAtMs <= at) captainSharedPinPreviews.delete(id);
+  while (captainSharedPinPreviews.size > 20) captainSharedPinPreviews.delete(captainSharedPinPreviews.keys().next().value);
+}
+app.post("/api/admin/captains/fixed-pin/preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  pruneCaptainSharedPinPreviews();
+  const rows = getCurrentCaptainPinPolicyRows();
+  const summary = summarizeCaptainPinPolicy(rows);
+  const previewId = crypto.randomBytes(18).toString("hex");
+  const expiresAtMs = Date.now() + CAPTAIN_SHARED_PIN_PREVIEW_TTL_MS;
+  captainSharedPinPreviews.set(previewId, { fingerprint: captainPinPolicyFingerprint(rows), total: summary.total, needsUpdate: summary.needsUpdate, expiresAtMs, status: "preview", result: null });
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, mutation: "none", previewId, expiresAt: new Date(expiresAtMs).toISOString(), fixedPin: CAPTAIN_SHARED_PIN, pinAuthenticationAvailable: true, whatsappLoginPreserved: true, ...summary, whatsappMessageSent: false, groupMembershipChanged: false, financialMutation: false });
+});
+app.post("/api/admin/captains/fixed-pin/apply", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  pruneCaptainSharedPinPreviews();
+  const previewId = String(req.body?.previewId || "").trim();
+  const confirmation = String(req.body?.confirmation || "").trim();
+  const expectedTotal = Number(req.body?.expectedTotal);
+  const expectedNeedsUpdate = Number(req.body?.expectedNeedsUpdate);
+  const preview = captainSharedPinPreviews.get(previewId);
+  if (confirmation !== CAPTAIN_SHARED_PIN_APPLY_CONFIRMATION || !/^[a-f0-9]{36}$/.test(previewId)
+    || !Number.isInteger(expectedTotal) || !Number.isInteger(expectedNeedsUpdate)) {
+    return res.status(400).json({ error: "عبارة التأكيد ومعرف المعاينة وعددا الحسابات مطلوبان", mutation: "none" });
+  }
+  if (!preview) return res.status(410).json({ error: "انتهت المعاينة أو لم تعد متاحة؛ أنشئ معاينة جديدة", mutation: "none" });
+  if (preview.status === "applied") return res.json({ success: true, duplicate: true, ...preview.result });
+  if (expectedTotal !== preview.total || expectedNeedsUpdate !== preview.needsUpdate) return res.status(409).json({ error: "الأعداد لا تطابق معاينة الحسابات", mutation: "none" });
+  const beforeHashing = getCurrentCaptainPinPolicyRows();
+  if (captainPinPolicyFingerprint(beforeHashing) !== preview.fingerprint) return res.status(409).json({ error: "تغيرت بيانات الحسابات منذ المعاينة؛ أنشئ معاينة جديدة", mutation: "none" });
+  let plan;
+  try { plan = await buildCaptainSharedPinPlan(beforeHashing); }
+  catch (_) { return res.status(500).json({ error: "تعذر تجهيز PIN الثابت؛ لم يتغير أي حساب", mutation: "none" }); }
+  try {
+    const result = db.transaction(() => {
+      const currentRows = getCurrentCaptainPinPolicyRows();
+      if (captainPinPolicyFingerprint(currentRows) !== preview.fingerprint) {
+        const error = new Error("captain_pin_preview_stale");
+        error.code = "CAPTAIN_PIN_PREVIEW_STALE";
+        throw error;
+      }
+      const applied = applyCaptainSharedPinPlan(currentRows, plan, now());
+      audit("captain.pin.shared_policy_applied", "system", "captain_pin_policy", {
+        total: applied.total,
+        updated: applied.updated,
+        alreadyFixed: applied.alreadyFixed,
+        policy: "shared_fixed_pin",
+        pinAuthenticationAvailable: true,
+        whatsappLoginPreserved: true,
+        whatsappMessageSent: false,
+        groupMembershipChanged: false,
+        financialMutation: false,
+        walletMutation: false,
+        orderMutation: false,
+      });
+      return { ...applied, mutation: "captain_pin_hash_only", fixedPin: CAPTAIN_SHARED_PIN, pinAuthenticationAvailable: true, whatsappLoginPreserved: true, whatsappMessageSent: false, groupMembershipChanged: false, financialMutation: false };
+    })();
+    preview.status = "applied";
+    preview.result = { previewId, ...result };
+    res.json({ success: true, ...preview.result });
+  } catch (error) {
+    if (error?.code === "CAPTAIN_PIN_PREVIEW_STALE") return res.status(409).json({ error: "تغيرت بيانات الحسابات أثناء التنفيذ؛ لم يُطبق أي تحديث", mutation: "none" });
+    return res.status(500).json({ error: "تعذر تثبيت PIN؛ تم التراجع عن تحديث الحسابات", mutation: "rolled_back" });
+  }
+});
+
 const SELECTIVE_CAPTAIN_PIN_CONFIRMATION = "RESET_ALL_CAPTAIN_PINS_SELECTIVE_TO_00000";
 const SELECTIVE_CAPTAIN_PIN_EVENT = "captain.pin_reset.selective";
 async function sendCaptainPinNoticeAtMostOnce(captain, content, timeoutMs = 30000) {
@@ -20474,7 +20601,7 @@ app.post("/api/admin/captains/reset-pin-selective", requireAdmin, async (req, re
           `رقم الهاتف: ${captain.phone}`,
           "الرقم السري: 00000",
           `رابط الدخول الفوري: ${appUrl}`,
-          "يرجى تغيير الرقم السري بعد أول دخول وعدم مشاركته مع أي شخص.",
+          "الرمز ثابت لجميع الكباتن ولا يمكن تغييره؛ يبقى تحقق WhatsApp وعضوية القروب مطلوبين.",
         ]);
         let notificationId = existing?.id || null;
         if (existing) {
@@ -20545,7 +20672,7 @@ app.post("/api/admin/group/reset-active-captain-pins", requireAdmin, async (req,
           `رقم الهاتف: ${captain.phone}`,
           "الرقم السري: 00000",
           `رابط الدخول الفوري: ${appUrl}`,
-          "يرجى تغيير الرقم السري بعد أول دخول وعدم مشاركته مع أي شخص.",
+          "الرمز ثابت لجميع الكباتن ولا يمكن تغييره؛ يبقى تحقق WhatsApp وعضوية القروب مطلوبين.",
         ]);
         const sent = await sendServer2DirectAtMostOnce(captain.recipientId, text, undefined, 30000);
         if (!sent) throw new Error("delivery_failed");

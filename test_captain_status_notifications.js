@@ -25,8 +25,10 @@ assert.match(server, /مرحبًا بك يا كابتن/);
 assert.match(server, /مرحبًا بك، حسابك جاهز للدخول/);
 assert.match(server, /رابط الدخول التلقائي لمرة واحدة: \$\{accessLink\.url\}/);
 assert.match(server, /الرابط صالح لمدة 10 دقائق ويفتح الحساب تلقائيًا/);
-assert.match(server, /إذا انتهت الصلاحية اختر WhatsApp واطلب رمز الدخول/);
-assert.match(server, /إذا انتهت الصلاحية استخدم الهاتف والرقم السري/);
+assert.match(server, /whatsappAuth \? `يمكنك الدخول برمز WhatsApp أو PIN الموحد \$\{CAPTAIN_SHARED_PIN\} ثم إكمال تحقق عضوية القروب/,
+  'existing WhatsApp-authenticated captains retain the OTP access option');
+assert.match(server, /إذا انتهت الصلاحية استخدم الهاتف والرمز الثابت \$\{CAPTAIN_SHARED_PIN\} ثم أكمل تحقق WhatsApp وعضوية القروب/,
+  'fixed-PIN access still instructs captains to complete WhatsApp and official-group verification');
 assert.match(server, /captain_login_links/);
 assert.match(server, /used_at IS NULL AND revoked_at IS NULL/);
 assert.doesNotMatch(server, /الخطوة 1: افتح رابط الدخول المباشر المرفق/);

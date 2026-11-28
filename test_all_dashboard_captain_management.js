@@ -28,12 +28,13 @@ assert.match(legacy, /الإزالة والحذف موقوفان/);
 
 for (const [name, page] of [['V26', v26], ['V27', v27]]) {
   assert.match(page, /data-safe-action="edit"/);
-  assert.match(page, /data-safe-action="pin"/);
   assert.match(page, /data-safe-action="archive"/);
   assert.match(page, /data-safe-action="suspend"/);
   assert.match(page, /function openCaptainAction/);
   assert.match(page, /function saveCaptainEdit/);
-  assert.match(page, /function updateCaptainPin/);
+  assert.doesNotMatch(page, /data-safe-action="pin"|function updateCaptainPin|\/api\/admin\/captains\/.*\/pin/,
+    `${name} does not expose a captain PIN change control or client request`);
+  assert.match(page, /PIN موحد ثابت: 00000 · لا يمكن تغييره/);
   assert.match(page, /function archiveCaptainAccount/);
   assert.match(page, /function suspendCaptainAndRemove/);
   assert.match(page, /api\('\/api\/admin\/captains\/'\+encodeURIComponent\(id\),\{method:'DELETE'/);

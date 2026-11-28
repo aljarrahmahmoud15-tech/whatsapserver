@@ -79,9 +79,6 @@ for (const marker of [
 // Real owner decision surfaces and their protected mutation contracts.
 for (const marker of [
   'function renderFinanceDecision',
-  'data-safe-action="pin"',
-  'function updateCaptainPin',
-  "/api/admin/captains/'+encodeURIComponent(id)+'/pin",
   'function renderWalletDecision',
   'function renderTopupDecision',
   'function renderSubscriptionDecision',
@@ -111,6 +108,9 @@ for (const marker of [
   "/api/admin/support-tickets/'+encodeURIComponent(id)",
 ]) assert.match(page, new RegExp(escaped(marker)));
 
+assert.doesNotMatch(page, /data-safe-action="pin"|function updateCaptainPin|\/api\/admin\/captains\/.*\/pin/,
+  'V27 does not expose a captain PIN change control or client request');
+assert.match(page, /PIN موحد ثابت: 00000 · لا يمكن تغييره/);
 assert.match(page, /المالك · القرار الأول والأخير/);
 assert.match(page, /لا يُضاف الرصيد عند الإصدار/);
 assert.match(page, /لا تنفيذ خفي/);
