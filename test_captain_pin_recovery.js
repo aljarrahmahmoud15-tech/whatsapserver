@@ -36,9 +36,8 @@ assert.doesNotMatch(page, /pin-recovery|forgot-pin-btn|recovery-code|\/api\/capt
   'the Captain UI no longer offers a self-service recovery form');
 assert.doesNotMatch(page, /لا يمكنك تغيير الرمز أو استعادته ذاتيًا|إدارة رمز الكابتن|تغيير رمز الدخول|استعادة رمز الدخول/,
   'the legacy Captain UI no longer shows PIN change or recovery guidance');
-assert.match(page, /id="whatsapp-login-btn"/);
-assert.match(page, /\/api\/captain\/whatsapp\/request-code/,
-  'WhatsApp remains a login method, not a PIN reset channel');
+assert.doesNotMatch(page, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/,
+  'the alternate WhatsApp-code login path is retired');
 assert.match(page, /id="group-verification-form"/,
   'official-group membership verification remains unchanged');
 

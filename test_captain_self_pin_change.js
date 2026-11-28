@@ -12,11 +12,15 @@ assert.match(server, /app\.post\("\/api\/captain\/login"/,
   'PIN-based Captain login remains registered');
 assert.match(page, /id="pin" type="password" inputmode="numeric" pattern="\[0-9\]\{5\}" maxlength="5"/,
   'the five-digit PIN remains available only as a masked login credential');
-assert.match(page, /id="whatsapp-login-btn"/,
-  'WhatsApp login remains available');
+assert.doesNotMatch(page, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/,
+  'the alternate WhatsApp-code login path is removed');
+assert.doesNotMatch(server, /app\.post\("\/api\/captain\/whatsapp\/(?:request-code|verify)"/,
+  'the alternate WhatsApp-code API routes are removed');
+assert.match(server, /app\.post\("\/api\/captain\/group-access\/verify"/,
+  'PIN login keeps its WhatsApp-code and official-group verification step');
 assert.match(server, /app\.post\("\/api\/captain\/pin-recovery\/request-code"/,
   'the separate owner-only recovery request route remains untouched');
 assert.match(server, /app\.post\("\/api\/captain\/pin-recovery\/reset"/,
   'the separate owner-only recovery reset route remains untouched');
 
-console.log('Captain self-service change-pin UI/API removed; PIN and WhatsApp login retained: PASS');
+console.log('Captain self-service PIN change and alternate WhatsApp-code login removed; PIN plus OTP retained: PASS');

@@ -23,7 +23,7 @@ assert.match(server, /captain\.login_link\.exchanged/);
 assert.match(server, /source: "magic_link"/);
 assert.match(server, /respondCaptainGroupAccessCodeIssue\(res, issued, "magic_link"\)/);
 
-const exchangeRoute = server.slice(server.indexOf('app.post("/api/captain/login-link/exchange"'), server.indexOf('app.post("/api/captain/whatsapp/request-code"'));
+const exchangeRoute = server.slice(server.indexOf('app.post("/api/captain/login-link/exchange"'), server.indexOf('app.post("/api/internal/nexora/otp"'));
 assert.match(exchangeRoute, /getCaptainOfficialGroupMembership\(link\.phone\)/);
 assert.match(exchangeRoute, /requestCaptainOfficialGroupAccessCode\(/);
 assert.doesNotMatch(exchangeRoute, /jwt\.sign\(/, 'magic-link exchange must not issue a session before group OTP verification');

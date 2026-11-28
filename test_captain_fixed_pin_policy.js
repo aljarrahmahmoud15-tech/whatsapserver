@@ -62,9 +62,10 @@ assert.match(source, /async function verifyCaptainOfficialGroupAccessCode\(user,
 assert.match(source, /async function completeCaptainGroupAccessVerification\(req, res\)[\s\S]*?verification\.status !== "verified"/);
 assert.match(source, /async function completeCaptainGroupAccessVerification\(req, res\)[\s\S]*?setCaptainSessionCookie\(res, token\)/);
 
-const whatsappLogin = sliceBetween('app.post("/api/captain/whatsapp/request-code", async (req, res) => {', 'app.post("/api/internal/nexora/otp"', 'WhatsApp login path');
-assert.match(whatsappLogin, /normalizeCaptainAuthMethod\(user\.captain_auth_method\) !== "whatsapp"/);
-assert.match(whatsappLogin, /requestCaptainOfficialGroupAccessCode\(user, \{ source: "whatsapp_login" \}\)/);
+assert.doesNotMatch(source, /app\.post\("\/api\/captain\/whatsapp\/(?:request-code|verify)"/,
+  'the alternate WhatsApp-code login request and verification routes are retired');
+assert.match(source, /app\.post\("\/api\/captain\/group-access\/verify", captainGroupAccessVerificationRoute\)/,
+  'the shared OTP verification route remains for PIN and approved login links');
 
 assert.doesNotMatch(source, /app\.post\("\/api\/captain\/change-pin"/);
 const recoveryRequest = sliceBetween('app.post("/api/captain/pin-recovery/request-code"', 'app.post("/api/captain/pin-recovery/reset"', 'PIN recovery request rejection');

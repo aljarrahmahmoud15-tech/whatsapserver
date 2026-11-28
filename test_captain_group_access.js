@@ -44,13 +44,14 @@ assert.match(verifyChallenge, /verified_at=\?/);
 assert.match(verifyChallenge, /captain_whatsapp_verified_at/);
 
 const pinLogin = between(server, 'app.post("/api/captain/login"', 'app.delete("/api/captain/account"');
-const magicLogin = between(server, 'app.post("/api/captain/login-link/exchange"', 'app.post("/api/captain/whatsapp/request-code"');
-const whatsappLogin = between(server, 'app.post("/api/captain/whatsapp/request-code"', 'app.post("/api/internal/nexora/otp"');
-for (const [name, route] of [["PIN", pinLogin], ["magic link", magicLogin], ["WhatsApp OTP", whatsappLogin]]) {
+const magicLogin = between(server, 'app.post("/api/captain/login-link/exchange"', 'app.post("/api/internal/nexora/otp"');
+for (const [name, route] of [["PIN", pinLogin], ["magic link", magicLogin]]) {
   assert.match(route, /requestCaptainOfficialGroupAccessCode\(/, `${name} login must use the shared membership-gated code issuer`);
   assert.doesNotMatch(route, /jwt\.sign\(/, `${name} login must not mint a session before OTP verification`);
   assert.doesNotMatch(route, /setCaptainSessionCookie\(/, `${name} login must not set a session before OTP verification`);
 }
+assert.doesNotMatch(server, /app\.post\("\/api\/captain\/whatsapp\/(?:request-code|verify)"/,
+  'alternate WhatsApp-code login routes are absent');
 assert.match(magicLogin, /getCaptainOfficialGroupMembership\(link\.phone\)/);
 
 const authMiddleware = between(server, 'async function validateCaptainSessionGroupAccess(session)', 'function validCustomerPin(value)');
@@ -70,6 +71,9 @@ assert.ok(protectedCaptainRoutes.length >= 16, `expected centralized protection 
 
 assert.match(captain, /id="group-verification-form"/);
 assert.match(captain, /id="group-lock"/);
+assert.doesNotMatch(captain, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/);
+assert.doesNotMatch(rideHtml, /whatsapp-login-button/);
+assert.doesNotMatch(rideClient, /whatsapp-login-button|\/api\/captain\/whatsapp\/request-code/);
 assert.match(captain, /\/api\/captain\/group-access\/verify/);
 assert.match(captain, /startCaptainAccessWatch\(\)/);
 assert.match(captain, /إعادة فحص العضوية/);

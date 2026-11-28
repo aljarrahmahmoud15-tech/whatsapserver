@@ -106,7 +106,7 @@ for (const id of ['classic', 'taj', 'red-white', 'rahlati', 'compact']) {
 const EXPECTED = [
   '/api/captain/access', '/api/captain/group-access/verify', '/api/captain/invites/', '/api/captain/login', '/api/captain/login-link/exchange',
   '/api/captain/logout', '/api/captain/overview', '/api/captain/redeem-card', '/api/captain/register',
-  '/api/captain/topup-request', '/api/captain/whatsapp/request-code', '/api/captain/withdrawal-requests', '/api/support/tickets',
+  '/api/captain/topup-request', '/api/captain/withdrawal-requests', '/api/support/tickets',
 ];
 const found = [...new Set((captain.match(/\/api\/[a-z0-9\/_-]+/gi) || []).map((p) => p.replace(/\/$/, '')))].sort();
 assert.deepEqual(found.map((p) => p.replace(/^\/api\/captain\/invites$/, '/api/captain/invites/')).sort(), EXPECTED.slice().sort(),
@@ -119,8 +119,8 @@ assert.doesNotMatch(captain, /wallet-adjust|commission-withdrawal|\/api\/staff\/
 assert.doesNotMatch(captain, /id="captain-change-pin-form"|\/api\/captain\/change-pin|pin-recovery|forgot-pin-btn|captain-pin-private-note|إدارة رمز الكابتن|تغيير رمز الدخول|استعادة رمز الدخول/);
 assert.match(captain, /id="pin"/);
 assert.match(captain, /pattern="\[0-9\]\{5\}"/);
-assert.match(captain, /id="whatsapp-login-btn"/);
-assert.match(captain, /\/api\/captain\/whatsapp\/request-code/);
+assert.doesNotMatch(captain, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/);
+assert.match(captain, /\/api\/captain\/group-access\/verify/);
 
 // 9) إظهار الرصيد والعمولة المخصومة فقط؛ صافي/حصة الإنتاج لا يظهران للكابتن.
 assert.match(app, /id="balance"/);

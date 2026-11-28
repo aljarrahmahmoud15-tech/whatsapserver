@@ -19,12 +19,14 @@ function loginPinInput(page) {
   return input[0];
 }
 
-test('legacy Captain login explains the fixed shared PIN and retains WhatsApp OTP plus official-group check', () => {
+test('Captain PIN login retains WhatsApp OTP and official-group check but removes alternate code login', () => {
   const captainContext = loginPinContext(captainPage);
   const rideContext = loginPinContext(ridePage);
   assert.doesNotMatch(captainContext, /captain-pin-private-note|تغيير رمز الدخول|استعادة رمز الدخول/);
   assert.match(captainContext, /PIN ثابت لجميع الكباتن:[\s\S]*?00000/);
   assert.match(captainContext, /رمز تحقق WhatsApp وفحص عضوية القروب الرسمي/);
+  assert.doesNotMatch(captainPage, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/);
+  assert.doesNotMatch(ridePage, /whatsapp-login-button/);
   assert.match(rideContext, /id="captain-pin-private-note"/);
   assert.match(rideContext, /لا يمكنك تغيير رمز الدخول أو استعادته من هذه الصفحة/);
   assert.doesNotMatch(rideContext, /0{5}/, 'the separate ride page is not changed to expose the shared PIN');
@@ -44,8 +46,10 @@ test('Captain registration and login display the fixed PIN without a self-servic
   assert.match(captainPage, /id="reg-pin-policy"[\s\S]*?00000[\s\S]*?تحقق WhatsApp وعضوية القروب الرسمي/);
   assert.doesNotMatch(captainPage, /id="reg-pin"/);
   assert.doesNotMatch(captainPage, /aria-label="إدارة رمز الكابتن"|pin-owner-callout|captain-change-pin-form|\/api\/captain\/change-pin|pin-recovery|forgot-pin-btn|تغيير رمز الدخول|استعادة رمز الدخول/);
-  assert.match(captainPage, /id="whatsapp-login-btn"/);
-  assert.match(ridePage, /id="whatsapp-login-button"/);
+  assert.doesNotMatch(captainPage, /whatsapp-login-btn/);
+  assert.doesNotMatch(ridePage, /whatsapp-login-button/);
+  assert.match(captainPage, /\/api\/captain\/group-access\/verify/);
+  assert.match(rideScript, /\/api\/captain\/group-access\/verify/);
 });
 
 test('Captain group-verification and membership-lock UI wiring remains in place', () => {

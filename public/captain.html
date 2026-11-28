@@ -112,7 +112,6 @@
         <p class="muted" id="login-pin-policy">PIN ثابت لجميع الكباتن: <strong dir="ltr">00000</strong>. بعده يلزم رمز تحقق WhatsApp وفحص عضوية القروب الرسمي.</p>
         <button class="primary" id="login-btn" type="submit">دخول البوابة</button>
         <div id="login-error" class="error" role="alert"></div>
-        <button class="link-button" id="whatsapp-login-btn" type="button">دخول برمز WhatsApp</button>
         <div class="hint" id="invite-hint">للتسجيل لأول مرة، ارجع للصفحة السابقة واختر «تسجيل كابتن جديد ذاتيًا».</div>
       </form>
     </section>
@@ -337,11 +336,6 @@
     }
     async function loginApprovedCaptain() {
       if (!submittedCaptain) return;
-      if (submittedCaptain.authMethod === 'whatsapp') {
-        const result = await api('/api/captain/whatsapp/request-code', {method:'POST', body:JSON.stringify({phone:submittedCaptain.phone})});
-        beginGroupVerification(result, submittedCaptain.phone);
-        return;
-      }
       await loginCaptain(submittedCaptain.phone, submittedCaptain.pin);
     }
     async function pollInvite() {
@@ -362,7 +356,6 @@
     $('#entry-login')?.addEventListener('click', () => showSection('login'));
     $('#approved-login')?.addEventListener('click', () => { void loginApprovedCaptain().catch((error) => { $('#register-error').textContent = error.message; }); });
     $('#login-form').addEventListener('submit', async (event) => { event.preventDefault(); const button = $('#login-btn'); button.disabled = true; $('#login-error').textContent = ''; try { await loginCaptain($('#phone').value.trim(), $('#pin').value); $('#pin').value = ''; } catch (error) { $('#login-error').textContent = error.message; } finally { button.disabled = false; } });
-    $('#whatsapp-login-btn')?.addEventListener('click', async () => { const button=$('#whatsapp-login-btn'), phone=$('#phone').value.trim(); button.disabled=true; $('#login-error').textContent=''; try { const result=await api('/api/captain/whatsapp/request-code',{method:'POST',body:JSON.stringify({phone})}); beginGroupVerification(result,phone); } catch(error) { $('#login-error').textContent=error.message||'تعذر إرسال رمز الدخول.'; } finally { button.disabled=false; } });
     $('#group-verification-back')?.addEventListener('click', () => showSection('login'));
     $('#group-verification-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const button=$('#group-verification-submit'), status=$('#group-verification-status'), phone=$('#group-verification-phone').value.trim(), code=$('#group-verification-code').value.trim(); if(!/^\d{6}$/.test(code)){status.textContent='أدخل رمز التحقق المكوّن من 6 أرقام.';return;} button.disabled=true; status.textContent='جارٍ فحص الرمز والعضوية الحالية…'; try { await api('/api/captain/group-access/verify',{method:'POST',body:JSON.stringify({phone,code})}); pendingGroupAccessMethod=null; $('#group-verification-form').reset(); try { await loadOverview(); showSection('app'); startCaptainAccessWatch(); } catch(accessError) { lockCaptainApp(accessError); } } catch(error) { status.textContent=error.message||'تعذر التحقق.'; if(error.status===503) status.textContent='تعذر فحص العضوية مؤقتًا. لم يتغير الحساب؛ أعد المحاولة بعد قليل.'; } finally { button.disabled=false; } });
     $('#group-lock-retry')?.addEventListener('click', async () => { const button=$('#group-lock-retry'); button.disabled=true; $('#group-lock-message').textContent='جارٍ تحديث فحص العضوية…'; try { await api('/api/captain/access'); await loadOverview(); showSection('app'); startCaptainAccessWatch(); } catch(error) { if(error.code==='captain_authentication_required'||error.code==='captain_group_verification_required') { $('#group-lock-title').textContent='أعد تسجيل الدخول'; $('#group-lock-message').textContent=error.message||'سجّل الدخول بعد التأكد من عضويتك في القروب الرسمي.'; } else lockCaptainApp(error); } finally { button.disabled=false; } });

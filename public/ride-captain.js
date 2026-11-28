@@ -175,15 +175,6 @@
     } catch (error) { loginNotice(error.message, "warn"); }
     finally { button.disabled = false; }
   });
-  $("#whatsapp-login-button").addEventListener("click", async () => {
-    const button = $("#whatsapp-login-button"); button.disabled = true; loginNotice("");
-    const phone = $("#phone").value.trim();
-    try {
-      const result = await api("/api/captain/whatsapp/request-code", { method: "POST", body: JSON.stringify({ phone }) });
-      beginVerification(result, phone);
-    } catch (error) { loginNotice(error.message, "warn"); }
-    finally { button.disabled = false; }
-  });
   $("#verify-button").addEventListener("click", async () => {
     const button = $("#verify-button"), phone = $("#verify-phone").value.trim(), code = $("#verify-code").value.trim();
     button.disabled = true; $("#verify-notice").textContent = "جارٍ فحص الرمز والعضوية الحالية…";

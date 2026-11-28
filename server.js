@@ -361,7 +361,6 @@ const adminSendResults = new Map();
 const loginRate = new Map();
 const redeemRate = new Map();
 const adminActionRate = new Map();
-const whatsappAuthRate = new Map();
 const captainGroupAccessRate = new Map();
 const captainPinRecoveryRate = new Map();
 const customerAuthRate = new Map();
@@ -9765,7 +9764,7 @@ function pruneCompletedRunMap(store, atMs = Date.now()) {
 let runtimeMemoryCleanupTimer = null;
 function pruneRuntimeMemoryCaches(atMs = Date.now()) {
   pruneAdminSendState(atMs);
-  [loginRate, redeemRate, adminActionRate, whatsappAuthRate, captainGroupAccessRate, captainPinRecoveryRate, customerAuthRate, apiRate, qrRate].forEach((store) => pruneRateLimitStore(store, atMs));
+  [loginRate, redeemRate, adminActionRate, captainGroupAccessRate, captainPinRecoveryRate, customerAuthRate, apiRate, qrRate].forEach((store) => pruneRateLimitStore(store, atMs));
   pruneTimestampedMap(captainAccessCardAckCache, { atMs, ttlMs: 10 * 60 * 1000, maxEntries: 1000, getAt: (value) => value?.at });
   pruneTimestampedMap(recentMessageEventKeys, { atMs, ttlMs: MESSAGE_EVENT_DEDUP_TTL_MS, maxEntries: 5000, getAt: (value) => value });
   pruneTimestampedMap(whatsappLidPhoneCache, { atMs, ttlMs: WHATSAPP_LID_CACHE_TTL_MS, maxEntries: WHATSAPP_LID_CACHE_MAX_ENTRIES, getAt: (value) => value?.cachedAt });
@@ -13802,17 +13801,6 @@ app.post("/api/captain/login-link/exchange", async (req, res) => {
   audit("captain.login_link.exchanged", "user", link.captain_user_id, { linkId: link.id, verificationRequired: true });
   return respondCaptainGroupAccessCodeIssue(res, issued, "magic_link");
 });
-app.post("/api/captain/whatsapp/request-code", async (req, res) => {
-  const phone = phoneWithCountry(String(req.body?.phone || ""));
-  if (!isValidJordanPhone(phone) || isBlockedPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
-  if (!consumeRateLimit(whatsappAuthRate, `${clientAddress(req)}:${phone}`, 4)) return res.status(429).json({ error: "تم طلب عدة رموز؛ حاول بعد قليل" });
-  const user = findCaptainByPhone(phone, { activeOnly: true });
-  if (!user) return res.status(404).json({ error: "لا يوجد حساب كابتن مفعل بهذا الرقم" });
-  if (normalizeCaptainAuthMethod(user.captain_auth_method) !== "whatsapp") return res.status(409).json({ error: "هذا الحساب يستخدم الرقم السري من 5 أرقام" });
-  if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "تم طلب عدة رموز؛ حاول بعد قليل" });
-  const issued = await requestCaptainOfficialGroupAccessCode(user, { source: "whatsapp_login" });
-  return respondCaptainGroupAccessCodeIssue(res, issued, "whatsapp");
-});
 app.post("/api/internal/nexora/otp", async (req, res) => {
   const configuredSecret = String(process.env.NEXORA_SECRET || "").trim();
   const providedSecret = String(req.get("x-nexora-secret") || "");
@@ -13858,7 +13846,6 @@ async function completeCaptainGroupAccessVerification(req, res) {
 }
 const captainGroupAccessVerificationRoute = (req, res, next) => { void completeCaptainGroupAccessVerification(req, res).catch(next); };
 app.post("/api/captain/group-access/verify", captainGroupAccessVerificationRoute);
-app.post("/api/captain/whatsapp/verify", captainGroupAccessVerificationRoute);
 app.post("/api/captain/logout", (req, res) => {
   clearCaptainSessionCookie(res);
   res.json({ success: true });
