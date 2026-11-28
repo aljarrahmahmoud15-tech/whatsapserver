@@ -17,10 +17,15 @@ assert.doesNotMatch(page, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-
 assert.doesNotMatch(server, /app\.post\("\/api\/captain\/whatsapp\/(?:request-code|verify)"/,
   'the alternate WhatsApp-code API routes are removed');
 assert.match(server, /app\.post\("\/api\/captain\/group-access\/verify"/,
-  'PIN login keeps its WhatsApp-code and official-group verification step');
+  'the separate one-time-link flow retains its WhatsApp-code verification route');
+assert.match(server, /async function completeCaptainPinLogin\(user, res\)[\s\S]*?getCaptainOfficialGroupMembership\(user\.phone\)[\s\S]*?setCaptainSessionCookie\(res, token\)/,
+  'PIN login creates a direct session only after current official-group membership is verified');
+const pinLoginRoute = server.slice(server.indexOf('app.post("/api/captain/login"'), server.indexOf('app.delete("/api/captain/account"'));
+assert.doesNotMatch(pinLoginRoute, /requestCaptainOfficialGroupAccessCode\(/,
+  'PIN login does not request a WhatsApp OTP');
 assert.match(server, /app\.post\("\/api\/captain\/pin-recovery\/request-code"/,
   'the separate owner-only recovery request route remains untouched');
 assert.match(server, /app\.post\("\/api\/captain\/pin-recovery\/reset"/,
   'the separate owner-only recovery reset route remains untouched');
 
-console.log('Captain self-service PIN change and alternate WhatsApp-code login removed; PIN plus OTP retained: PASS');
+console.log('Captain self-service PIN change and alternate WhatsApp-code login removed; PIN direct membership check retained: PASS');

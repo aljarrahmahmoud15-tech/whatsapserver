@@ -14,7 +14,7 @@ assert(server.includes('order_id INTEGER NOT NULL UNIQUE'), 'each order can have
 assert(server.includes('idx_wallet_ledger_idempotency'), 'wallet adjustments have a unique idempotency index');
 assert(!server.includes('app.post("/api/captain/whatsapp/request-code"'), 'alternate WhatsApp-code login cannot request a code');
 assert(!server.includes('app.post("/api/captain/whatsapp/verify"'), 'alternate WhatsApp-code login verification alias is retired');
-assert(server.includes('app.post("/api/captain/group-access/verify"'), 'the shared OTP verification after PIN remains available');
+assert(server.includes('app.post("/api/captain/group-access/verify"'), 'the separate one-time-link OTP verification remains available');
 assert(server.includes('app.get("/api/admin/captains/:id/merge-preview"'), 'captain merge has a dry preview');
 assert(server.includes('app.post("/api/admin/captains/:id/merge"'), 'captain accounts can be merged safely');
 assert(server.includes('await db.backup(path.join(backupDir, backupName))'), 'destructive/history operations create a SQLite backup');
@@ -31,6 +31,6 @@ assert(captain.includes('id="phone"'), 'captain login accepts the registered pho
 assert(captain.includes('id="pin"'), 'captain login accepts the five-digit PIN');
 assert(!captain.includes('whatsapp-login-btn'), 'the legacy WhatsApp OTP login button is removed');
 assert(!captain.includes('/api/captain/whatsapp/request-code'), 'the legacy WhatsApp OTP request is not called by the Captain UI');
-assert(captain.includes('رمز تحقق WhatsApp'), 'PIN login still requires WhatsApp and official-group verification');
+assert(captain.includes('يفحص النظام عضوية القروب الرسمي تلقائيًا قبل فتح البوابة'), 'PIN login checks current official-group membership without a WhatsApp OTP');
 assert(!captain.includes('id="login-auth-method"'), 'captain login has no second authentication selector');
 console.log('captain management, authentication, and historical-order guardrails verified');

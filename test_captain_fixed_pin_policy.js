@@ -48,10 +48,20 @@ assert.match(adminCreate, /captain_auth_method=\?,captain_pin_hash=\?/);
 const login = sliceBetween('app.post("/api/captain/login", async (req, res) => {', 'app.delete("/api/captain/account"', 'captain PIN login');
 assert.match(login, /validCaptainPin\(pin\) && bcrypt\.compareSync\(pin, user\.captain_pin_hash\)/);
 assert.match(login, /user\.active \|\| user\.account_status !== "active"/);
-assert.match(login, /requestCaptainOfficialGroupAccessCode\(user, \{ source: "pin_login" \}\)/);
-assert.match(login, /respondCaptainGroupAccessCodeIssue\(res, issued, "pin"\)/);
+assert.match(login, /completeCaptainPinLogin\(user, res\)/);
+assert.doesNotMatch(login, /requestCaptainOfficialGroupAccessCode\(|respondCaptainGroupAccessCodeIssue\(/);
 assert.doesNotMatch(login, /setCaptainSessionCookie/,
-  'PIN entry alone cannot create a captain session before WhatsApp and group verification');
+  'the route delegates session creation to the membership-gated PIN handler');
+
+const pinSession = sliceBetween('async function completeCaptainPinLogin(user, res)', 'async function resolveReadableGroupChat', 'PIN login membership session');
+assert.match(pinSession, /getCaptainOfficialGroupMembership\(user\.phone\)/);
+assert.match(pinSession, /membership\.status !== "member"/);
+assert.match(pinSession, /membership\.status === "unavailable"/);
+assert.match(pinSession, /UPDATE users SET captain_whatsapp_verified_at=/);
+assert.match(pinSession, /active=1 AND account_status='active'/);
+assert.match(pinSession, /jwt\.sign\(/);
+assert.match(pinSession, /setCaptainSessionCookie\(res, token\)/);
+assert.doesNotMatch(pinSession, /sendBotText\(|createCaptainWhatsappCode\(|captain_auth_challenges/);
 
 const accessCode = sliceBetween('async function requestCaptainOfficialGroupAccessCode(', 'function respondCaptainGroupAccessCodeIssue', 'WhatsApp group access-code issuance');
 assert.match(accessCode, /getCaptainOfficialGroupMembership\(user\.phone\)/);
@@ -65,7 +75,7 @@ assert.match(source, /async function completeCaptainGroupAccessVerification\(req
 assert.doesNotMatch(source, /app\.post\("\/api\/captain\/whatsapp\/(?:request-code|verify)"/,
   'the alternate WhatsApp-code login request and verification routes are retired');
 assert.match(source, /app\.post\("\/api\/captain\/group-access\/verify", captainGroupAccessVerificationRoute\)/,
-  'the shared OTP verification route remains for PIN and approved login links');
+  'the OTP verification route remains for the separate approved login-link flow');
 
 assert.doesNotMatch(source, /app\.post\("\/api\/captain\/change-pin"/);
 const recoveryRequest = sliceBetween('app.post("/api/captain/pin-recovery/request-code"', 'app.post("/api/captain/pin-recovery/reset"', 'PIN recovery request rejection');
@@ -282,7 +292,7 @@ async function testStalePreviewAndInTransactionRace() {
 (async () => {
   await testBulkPreviewAndApply();
   await testStalePreviewAndInTransactionRace();
-  console.log('fixed captain PIN lifecycle, OTP/group gates, and isolated preview/apply safeguards: PASS');
+  console.log('fixed captain PIN lifecycle, direct membership-gated login, and isolated preview/apply safeguards: PASS');
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

@@ -45,11 +45,19 @@ assert.match(verifyChallenge, /captain_whatsapp_verified_at/);
 
 const pinLogin = between(server, 'app.post("/api/captain/login"', 'app.delete("/api/captain/account"');
 const magicLogin = between(server, 'app.post("/api/captain/login-link/exchange"', 'app.post("/api/internal/nexora/otp"');
-for (const [name, route] of [["PIN", pinLogin], ["magic link", magicLogin]]) {
-  assert.match(route, /requestCaptainOfficialGroupAccessCode\(/, `${name} login must use the shared membership-gated code issuer`);
-  assert.doesNotMatch(route, /jwt\.sign\(/, `${name} login must not mint a session before OTP verification`);
-  assert.doesNotMatch(route, /setCaptainSessionCookie\(/, `${name} login must not set a session before OTP verification`);
-}
+const directPinSession = between(server, 'async function completeCaptainPinLogin(user, res)', 'async function resolveReadableGroupChat(groupId)');
+assert.match(pinLogin, /completeCaptainPinLogin\(user, res\)/, 'PIN login delegates to the direct membership-gated session issuer');
+assert.doesNotMatch(pinLogin, /requestCaptainOfficialGroupAccessCode\(|requiresGroupVerification|sendBotText\(/, 'PIN login does not issue or require a WhatsApp OTP');
+assert.match(directPinSession, /getCaptainOfficialGroupMembership\(user\.phone\)/);
+assert.match(directPinSession, /membership\.status !== "member"/);
+assert.match(directPinSession, /UPDATE users SET captain_whatsapp_verified_at=/);
+assert.match(directPinSession, /captain_last_login_at/);
+assert.match(directPinSession, /jwt\.sign\(/);
+assert.match(directPinSession, /setCaptainSessionCookie\(res, token\)/);
+assert.doesNotMatch(directPinSession, /sendBotText\(|createCaptainWhatsappCode\(|captain_auth_challenges/);
+assert.match(magicLogin, /requestCaptainOfficialGroupAccessCode\(/, 'the separate one-time-link flow retains its OTP');
+assert.doesNotMatch(magicLogin, /jwt\.sign\(/, 'magic-link exchange still does not issue a session before its separate OTP');
+assert.doesNotMatch(magicLogin, /setCaptainSessionCookie\(/, 'magic-link exchange still does not set a session before OTP');
 assert.doesNotMatch(server, /app\.post\("\/api\/captain\/whatsapp\/(?:request-code|verify)"/,
   'alternate WhatsApp-code login routes are absent');
 assert.match(magicLogin, /getCaptainOfficialGroupMembership\(link\.phone\)/);
@@ -77,14 +85,14 @@ assert.doesNotMatch(rideClient, /whatsapp-login-button|\/api\/captain\/whatsapp\
 assert.match(captain, /\/api\/captain\/group-access\/verify/);
 assert.match(captain, /startCaptainAccessWatch\(\)/);
 assert.match(captain, /إعادة فحص العضوية/);
-assert.match(rideHtml, /id="verify-card"/);
+assert.doesNotMatch(rideHtml, /id="verify-card"|id="verify-code"/);
 assert.match(rideHtml, /id="lock-card"/);
 assert.match(rideHtml, /src="\/ride-captain\.js"/);
-assert.match(rideClient, /\/api\/captain\/group-access\/verify/);
+assert.doesNotMatch(rideClient, /\/api\/captain\/group-access\/verify|beginVerification|requiresGroupVerification/);
 assert.match(rideClient, /\/api\/captain\/access/);
 assert.match(rideClient, /function lockAccess\(/);
 assert.match(rideClient, /closeStream\(\);\s*stopWatch\(\);\s*stopPolling\(\)/);
-assert.match(serviceWorker, /v27-captain-shell-v5/);
+assert.match(serviceWorker, /v27-captain-shell-v6/);
 assert.match(serviceWorker, /url\.pathname\.startsWith\('\/api\/'\)/);
 
-console.log('captain group OTP, live membership lock, temporary-unavailable behavior, and PWA guardrails verified');
+console.log('captain PIN direct-membership login, separate magic-link OTP, live membership lock, and PWA guardrails verified');

@@ -1,6 +1,6 @@
 (() => {
   const $ = (selector) => document.querySelector(selector);
-  const state = { rides: [], watch: null, timer: null, stream: null, phone: "" };
+  const state = { rides: [], watch: null, timer: null, stream: null };
   const ACCESS_CODES = new Set([
     "captain_authentication_required",
     "captain_group_verification_required",
@@ -34,15 +34,7 @@
     if (node) { node.textContent = text; node.className = `notice ${tone}`; }
   }
   function showScreen(id) {
-    ["login-card", "verify-card", "lock-card", "app"].forEach((name) => $("#" + name)?.classList.toggle("hidden", name !== id));
-  }
-  function beginVerification(result, phone) {
-    state.phone = String(phone || "").trim();
-    $("#verify-phone").value = state.phone;
-    $("#verify-code").value = "";
-    $("#verify-notice").textContent = result?.message || "أدخل الرمز المرسل إلى WhatsApp المسجل.";
-    showScreen("verify-card");
-    $("#verify-code").focus();
+    ["login-card", "lock-card", "app"].forEach((name) => $("#" + name)?.classList.toggle("hidden", name !== id));
   }
   function closeStream() { state.stream?.close(); state.stream = null; }
   function connectStream() {
@@ -170,21 +162,10 @@
     const phone = $("#phone").value.trim();
     try {
       const result = await api("/api/captain/login", { method: "POST", body: JSON.stringify({ phone, pin: $("#pin").value.trim() }) });
-      if (result.requiresGroupVerification) beginVerification(result, phone);
-      else await openApp(result.user?.name || "");
+      await openApp(result.user?.name || "");
     } catch (error) { loginNotice(error.message, "warn"); }
     finally { button.disabled = false; }
   });
-  $("#verify-button").addEventListener("click", async () => {
-    const button = $("#verify-button"), phone = $("#verify-phone").value.trim(), code = $("#verify-code").value.trim();
-    button.disabled = true; $("#verify-notice").textContent = "جارٍ فحص الرمز والعضوية الحالية…";
-    try {
-      const result = await api("/api/captain/group-access/verify", { method: "POST", body: JSON.stringify({ phone, code }) });
-      state.phone = phone; $("#verify-code").value = ""; await openApp(result.user?.name || "");
-    } catch (error) { $("#verify-notice").textContent = error.message || "تعذر التحقق."; }
-    finally { button.disabled = false; }
-  });
-  $("#verify-back-button").addEventListener("click", () => showScreen("login-card"));
   $("#location-button").addEventListener("click", () => sendLocation(activeRide()?.id || null));
   $("#refresh-button").addEventListener("click", () => void load());
   $("#logout-button").addEventListener("click", async () => {

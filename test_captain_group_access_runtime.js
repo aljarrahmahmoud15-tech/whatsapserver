@@ -120,7 +120,7 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   api.invalidateCaptainGroupMembershipCache();
 
   const readsBeforeIssue = freshReads.length;
-  const issued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'pin_login' });
+  const issued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
   assert.equal(issued.status, 'sent');
   assert.equal(freshReads.length, readsBeforeIssue + 1);
   assert.equal(freshReads.at(-1).groupId, officialGroup);
@@ -147,7 +147,7 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   assert.equal(challenge.attempts, 5);
   assert.equal((await api.verifyCaptainOfficialGroupAccessCode(user, '000000')).status, 'expired', 'a sixth attempt is refused');
 
-  const reissued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'pin_login' });
+  const reissued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
   assert.equal(reissued.status, 'sent');
   const verified = await api.verifyCaptainOfficialGroupAccessCode(user, generatedCode);
   assert.equal(verified.status, 'verified');
@@ -158,12 +158,12 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
 
   const messagesBeforeUnavailable = sentMessages.length;
   const proofBeforeUnavailable = storedUser.captain_whatsapp_verified_at;
-  const pending = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'pin_login' });
+  const pending = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
   assert.equal(pending.status, 'sent');
   snapshotAvailable = false;
   api.invalidateCaptainGroupMembershipCache();
   assert.equal((await api.verifyCaptainOfficialGroupAccessCode(user, generatedCode)).status, 'unavailable', 'a null fresh snapshot blocks verification without consuming the OTP');
-  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user)).status, 'unavailable');
+  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' })).status, 'unavailable');
   assert.equal(sentMessages.length, messagesBeforeUnavailable + 1, 'no additional OTP is sent when membership cannot be checked');
   assert.equal(db.prepare('SELECT captain_whatsapp_verified_at FROM users WHERE id=1').get().captain_whatsapp_verified_at, proofBeforeUnavailable, 'transient read failures do not revoke access proof');
   let pendingChallenge = db.prepare('SELECT attempts,verified_at FROM captain_auth_challenges WHERE id=?').get(pending.challengeId);
@@ -181,7 +181,7 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   snapshotThrows = false;
   memberPresent = false;
   api.invalidateCaptainGroupMembershipCache();
-  const nonMember = await api.requestCaptainOfficialGroupAccessCode(user);
+  const nonMember = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
   assert.equal(nonMember.status, 'not_member');
   assert.equal(sentMessages.length, messagesBeforeUnavailable + 1, 'confirmed non-members receive no new code');
   const afterLeave = db.prepare('SELECT active,account_status,wallet_cents,captain_whatsapp_verified_at FROM users WHERE id=1').get();
@@ -192,7 +192,7 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   const readsBeforeWrongGroup = freshReads.length;
   runtimeGroup = 'untrusted-group@g.us';
   api.invalidateCaptainGroupMembershipCache();
-  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user)).status, 'unavailable', 'membership checks fail closed outside the configured official group');
+  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' })).status, 'unavailable', 'membership checks fail closed outside the configured official group');
   assert.equal(freshReads.length, readsBeforeWrongGroup, 'no participant lookup is performed for another group');
   assert.equal(sentMessages.length, messagesBeforeUnavailable + 1, 'no code is sent after a non-official-group check');
   assert.ok(audits.some((entry) => entry[0] === 'captain.group_access.revoked'));

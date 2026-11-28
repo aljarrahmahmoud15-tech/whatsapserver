@@ -6285,6 +6285,24 @@ async function verifyCaptainOfficialGroupAccessCode(user, code) {
     return { status: "verified", verifiedAt, challengeId: Number(challenge.id) };
   })();
 }
+async function completeCaptainPinLogin(user, res) {
+  if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) {
+    return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
+  }
+  const membership = await getCaptainOfficialGroupMembership(user.phone);
+  if (membership.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
+  if (membership.status !== "member") {
+    revokeCaptainOfficialGroupVerification(user.id, "not_official_group_member");
+    return res.status(403).json({ code: "captain_official_group_membership_required", error: "يجب أن يكون رقمك المسجل عضوًا في القروب الرسمي قبل تسجيل الدخول." });
+  }
+  const verifiedAt = now();
+  const updated = db.prepare("UPDATE users SET captain_whatsapp_verified_at=?,captain_last_login_at=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active'").run(verifiedAt, verifiedAt, verifiedAt, user.id);
+  if (!updated.changes) return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
+  const token = jwt.sign({ role: "captain", userId: user.id, phone: user.phone, groupVerifiedAt: verifiedAt }, CAPTAIN_SESSION_SECRET, { expiresIn: "7d" });
+  setCaptainSessionCookie(res, token);
+  audit("captain.pin_login.membership_verified", "user", user.id, { authMethod: "pin", membershipVerified: true, otpSent: false });
+  return res.json({ success: true, authMethod: "pin", user: { id: user.id, phone: user.phone, name: user.name, role: user.role, active: true } });
+}
 async function resolveReadableGroupChat(groupId) {
   if (!groupId || !client || !isReady) return null;
   let chat = await withTimeout(client.getChatById(groupId), 5000, null);
@@ -13744,9 +13762,8 @@ app.post("/api/captain/login", async (req, res) => {
   const pinValid = Boolean(user.captain_pin_hash) && validCaptainPin(pin) && bcrypt.compareSync(pin, user.captain_pin_hash);
   if (!pinValid) return res.status(401).json({ error: "الرقم السري أو بيانات دخول الكابتن غير صحيحة" });
   if (!user.active || user.account_status !== "active") return res.status(403).json({ error: "حساب الكابتن غير مفعل" });
-  if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "تم طلب عدة رموز؛ حاول بعد قليل" });
-  const issued = await requestCaptainOfficialGroupAccessCode(user, { source: "pin_login" });
-  return respondCaptainGroupAccessCodeIssue(res, issued, "pin");
+  if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "محاولات دخول كثيرة؛ حاول بعد قليل" });
+  return completeCaptainPinLogin(user, res);
 });
 app.delete("/api/captain/account", requireCaptain, (req, res) => {
   const captainId = Number(req.captainSession.userId);
