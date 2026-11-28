@@ -33,7 +33,6 @@ const ORDER = [
   ['aria-label="طلب سحب المستحقات"', 'سحب المستحقات'],
   ['aria-label="أدوات V27 للكابتن"', 'أدوات V27'],
   ['aria-label="خدمة العملاء للكابتن"', 'خدمة العملاء'],
-  ['aria-label="إدارة رمز الكابتن"', 'إدارة الرمز'],
   ['<div class="footer"', 'التذييل'],
 ];
 let previous = -1;
@@ -45,12 +44,11 @@ for (const [marker, label] of ORDER) {
 
 // 2) لا لوحة تشغيلية ضاعت؛ معرض التصاميم حُذف عمدًا.
 for (const label of ['الملخص المالي', 'الطلبات الجارية والمعلقة', 'الطلبات القديمة المحفوظة', 'الطلبات الجديدة للكابتن', 'طلب شحن الرصيد',
-  'بطاقات شحن الرصيد', 'طلب سحب المستحقات', 'أدوات V27 للكابتن', 'خدمة العملاء للكابتن',
-  'إدارة رمز الكابتن']) {
+  'بطاقات شحن الرصيد', 'طلب سحب المستحقات', 'أدوات V27 للكابتن', 'خدمة العملاء للكابتن']) {
   assert.ok(app.includes(`aria-label="${label}"`), `قسم ${label} لم يُحذف`);
 }
 assert.doesNotMatch(app, /captain-design-gallery|معرض التصاميم القديمة|التصاميم القديمة/, 'معرض التصاميم وخياره محذوفان');
-assert.equal((app.match(/aria-label="إدارة رمز الكابتن"/g) || []).length, 1, 'قسم إدارة الرمز واحد');
+assert.doesNotMatch(app, /aria-label="إدارة رمز الكابتن"|pin-owner-callout/, 'قسم تغيير الرمز محذوف من واجهة الكابتن القديمة');
 assert.equal((app.match(/aria-label="طلب شحن الرصيد"/g) || []).length, 1, 'قسم الشحن واحد');
 assert.ok((app.match(/<section/g) || []).length >= 11, 'عدد الأقسام محفوظ');
 
@@ -89,8 +87,8 @@ for (const text of ['السعر [القيمة]', 'لا تكتب الوقت أو 
 }
 assert.match(app, /id="captain-guide-copy-btn"[^>]*>نسخ صيغة الطلب</);
 
-// 6) مجموعة «حسابي»: ست لوحات فقط، مطوية خلف زر واحد، ولا غلاف يغيّر محددات التصاميم.
-assert.equal((app.match(/captain-account-item/g) || []).length, 6, 'ست لوحات داخل حسابي');
+// 6) مجموعة «حسابي»: خمس لوحات بعد حذف إدارة PIN، مطوية خلف زر واحد، ولا غلاف يغيّر محددات التصاميم.
+assert.equal((app.match(/captain-account-item/g) || []).length, 5, 'خمس لوحات داخل حسابي بعد حذف إدارة الرمز');
 assert.match(app, /id="captain-account-toggle" type="button" aria-expanded="false"/);
 assert.doesNotMatch(app, /<details class="captain-account/, 'حسابي لا يغلّف الأقسام بوسوم جديدة');
 assert.match(captain, /#app:not\(\.account-open\) \.captain-account-item\{display:none\}/);
@@ -117,10 +115,10 @@ assert.doesNotMatch(captain, /\/api\/captain\/ui-design/, 'واجهة الكاب
 assert.doesNotMatch(captain, /\/api\/admin\//, 'لا استدعاء أي مسار إدارة من بوابة الكابتن');
 assert.doesNotMatch(captain, /wallet-adjust|commission-withdrawal|\/api\/staff\//, 'لا مسار مالي إداري في بوابة الكابتن');
 
-// 8) المصادقة كما هي: PIN دخول مقنّع من 5 أرقام؛ التغيير والاستعادة للمالك فقط.
-assert.doesNotMatch(captain, /id="captain-change-pin-form"|pin-recovery|forgot-pin-btn/);
+// 8) المصادقة كما هي: PIN دخول مقنّع من 5 أرقام؛ لا تعرض الواجهة القديمة مسار تغيير أو استعادة.
+assert.doesNotMatch(captain, /id="captain-change-pin-form"|\/api\/captain\/change-pin|pin-recovery|forgot-pin-btn|captain-pin-private-note|إدارة رمز الكابتن|تغيير رمز الدخول|استعادة رمز الدخول/);
+assert.match(captain, /id="pin"/);
 assert.match(captain, /pattern="\[0-9\]\{5\}"/);
-assert.match(captain, /تغيير رمز الدخول أو استعادته متاح للمالك فقط/);
 assert.match(captain, /id="whatsapp-login-btn"/);
 assert.match(captain, /\/api\/captain\/whatsapp\/request-code/);
 

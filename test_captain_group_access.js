@@ -43,7 +43,7 @@ assert.match(verifyChallenge, /constantTimeEquals\(challenge\.code_hash/);
 assert.match(verifyChallenge, /verified_at=\?/);
 assert.match(verifyChallenge, /captain_whatsapp_verified_at/);
 
-const pinLogin = between(server, 'app.post("/api/captain/login"', 'app.post("/api/captain/change-pin"');
+const pinLogin = between(server, 'app.post("/api/captain/login"', 'app.delete("/api/captain/account"');
 const magicLogin = between(server, 'app.post("/api/captain/login-link/exchange"', 'app.post("/api/captain/whatsapp/request-code"');
 const whatsappLogin = between(server, 'app.post("/api/captain/whatsapp/request-code"', 'app.post("/api/internal/nexora/otp"');
 for (const [name, route] of [["PIN", pinLogin], ["magic link", magicLogin], ["WhatsApp OTP", whatsappLogin]]) {
@@ -66,7 +66,7 @@ assert.match(server, /app\.get\("\/api\/captain\/access", requireCaptain/);
 assert.match(server, /validateCaptainSessionGroupAccess\(req\.captainSession\)[\s\S]*?res\.end\(\)/);
 
 const protectedCaptainRoutes = server.match(/app\.(?:get|post|put|delete)\("[^"]+",\s*requireCaptain/g) || [];
-assert.ok(protectedCaptainRoutes.length >= 17, `expected centralized protection on Captain routes, found ${protectedCaptainRoutes.length}`);
+assert.ok(protectedCaptainRoutes.length >= 16, `expected centralized protection on Captain routes, found ${protectedCaptainRoutes.length}`);
 
 assert.match(captain, /id="group-verification-form"/);
 assert.match(captain, /id="group-lock"/);

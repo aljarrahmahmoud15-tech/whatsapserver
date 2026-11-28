@@ -60,11 +60,6 @@
 .account-badge{margin-inline-start:.4rem;padding:.1rem .45rem;border-radius:999px;background:var(--orange);color:#0a1727;font-size:.7rem;font-weight:800}
 @media(max-width:620px){.trip-time-chip{font-size:.8rem}.head-actions{flex-wrap:wrap}}
   </style>
-<style>
-.pin-owner-callout{display:grid;gap:6px;margin-top:12px;padding:14px 15px;border:1px solid rgba(72,217,209,.34);border-radius:14px;background:linear-gradient(135deg,rgba(72,217,209,.1),rgba(10,23,39,.88));color:var(--muted);font-size:11px;line-height:1.85}
-.pin-owner-callout strong{color:var(--cyan);font-size:12px}
-.pin-owner-callout p{margin:0}
-</style>
 </head>
 <body>
   <div class="shell">
@@ -116,7 +111,6 @@
         <p class="muted">بعد موافقة الشركة، أدخل نفس رقم الهاتف الذي سجلت به والرقم السري لعرض الرصيد والأرباح الفعلية.</p>
         <label class="label">رقم هاتف الكابتن<input class="input" id="phone" inputmode="tel" autocomplete="tel" required></label>
         <label class="label">الرقم السري من 5 أرقام<input class="input" id="pin" type="password" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" autocomplete="current-password" required></label>
-        <p class="muted pin-help" id="captain-pin-private-note">تغيير رمز الدخول أو استعادته متاح للمالك فقط. تواصل معه عند الحاجة، ولا تشارك الرمز الحالي مع أحد.</p>
         <button class="primary" id="login-btn" type="submit">دخول البوابة</button>
         <div id="login-error" class="error" role="alert"></div>
         <button class="link-button" id="whatsapp-login-btn" type="button">دخول برمز WhatsApp</button>
@@ -194,7 +188,6 @@
       <section class="topup-request panel withdrawal-request-panel captain-account-item" aria-label="طلب سحب المستحقات"><div class="panel-head"><div><h2>طلب سحب المستحقات</h2><p>أنشئ طلبًا للمراجعة. لا يُخصم أي مبلغ من رصيدك إلا بعد موافقة المالك.</p></div><span class="count">OWNER APPROVAL</span></div><div class="topup-form"><label class="label">المبلغ المطلوب (JOD)<input class="input" id="withdrawal-request-value" type="number" min="0.01" max="1000000" step="0.01" placeholder="مثال: 10.00" required></label><label class="label wide">ملاحظة للمالك (اختياري)<input class="input" id="withdrawal-request-note" maxlength="240" placeholder="سبب أو ملاحظة الطلب"></label><button class="primary" id="withdrawal-request-btn" type="button">إرسال طلب السحب</button></div><div id="withdrawal-request-status" class="hint" role="status" aria-live="polite"></div><div id="withdrawal-request-list" class="rows"></div></section>
       <section class="captain-tools panel captain-account-item" aria-label="أدوات V27 للكابتن"><div class="panel-head"><div><h2>مساحة V27 للكابتن</h2><p>خدمة العملاء والتثبيت من نفس التطبيق، بعد اعتماد الحساب.</p></div><span class="count">V27</span></div><div class="captain-tool-grid"><button class="primary" id="install-app-btn" type="button">تثبيت تطبيق V27 على الجهاز</button><button class="ghost" id="captain-support-open" type="button">فتح خدمة العملاء</button></div><div id="install-status" class="hint" role="status">التثبيت يظهر مباشرة عند جاهزية المتصفح.</div></section>
       <section id="captain-support-panel" class="panel hidden captain-account-item" aria-label="خدمة العملاء للكابتن"><div class="panel-head"><div><h2>خدمة العملاء</h2><p>أرسل البلاغ أو الاستفسار إلى مركز V27، وسيظهر للمالك في نافذة الدعم.</p></div><button class="ghost" id="captain-support-close" type="button">إغلاق</button></div><form id="captain-support-form" class="support-form"><label class="label">نوع الطلب<select class="input" id="captain-support-category"><option value="general">استفسار عام</option><option value="booking">طلب أو رحلة</option><option value="topup_card">طلب شحن رصيد</option></select></label><label class="label">التفاصيل<textarea class="input" id="captain-support-message" maxlength="2000" required placeholder="اكتب التفاصيل بوضوح"></textarea></label><label class="label hidden" id="captain-support-value-label">قيمة الشحن المطلوبة (JOD)<input class="input" id="captain-support-value" type="number" min="1" max="1000" step="0.01"></label><button class="primary" id="captain-support-submit" type="submit">إرسال إلى خدمة العملاء</button><div id="captain-support-status" class="hint" role="status"></div></form></section>
-      <section class="panel captain-account-item" aria-label="إدارة رمز الكابتن"><div class="panel-head"><div><h2>رمز الدخول</h2><p>تغيير الرمز واستعادته متاحان للمالك فقط.</p></div><span class="count">إجراء المالك</span></div><div class="pin-owner-callout" role="note"><strong>لا يمكنك تغيير الرمز أو استعادته ذاتيًا</strong><p>تواصل مع المالك ليغيّر رمز الدخول عبر لوحة الإدارة. لن يظهر الرمز الحالي هنا، ولن يُرسل الرمز الجديد تلقائيًا.</p></div></section>
       <div class="footer">كل الأرقام في هذه الصفحة تُقرأ مباشرة من قاعدة بيانات النظام ولا توجد قيم افتراضية للعرض.</div>
     </section>
   </div>

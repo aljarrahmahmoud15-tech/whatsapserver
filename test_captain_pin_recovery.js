@@ -34,7 +34,8 @@ for (const [name, route] of [['request', requestRoute], ['reset', resetRoute]]) 
 
 assert.doesNotMatch(page, /pin-recovery|forgot-pin-btn|recovery-code|\/api\/captain\/pin-recovery/,
   'the Captain UI no longer offers a self-service recovery form');
-assert.match(page, /لا يمكنك تغيير الرمز أو استعادته ذاتيًا/);
+assert.doesNotMatch(page, /لا يمكنك تغيير الرمز أو استعادته ذاتيًا|إدارة رمز الكابتن|تغيير رمز الدخول|استعادة رمز الدخول/,
+  'the legacy Captain UI no longer shows PIN change or recovery guidance');
 assert.match(page, /id="whatsapp-login-btn"/);
 assert.match(page, /\/api\/captain\/whatsapp\/request-code/,
   'WhatsApp remains a login method, not a PIN reset channel');

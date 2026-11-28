@@ -13740,10 +13740,6 @@ app.post("/api/captain/login", async (req, res) => {
   const issued = await requestCaptainOfficialGroupAccessCode(user, { source: "pin_login" });
   return respondCaptainGroupAccessCodeIssue(res, issued, "pin");
 });
-app.post("/api/captain/change-pin", requireCaptain, adminMutationLimiter, (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  return res.status(403).json({ success: false, code: "captain_pin_owner_only", error: "تغيير رمز الدخول متاح للمالك فقط" });
-});
 app.delete("/api/captain/account", requireCaptain, (req, res) => {
   const captainId = Number(req.captainSession.userId);
   const captain = db.prepare("SELECT id,phone,name,active,is_bot,wallet_cents,account_status FROM users WHERE id=? AND role='captain' LIMIT 1").get(captainId);

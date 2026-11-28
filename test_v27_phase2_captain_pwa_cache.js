@@ -21,6 +21,7 @@ assert.match(captain, /id="install-app-btn"/);
 assert.match(captain, /beforeinstallprompt/);
 assert.match(captain, /serviceWorker\.register\('\/captain-sw\.js'/);
 assert.match(sw, /url\.pathname\.startsWith\('\/api\/'\)/);
+assert.doesNotMatch(captain, /aria-label="إدارة رمز الكابتن"|\/api\/captain\/change-pin|captain-pin-private-note/);
 
 assert.match(admin, /<title>وصلني الآن · Owner Control V27<\/title>/);
 assert.match(admin, /class="v27-signal-mark"[^>]*>V27<\/span>/);
