@@ -21047,6 +21047,18 @@ app.get("/api/admin/support-tickets", requireAdmin, adminReadLimiter, v27AdminRe
   const rows = db.prepare("SELECT * FROM support_tickets ORDER BY updated_at DESC LIMIT 200").all();
   res.json({ tickets: rows.map((row) => ({ ...row, requestedValue: row.requested_value_cents === null ? null : money(row.requested_value_cents) })) });
 });
+app.get("/api/admin/captain-topup-request-status", requireAdmin, adminReadLimiter, (req, res) => {
+  const pending = db.prepare("SELECT account_ref,COUNT(*) AS open_count FROM support_tickets WHERE category='topup_card' AND status IN ('new','in_progress') AND account_ref IS NOT NULL GROUP BY account_ref").all();
+  const countsByAccount = new Map(pending.map((row) => [phoneWithCountry(row.account_ref), Number(row.open_count || 0)]));
+  const captains = db.prepare("SELECT id,phone FROM users WHERE role='captain'").all();
+  const requests = captains.map((captain) => ({ captainId: Number(captain.id), count: Number(countsByAccount.get(phoneWithCountry(captain.phone)) || 0) })).filter((row) => Number.isSafeInteger(row.captainId) && row.captainId > 0 && row.count > 0);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ requests });
+});
+function isSingleFiveJodTopupRequest(ticketId, valueCents, openTicketIds) {
+  const id = Number(ticketId);
+  return Number.isSafeInteger(id) && id > 0 && Number(valueCents) === 500 && Array.isArray(openTicketIds) && openTicketIds.length === 1 && Number(openTicketIds[0]) === id;
+}
 app.get("/api/admin/captains/:id/topup-requests", requireAdmin, adminReadLimiter, (req, res) => {
   const captainId = Number(req.params.id);
   if (!Number.isSafeInteger(captainId) || captainId <= 0) return res.status(400).json({ error: "رقم الكابتن غير صالح" });
@@ -21100,6 +21112,10 @@ app.post("/api/admin/support-tickets/:id/fulfill-topup", requireAdmin, async (re
   if (!captain || !captain.active) return res.status(409).json({ error: "الكابتن غير موجود أو غير نشط" });
   const valueCents = Number(ticket.requested_value_cents || 0);
   if (valueCents <= 0) return res.status(400).json({ error: "قيمة الشحن غير صالحة" });
+  if (req.body?.fixedFiveJod === true) {
+    const openTicketIds = db.prepare("SELECT id FROM support_tickets WHERE account_ref=? AND category='topup_card' AND status IN ('new','in_progress') ORDER BY id").all(phoneWithCountry(ticket.account_ref || "")).map((row) => Number(row.id));
+    if (!isSingleFiveJodTopupRequest(ticketId, valueCents, openTicketIds)) return res.status(409).json({ error: "زر بطاقة 5 د.أ يتطلب طلب شحن مفتوحًا واحدًا فقط بقيمة 5.00 د.أ" });
+  }
   if (!cardEncryptionKey) return res.status(503).json({ error: "تشفير بطاقات الشحن غير مهيأ" });
   const issueIdempotencyKey = `SUPPORT-TICKET-${ticketId}`;
   let card = db.prepare("SELECT * FROM topup_cards WHERE issue_idempotency_key=? LIMIT 1").get(issueIdempotencyKey);

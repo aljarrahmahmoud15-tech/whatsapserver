@@ -144,8 +144,8 @@ try {
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
 
-const buttonMarkup = /data-safe-action="edit">تعديل البيانات<\/button><button class="secondary" type="button" data-captain-withdrawal-approve="\$\{id\}"[^>]*>موافقة السحب<\/button>/;
-assert.match(v26, buttonMarkup, 'withdrawal approval button is beside the captain edit button');
+const buttonMarkup = /data-safe-action="edit">تعديل البيانات<\/button><button class="secondary" type="button" data-captain-topup-five-send="\$\{id\}"[^>]*>إرسال بطاقة 5 د\.أ<\/button><button class="secondary" type="button" data-captain-withdrawal-approve="\$\{id\}"[^>]*>موافقة السحب<\/button>/;
+assert.match(v26, buttonMarkup, 'fixed 5 JOD send button is beside edit and withdrawal approval remains available');
 assert.match(v26, /async function approveCaptainWithdrawal\(/, 'V26 withdrawal approval handler exists');
 assert.match(v26, /data-captain-withdrawal-approve/, 'delegated click target exists');
 assert.match(v26, /captainWithdrawalRequestRows|captain-withdrawal-requests\?status=pending&captainId=/,
