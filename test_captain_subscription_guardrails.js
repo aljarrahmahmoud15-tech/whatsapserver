@@ -40,7 +40,8 @@ const policyInit = source.indexOf('ensureCaptainSubscriptionActivityPolicyStart(
 assert.ok(schedulerInit >= 0 && policyInit > schedulerInit, 'policy start is persisted during module initialization before requests are served');
 assert.match(source, /deferred_group_admin_snapshot/);
 assert.match(source, /"skipped_debt_limit"/);
-assert.match(source, /nextBalance < CAPTAIN_MIN_BALANCE_CENTS/);
+assert.match(source, /nextBalance < captainWalletMinimumBalanceCents\(\)/);
+assert.match(source, /reason: "captain_wallet_reserve"/);
 assert.match(source, /activityScope/);
 assert.match(source, /"subscription_fee"/);
 assert.match(source, /function startCaptainSubscriptionScheduler\(\)/);
@@ -52,6 +53,7 @@ assert.match(source, /const CAPTAIN_DAILY_CHARGE_CENTS = 10/);
 assert.match(source, /CREATE TABLE IF NOT EXISTS captain_daily_charges/);
 assert.match(source, /UNIQUE\(user_id, charge_date\)/);
 assert.match(source, /function applyCaptainDailyCharges\(stamp = now\(\)\)/);
+assert.match(source, /state: "skipped_reserve"/);
 assert.match(source, /"daily_captain_charge"/);
 assert.match(source, /DAILY-CAPTAIN-\$\{chargeDate\}-\$\{captain\.id\}/);
 assert.match(source, /setInterval\(\(\) => applyCaptainDailyCharges\(\), CAPTAIN_DAILY_CHARGE_INTERVAL_MS\)/);

@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { calculateSettlement, settlementLedgerNotes } = require("./finance");
-const { evaluateBalance } = require("./insufficient-balance-cleanup");
+const { CAPTAIN_WALLET_RESERVE_CENTS, captainWalletSpendability, evaluateBalance } = require("./insufficient-balance-cleanup");
 const { isBotReactionSender } = require("./message_guardrails");
 
 const source = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
@@ -19,6 +19,8 @@ const messageLookupSource = between("function messageIdCore(", "function orderTr
 const confirmationTextSource = between("function finalBookingConfirmationText(", "function finalBookingConfirmationOrderNo(");
 const confirmationOrderNoSource = between("function finalBookingConfirmationOrderNo(", "function finalBookingCancellationText(");
 const settleSource = between("function settlePendingOrder(", "function settleHistoricalConfirmedOrder(");
+const acceptanceGuardSource = between("function acceptanceBalanceGuard(", "function latestOpenOrder(");
+const registerAcceptanceSource = between("function registerAcceptance(", "function latestEligibleGroupOrderMessage(");
 const reactionHandlerSource = between("async function handleMessageReaction(", "function parseCookies");
 
 const candidate = {
@@ -38,6 +40,7 @@ const ledgers = [];
 const messages = [];
 const reactionEvidence = [];
 let settlementRecord = null;
+let acceptanceInsertCount = 0;
 
 const db = {
   transaction(fn) { return () => fn(); },
@@ -77,7 +80,7 @@ const db = {
           for (const row of reactionEvidence) if (row.message_id === messageId && row.group_id === groupId && row.emoji === emoji && row.sender_phone === senderPhone && row.active === 1) { row.active = 0; row.captured_at = capturedAt; }
           return { changes: 1 };
         }
-        if (normalized.startsWith("INSERT OR IGNORE INTO order_candidate_acceptances")) return { changes: 1 };
+        if (normalized.startsWith("INSERT OR IGNORE INTO order_candidate_acceptances")) { acceptanceInsertCount += 1; return { changes: 1 }; }
         if (normalized.startsWith("UPDATE order_candidates SET pending_captain_user_id")) { candidate.pending_captain_user_id = args[0]; candidate.pending_message_id = args[1]; return { changes: 1 }; }
         if (normalized.startsWith("UPDATE order_candidate_acceptances SET status='selected'")) { acceptance.status = "selected"; return { changes: 1 }; }
         if (normalized.startsWith("UPDATE order_candidate_acceptances SET status='rejected'")) return { changes: 1 };
@@ -159,6 +162,15 @@ const context = {
   BOT_FINANCIAL_MODE: "company",
   CAPTAIN_MIN_BALANCE_CENTS: -300,
   calculateSettlement,
+  calculateConfiguredSettlement: ({ priceCents, orderKind }) => calculateSettlement({ priceCents, orderKind, regularProducerRateBps: 1200, specialOrderProducerRateBps: 1200, companyFromProducerRateBps: 300, specialOrderCompanyFromProducerRateBps: 300 }),
+  CAPTAIN_WALLET_RESERVE_CENTS,
+  captainWalletSpendability,
+  captainWalletMinimumBalanceCents: () => Math.max(CAPTAIN_WALLET_RESERVE_CENTS, -300),
+  walletMinimumBalanceCents: (owner) => owner?.role === "captain" && Number(owner.is_bot) !== 1 ? Math.max(CAPTAIN_WALLET_RESERVE_CENTS, -300) : -300,
+  isBotPhone: () => false,
+  ensureCaptainUser: () => users[3],
+  findEquivalentOrder: () => null,
+  notifyPendingBookingApproval: () => {},
   evaluateBalance,
   settlementLedgerNotes,
   companyUser: () => ({ ...users[1] }),
@@ -177,10 +189,19 @@ const context = {
   console,
 };
 
-vm.runInNewContext(`${confirmationTextSource}\n${confirmationOrderNoSource}\n${messageLookupSource}\n${reactionIdSource}\n${settleSource}\n${reactionHandlerSource}\nthis.finalBookingConfirmationText = finalBookingConfirmationText; this.finalBookingConfirmationOrderNo = finalBookingConfirmationOrderNo; this.handleMessageReaction = handleMessageReaction;`, context);
+vm.runInNewContext(`${confirmationTextSource}\n${confirmationOrderNoSource}\n${messageLookupSource}\n${reactionIdSource}\n${acceptanceGuardSource}\n${registerAcceptanceSource}\n${settleSource}\n${reactionHandlerSource}\nthis.finalBookingConfirmationText = finalBookingConfirmationText; this.finalBookingConfirmationOrderNo = finalBookingConfirmationOrderNo; this.registerAcceptance = registerAcceptance; this.handleMessageReaction = handleMessageReaction;`, context);
 
 assert.strictEqual(candidate.status, "pending");
 assert.strictEqual(ledgers.length, 0, "لا توجد تسوية قبل أي لايك");
+users[3].wallet_cents = 399;
+const belowReserveAcceptance = context.registerAcceptance({ groupId: candidate.group_id, messageId: "captain-done-low", senderPhone: users[3].phone, senderName: users[3].name, candidate });
+assert.strictEqual(belowReserveAcceptance.state, "insufficient_balance", "يُرفض قبول العمل إذا كان سيستهلك جزءًا من الدينار المحجوز");
+assert.strictEqual(acceptanceInsertCount, 0, "لا تُسجل موافقة ولا يحدث أي تغيير مالي عند عدم كفاية المتاح");
+assert.strictEqual(ledgers.length, 0, "لا يُكتب دفتر مالي عند رفض القبول تحت الاحتياطي");
+users[3].wallet_cents = 400;
+const exactReserveAcceptance = context.registerAcceptance({ groupId: candidate.group_id, messageId: "captain-done-1", senderPhone: users[3].phone, senderName: users[3].name, candidate });
+assert.strictEqual(exactReserveAcceptance.state, "recorded", "يُقبل العمل عندما تبقى 100 سنت بعد العمولة");
+assert.strictEqual(acceptanceInsertCount, 1, "تُسجل الموافقة فقط بعد اجتياز حد الاحتياطي");
 
 (async () => {
   await context.handleMessageReaction({ reaction: "👍", msgId: "captain-done-1", senderPhone: users[3].phone });

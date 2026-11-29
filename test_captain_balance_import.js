@@ -51,3 +51,22 @@ test("apply is idempotent and records a ledger movement", () => {
   assert.equal(db.prepare("SELECT wallet_cents FROM users WHERE id=1").get().wallet_cents, 1250);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM wallet_ledger").get().count, 1);
 });
+
+test("CSV debit preview and apply preserve the fixed reserve even when manual debits are enabled", () => {
+  const db = fixture({ balance: 200 });
+  const svc = service(db, true);
+  const captainPhone = db.prepare("SELECT phone FROM users WHERE id=1").get().phone;
+  const belowReserve = svc.preview([{ phone: captainPhone, name: "كابتن اختبار", target_balance_jod: "0.00", source_reference: "TEST-RESERVE-LOW", note: "اختبار الحد", create_if_missing: "no" }], { sourceReference: "TEST-RESERVE-LOW", expectedRows: 1 });
+  assert.equal(belowReserve.rows[0].status, "review", "a debit below 1.00 JOD must be rejected during preview");
+  assert.match(belowReserve.rows[0].reason, /الاحتياطي/);
+  assert.throws(() => svc.apply(belowReserve.previewId, belowReserve.fileHash, "APPLY_CAPTAIN_BALANCE_DIFFERENCES_V1"), /صفوف المراجعة/);
+  assert.equal(db.prepare("SELECT wallet_cents FROM users WHERE id=1").get().wallet_cents, 200);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM wallet_ledger").get().count, 0);
+
+  const atReserve = svc.preview([{ phone: captainPhone, name: "كابتن اختبار", target_balance_jod: "1.00", source_reference: "TEST-RESERVE-EXACT", note: "خصم يبقي الاحتياطي", create_if_missing: "no" }], { sourceReference: "TEST-RESERVE-EXACT", expectedRows: 1 });
+  assert.equal(atReserve.rows[0].status, "matched", "a debit that leaves exactly 1.00 JOD may proceed");
+  const applied = svc.apply(atReserve.previewId, atReserve.fileHash, "APPLY_CAPTAIN_BALANCE_DIFFERENCES_V1");
+  assert.equal(applied.applied.length, 1);
+  assert.equal(db.prepare("SELECT wallet_cents FROM users WHERE id=1").get().wallet_cents, 100);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM wallet_ledger").get().count, 1);
+});

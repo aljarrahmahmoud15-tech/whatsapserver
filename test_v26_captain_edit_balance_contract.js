@@ -6,7 +6,7 @@ const server = fs.readFileSync('./server.js', 'utf8');
 const page = fs.readFileSync('./public/admin-v26.html', 'utf8');
 const script = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1] || '';
 
-assert.equal((server.match(/balanceCents: Number\(row\.wallet_cents \|\| 0\)/g) || []).length, 2, 'captain list and archive expose authoritative balanceCents');
+assert.equal((server.match(/\.\.\.captainWalletBalanceDetails\(row\.wallet_cents\)/g) || []).length, 2, 'captain list and archive expose authoritative balance, reserve, and spendable cents');
 assert.match(page, /إصدار الواجهة 2026-10-26/, 'V26 exposes the deployed build marker');
 assert.match(page, /function captainName\(c\)\{return c\?\.name\|\|c\?\.registrationName/, 'editable name has display priority');
 assert.match(page, /function walletBalanceCents\(entry\)/, 'V26 has an explicit cents parser');

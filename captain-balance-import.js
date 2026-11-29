@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { CAPTAIN_WALLET_RESERVE_CENTS } = require("./insufficient-balance-cleanup");
 
 function parseTargetCents(value) {
   const text = String(value ?? "").trim().replace(/,/g, "");
@@ -10,6 +11,8 @@ function parseTargetCents(value) {
 
 function createCaptainBalanceImportService({ db, normalizePhone, validPhone, money, now, audit, minBalanceCents = -300, manualDebitsEnabled = false }) {
   const previews = new Map();
+  const minimumCaptainBalanceCents = Math.max(CAPTAIN_WALLET_RESERVE_CENTS, Number(minBalanceCents));
+  if (!Number.isSafeInteger(minimumCaptainBalanceCents)) throw new TypeError("minBalanceCents must be a safe integer");
 
   function normalizeRows(rows) {
     if (!Array.isArray(rows) || !rows.length || rows.length > 1000) throw new Error("يجب إرسال من 1 إلى 1000 صف");
@@ -46,8 +49,8 @@ function createCaptainBalanceImportService({ db, normalizePhone, validPhone, mon
       const currentCents = Number(captain.wallet_cents || 0);
       const differenceCents = row.targetCents - currentCents;
       const action = differenceCents === 0 ? "no_change" : differenceCents > 0 ? "credit" : "debit";
-      const status = action === "debit" && (!manualDebitsEnabled || currentCents + differenceCents < minBalanceCents) ? "review" : "matched";
-      return { ...row, status, action: status === "review" ? "review" : action, reason: status === "review" ? "الخصم اليدوي غير مسموح أو يتجاوز حد الدين" : "مطابق", captainId: captain.id, dbName: captain.name, currentCents, differenceCents };
+      const status = action === "debit" && (!manualDebitsEnabled || currentCents + differenceCents < minimumCaptainBalanceCents) ? "review" : "matched";
+      return { ...row, status, action: status === "review" ? "review" : action, reason: status === "review" ? "الخصم اليدوي غير مسموح أو يتجاوز الاحتياطي المحجوز" : "مطابق", captainId: captain.id, dbName: captain.name, currentCents, differenceCents };
     });
     const previewId = `BAL-PREVIEW-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
     const fileHash = crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
@@ -94,7 +97,7 @@ function createCaptainBalanceImportService({ db, normalizePhone, validPhone, mon
         const current = db.prepare("SELECT id,wallet_cents,active,is_bot,account_status FROM users WHERE id=? AND role='captain'").get(row.captainId);
         if (!current || !current.active || current.is_bot || current.account_status !== "active" || Number(current.wallet_cents) !== row.currentCents) throw new Error(`تغير رصيد ${row.phone} منذ المعاينة؛ أعد المعاينة`);
         const next = row.currentCents + row.differenceCents;
-        if (row.action === "debit" && (!manualDebitsEnabled || next < minBalanceCents)) throw new Error(`خصم غير مسموح للكابتن ${row.phone}`);
+        if (row.action === "debit" && (!manualDebitsEnabled || next < minimumCaptainBalanceCents)) throw new Error(`خصم غير مسموح للكابتن ${row.phone}`);
         const stamp = now();
         const changed = db.prepare("UPDATE users SET wallet_cents=?,updated_at=? WHERE id=? AND role='captain' AND wallet_cents=?").run(next, stamp, row.captainId, row.currentCents);
         if (!changed.changes) throw new Error(`تعذر تحديث رصيد ${row.phone}`);

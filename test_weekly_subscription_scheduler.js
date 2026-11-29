@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { DatabaseSync } = require('node:sqlite');
+const { CAPTAIN_WALLET_RESERVE_CENTS } = require('./insufficient-balance-cleanup');
 const { localParts, nextFridayOccurrence, dueSlot, businessWeekPeriod,
   createWeeklySubscriptionScheduler } = require('./weekly-subscription-scheduler');
 const source = fs.readFileSync('server.js', 'utf8');
@@ -84,8 +85,8 @@ function fixture(options = {}) {
     isConfiguredGroup: (id) => groupEnabled && Boolean(configuredGroup) && id === configuredGroup,
     WHATSAPP_GROUP_ID: '', console: { error() {} }, Intl, Date,
     CAPTAIN_SUBSCRIPTION_START: '2026-09-18T00:00:00.000Z', CAPTAIN_SUBSCRIPTION_PERIOD_DAYS: 7,
-    CAPTAIN_SUBSCRIPTION_CENTS: 100, CAPTAIN_MIN_BALANCE_CENTS: 0, now: () => current });
-  for (const name of ['ensureCaptainSubscriptionActivityPolicyStart', 'currentCaptainSubscriptionPeriod',
+    CAPTAIN_SUBSCRIPTION_CENTS: 100, CAPTAIN_MIN_BALANCE_CENTS: 0, CAPTAIN_WALLET_RESERVE_CENTS, now: () => current });
+  for (const name of ['captainWalletMinimumBalanceCents', 'ensureCaptainSubscriptionActivityPolicyStart', 'currentCaptainSubscriptionPeriod',
     'ammanDateKey', 'weeklyChargeEligibleCaptains', 'manualWeeklyChargeEligibleCaptains', 'applyManualWeeklyCaptainCharges']) {
     vm.runInContext(functionSource(name), context);
   }
@@ -178,7 +179,7 @@ test('no run before 14:00, Saturday, or a missed previous week', () => {
   assert.equal(dueSlot(config, '2026-10-23T11:45:00.000Z').key, 'FRIDAY-2026-10-23');
 });
 
-test('charges only active non-archived captains with valid activity and preserves the zero floor', () => {
+test('charges only active captains with valid activity and never spends the fixed wallet reserve', () => {
   const f = fixture();
   f.seed(1); f.seed(2, { wallet_cents: 100 });
   f.seed(3, { wallet_cents: 0 });
@@ -192,12 +193,15 @@ test('charges only active non-archived captains with valid activity and preserve
   f.seed(15, { activity: { status: 'cancelled', settlementStatus: 'reversed', candidateStatus: 'cancelled', finalOrderId: null } });
   activate(f);
   const r = f.scheduler.tick(FRIDAY);
-  assert.deepEqual(r, { status: 'completed', scheduleKey: 'FRIDAY-2026-10-23', appliedCount: 4, totalCents: 400 });
-  assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 0); assert.equal(f.balance(3), 0); assert.equal(f.balance(4), 500); assert.equal(f.balance(5), -50);
+  assert.deepEqual(r, { status: 'completed', scheduleKey: 'FRIDAY-2026-10-23', appliedCount: 3, totalCents: 300 });
+  assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 100); assert.equal(f.balance(3), 0); assert.equal(f.balance(4), 500); assert.equal(f.balance(5), -50);
   assert.equal(f.db.prepare('SELECT active FROM users WHERE id=2').get().active, 1);
   for (const id of [6,7,8,9,10,11,14,15]) assert.equal(f.balance(id), 500);
   assert.equal(f.balance(12), 400); assert.equal(f.balance(13), 400);
-  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM wallet_ledger').get().n, 4);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM wallet_ledger').get().n, 3);
+  const reserveSkip = f.db.prepare('SELECT status,details_json FROM captain_subscription_charges WHERE user_id=2').get();
+  assert.equal(reserveSkip.status, 'skipped_debt_limit');
+  assert.equal(JSON.parse(reserveSkip.details_json).reason, 'captain_wallet_reserve');
   const details = JSON.parse(f.db.prepare('SELECT details_json FROM wallet_ledger WHERE user_id=1').get().details_json);
   assert.equal(details.scheduled, true); assert.equal(details.manual, false);
   assert.equal(details.activityScope, 'official_group_valid_post_or_final_settled_acceptance');

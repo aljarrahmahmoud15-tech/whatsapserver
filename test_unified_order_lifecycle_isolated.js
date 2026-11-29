@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { calculateSettlement, settlementLedgerNotes } = require("./finance");
-const { evaluateBalance } = require("./insufficient-balance-cleanup");
+const { CAPTAIN_WALLET_RESERVE_CENTS, evaluateBalance } = require("./insufficient-balance-cleanup");
 const { isBotGeneratedMessage } = require("./message_guardrails");
 
 const source = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
@@ -29,9 +29,12 @@ const cancelStart = source.indexOf("function cancelPendingOrderForProducerReacti
 const cancelEnd = source.indexOf("async function hasVisibleThumbReaction(", cancelStart);
 const equivalentStart = source.indexOf("function findEquivalentCandidate(");
 const equivalentEnd = source.indexOf("function orderTraceKey(", equivalentStart);
+const walletMinimumStart = source.indexOf("function captainWalletMinimumBalanceCents(");
+const walletMinimumEnd = source.indexOf("\nfunction captainWalletBalanceDetails", walletMinimumStart);
 assert(helperStart >= 0 && helperEnd > helperStart);
 assert(messageHelperStart >= 0 && messageHelperEnd > messageHelperStart);
 assert(reactionEvidenceStart >= 0 && reactionEvidenceEnd > reactionEvidenceStart);
+assert(walletMinimumStart >= 0 && walletMinimumEnd > walletMinimumStart);
 assert(resolutionStart >= 0 && resolutionEnd > resolutionStart);
 assert(incomingStart >= 0 && incomingEnd > incomingStart);
 assert(reactionStart >= 0 && reactionEnd > reactionStart);
@@ -284,6 +287,7 @@ function message(id, body, sender, quoted = null) {
   calculateConfiguredSettlement: (input = {}) => ({ ...calculateSettlement({ ...input, regularProducerRateBps: 1200, specialOrderProducerRateBps: 1200, companyFromProducerRateBps: 300, specialOrderCompanyFromProducerRateBps: 300 }), companyRateBps: 300 }),
   BOT_FINANCIAL_MODE: "company",
   CAPTAIN_MIN_BALANCE_CENTS: -300,
+  CAPTAIN_WALLET_RESERVE_CENTS,
   serializedMessageId: (msg) => msg?.id?._serialized || msg?.id || null,
   reactionId: (value) => typeof value === "string" ? value : value?._serialized || value?.id || null,
   serializedWhatsappUserId: (value) => typeof value === "string" ? value : value?._serialized || value?.id || "",
@@ -312,7 +316,7 @@ function message(id, body, sender, quoted = null) {
   findPendingAcceptanceByMessage: null,
 };
 
-vm.runInNewContext(`${source.slice(messageHelperStart, messageHelperEnd)}\n${source.slice(resolutionStart, resolutionEnd)}\n${source.slice(reactionEvidenceStart, reactionEvidenceEnd)}\n${source.slice(equivalentStart, equivalentEnd)}\n${source.slice(helperStart, helperEnd)}\n${source.slice(incomingStart, incomingEnd)}\n${source.slice(reactionStart, reactionEnd)}\n${source.slice(settleStart, settleEnd)}\n${source.slice(reverseStart, reverseEnd)}\n${source.slice(cancelStart, cancelEnd)}\nthis.handleIncomingMessage=handleIncomingMessage;this.handleMessageReaction=handleMessageReaction;this.cancelPendingOrderForProducerReaction=cancelPendingOrderForProducerReaction;`, context);
+vm.runInNewContext(`${source.slice(walletMinimumStart, walletMinimumEnd)}\n${source.slice(messageHelperStart, messageHelperEnd)}\n${source.slice(resolutionStart, resolutionEnd)}\n${source.slice(reactionEvidenceStart, reactionEvidenceEnd)}\n${source.slice(equivalentStart, equivalentEnd)}\n${source.slice(helperStart, helperEnd)}\n${source.slice(incomingStart, incomingEnd)}\n${source.slice(reactionStart, reactionEnd)}\n${source.slice(settleStart, settleEnd)}\n${source.slice(reverseStart, reverseEnd)}\n${source.slice(cancelStart, cancelEnd)}\nthis.handleIncomingMessage=handleIncomingMessage;this.handleMessageReaction=handleMessageReaction;this.cancelPendingOrderForProducerReaction=cancelPendingOrderForProducerReaction;`, context);
 
 async function ingestPrice(sourceId = "price-1") {
   const price = message(sourceId, "السعر 20", PRODUCER);
@@ -450,13 +454,13 @@ async function approve(doneId = "done-1", approverPhone = PRODUCER) {
   assert.equal(users.company.wallet_cents, 60);
   assert.equal(users.executor.wallet_cents, 4700);
 
-  reset({ executorBalance: 300 });
+  reset({ executorBalance: 400 });
   await ingestPrice();
   await context.handleIncomingMessage(message("done-debt", "تم جاهز الآن", EXECUTOR, message("price-1", "السعر 20", PRODUCER)));
-  assert.ok(state.acceptance, "يُسجل تم عندما يبقى الرصيد المتوقع عند 0.00 دون إنشاء دين");
+  assert.ok(state.acceptance, "يُسجل تم عندما يبقى 1.00 JOD محجوزًا بعد العمولة");
   assert.equal(state.candidate.status, "pending", "يبقى القبول بانتظار التأكيد حتى التسوية");
   assert.equal(state.ledgers.length, 0, "تسجيل القبول لا ينشئ حركة مالية قبل التأكيد");
-  assert.equal(users.executor.wallet_cents, 300, "لا يتغير الرصيد قبل تأكيد التسوية");
+  assert.equal(users.executor.wallet_cents, 400, "لا يتغير الرصيد قبل تأكيد التسوية");
 
   reset({ archived: true });
   await context.handleIncomingMessage(message("price-archived", "السعر 20", PRODUCER));

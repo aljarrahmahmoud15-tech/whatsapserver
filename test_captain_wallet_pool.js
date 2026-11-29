@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { captainWalletSpendability } = require('./insufficient-balance-cleanup');
 
 const server = fs.readFileSync('./server.js', 'utf8');
 const admin = fs.readFileSync('./admin.html', 'utf8');
@@ -22,8 +23,11 @@ function allocations(rows, requestedCents, operation) {
   const remainder = requestedCents % rows.length;
   return rows.map((row, index) => {
     const equalShare = base + (index < remainder ? 1 : 0);
-    const amountCents = operation === 'withdraw' ? Math.min(row.balanceCents, equalShare) : equalShare;
-    return { id: row.id, amountCents, after: row.balanceCents + (operation === 'withdraw' ? -amountCents : amountCents) };
+    const before = row.balanceCents;
+    const spendability = captainWalletSpendability(before);
+    const amountCents = operation === 'withdraw' ? Math.min(spendability.spendableCents, equalShare) : equalShare;
+    const after = before + (operation === 'withdraw' ? -amountCents : amountCents);
+    return { id: row.id, before, reserveCents: spendability.reserveCents, spendableCents: spendability.spendableCents, amountCents, after, spendableAfterCents: captainWalletSpendability(after).spendableCents };
   });
 }
 
@@ -39,9 +43,16 @@ const withdraw = allocations([
   { id: 1, balanceCents: 25 },
   { id: 2, balanceCents: 10000 },
 ], 10000, 'withdraw');
-assert.deepEqual(withdraw.map((row) => row.amountCents), [25, 5000], 'withdraw must take only the available amount from a low-balance wallet');
-assert.ok(withdraw.every((row) => row.after >= 0), 'withdraw must never make a positive wallet negative');
-assert.equal(withdraw.reduce((sum, row) => sum + row.amountCents, 0), 5025);
+assert.deepEqual(withdraw.map((row) => row.amountCents), [0, 5000], 'withdraw must leave sub-reserve balances untouched');
+assert.deepEqual(withdraw.map((row) => row.reserveCents), [25, 100], 'all positive cents are reserved below one JOD');
+assert.ok(withdraw.every((row) => row.before < 100 ? row.after === row.before : row.after >= 100), 'withdraw must preserve the reserve at and above one JOD');
+assert.equal(withdraw.reduce((sum, row) => sum + row.amountCents, 0), 5000);
+
+const boundaries = [99, 100, 101].map((balanceCents) => captainWalletSpendability(balanceCents));
+assert.deepEqual(boundaries.map((row) => [row.reserveCents, row.spendableCents]), [[99, 0], [100, 0], [100, 1]], 'sub-dinar, exact-dinar, and above-dinar boundaries must be explicit');
+assert.match(server, /captainWalletSpendability\(balanceBeforeCents, captainWalletMinimumBalanceCents\(\)\)/);
+assert.match(server, /spendableBeforeCents/);
+assert.match(server, /spendableAfterCents/);
 
 const executeStart = server.indexOf('app.post("/api/admin/captain-wallet-pool/execute"');
 const executeEnd = server.indexOf('app.get("/api/staff/company-wallet"', executeStart);

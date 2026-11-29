@@ -15,7 +15,8 @@ assert.match(server, /expectedBalanceCents/);
 assert.match(server, /delivery: "wallet_only"/);
 assert.match(server, /whatsappSent: false/);
 assert.match(server, /UPDATE users SET wallet_cents=\?,updated_at=\? WHERE id=\? AND role='captain' AND is_bot=0 AND wallet_cents=\?/);
-assert.match(server, /Math\.max\(0, currentBalanceCents\)/);
+assert.match(server, /captainWalletSpendability\(currentBalanceCents, captainWalletMinimumBalanceCents\(\)\)\.spendableCents/);
+assert.match(server, /reserve: wallet\.reserve/);
 assert.doesNotMatch(server.slice(server.indexOf('app.post("/api/admin/captains/:id/commission-withdrawal"'), server.indexOf('app.post("/api/admin/users/:id/direct-credit"')), /sendServer2DirectAtMostOnce|notifyCaptain|renderTopupCardMedia/);
 
 assert.match(page, /data-safe-action="withdraw"/);

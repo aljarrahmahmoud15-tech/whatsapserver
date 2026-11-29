@@ -4,6 +4,17 @@
 const TOTAL_COMMISSION_BPS = 1_500; // 15% = 12% producer + 3% company
 const PRODUCER_COMMISSION_BPS = 1_200;
 const COMPANY_COMMISSION_BPS = 300;
+const CAPTAIN_WALLET_RESERVE_CENTS = 100;
+
+function captainWalletSpendability(balanceCents, minimumBalanceCents = CAPTAIN_WALLET_RESERVE_CENTS) {
+  const balance = Number(balanceCents);
+  const configuredMinimum = Number(minimumBalanceCents);
+  if (![balance, configuredMinimum].every(Number.isSafeInteger)) throw new TypeError("wallet balance values must be safe integers");
+  const minimum = Math.max(CAPTAIN_WALLET_RESERVE_CENTS, configuredMinimum);
+  const reserveCents = Math.min(Math.max(balance, 0), CAPTAIN_WALLET_RESERVE_CENTS);
+  const spendableCents = Math.max(0, balance - minimum);
+  return { balanceCents: balance, reserveCents, spendableCents, minimumBalanceCents: minimum };
+}
 
 function requiredCommissionCents(fareCents, totalCommissionBps = TOTAL_COMMISSION_BPS) {
   const fare = Number(fareCents);
@@ -45,10 +56,12 @@ function buildIdempotencyKey({ orderId, captainId, sourceMessageId = "" }) {
 }
 
 module.exports = {
+  CAPTAIN_WALLET_RESERVE_CENTS,
   COMPANY_COMMISSION_BPS,
   PRODUCER_COMMISSION_BPS,
   TOTAL_COMMISSION_BPS,
   buildIdempotencyKey,
+  captainWalletSpendability,
   evaluateBalance,
   isDoneMessage,
   requiredCommissionCents,
