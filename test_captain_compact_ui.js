@@ -23,9 +23,11 @@ test('captain financial summary shows balance and debited commission but no prod
   assert.doesNotMatch(html, /setText\('net-earnings'|postedShare|earnings\?\.gross/);
 });
 
-test('recharge methods are visible by default and the other captain sections remain present', () => {
-  assert.match(html, /#app:not\(\.account-open\) \.topup-window\{display:block\}/);
-  assert.match(html, /class="topup-request topup-window panel captain-account-item"/);
+test('captain top-up request is hidden while withdrawal and other sections remain present', () => {
+  assert.match(html, /\.hidden\{display:none!important\}/);
+  assert.match(html, /class="topup-request topup-window panel captain-account-item hidden"/);
+  assert.doesNotMatch(html, /<option value="topup_card">/);
+  assert.match(html, /id="topup-redeem-form"/);
   assert.match(html, /class="payment-box" aria-label="طرق التحويل"/);
   assert.match(html, /<strong>Orange Money<\/strong>/);
   assert.match(html, /<strong>بنك الاتحاد<\/strong>/);

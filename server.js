@@ -20914,6 +20914,16 @@ app.get("/api/admin/support-tickets", requireAdmin, adminReadLimiter, v27AdminRe
   const rows = db.prepare("SELECT * FROM support_tickets ORDER BY updated_at DESC LIMIT 200").all();
   res.json({ tickets: rows.map((row) => ({ ...row, requestedValue: row.requested_value_cents === null ? null : money(row.requested_value_cents) })) });
 });
+app.get("/api/admin/captains/:id/topup-requests", requireAdmin, adminReadLimiter, (req, res) => {
+  const captainId = Number(req.params.id);
+  if (!Number.isSafeInteger(captainId) || captainId <= 0) return res.status(400).json({ error: "رقم الكابتن غير صالح" });
+  const captain = db.prepare("SELECT id,phone FROM users WHERE id=? AND role='captain' LIMIT 1").get(captainId);
+  if (!captain) return res.status(404).json({ error: "حساب الكابتن غير موجود" });
+  const accountRef = phoneWithCountry(captain.phone);
+  const rows = db.prepare("SELECT id,ticket_code,requested_value_cents,status,created_at,updated_at FROM support_tickets WHERE account_ref=? AND category='topup_card' AND status IN ('new','in_progress') ORDER BY id DESC LIMIT 10").all(accountRef);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ tickets: rows.map((row) => ({ id: row.id, ticket_code: row.ticket_code, requestedValue: row.requested_value_cents === null ? null : money(row.requested_value_cents), status: row.status, created_at: row.created_at, updated_at: row.updated_at })) });
+});
 app.get("/api/admin/notifications", requireAdmin, adminReadLimiter, v27AdminReadCache("notifications", 1000), (req, res) => {
   const requestedLimit = Number(req.query.limit || 50);
   const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 200)) : 50;
