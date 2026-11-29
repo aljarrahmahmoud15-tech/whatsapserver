@@ -23,8 +23,8 @@ assert.match(server, /app\.post\("\/api\/captain\/topup-request", requireCaptain
   'captain top-up API remains unchanged; this is a UI hide only');
 
 assert.match(v26,
-  /data-safe-action="edit">تعديل البيانات<\/button><button class="secondary" type="button" data-captain-topup-approve="\$\{id\}"/,
-  'approval button is adjacent to captain edit action');
+  /data-safe-action="edit">تعديل البيانات<\/button><button class="secondary" type="button" data-captain-withdrawal-approve="\$\{id\}"[^>]*>موافقة السحب<\/button><button class="secondary" type="button" data-captain-topup-approve="\$\{id\}"/,
+  'withdrawal approval is beside edit while top-up approval remains available');
 assert.match(v26, /async function approveCaptainTopup\(/,
   'V26 approval handler exists');
 assert.ok(v26.includes("api('/api/admin/captains/'+encodeURIComponent(id)+'/topup-requests')"),

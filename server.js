@@ -17251,8 +17251,11 @@ app.post("/api/admin/captains/:id/commission-withdrawal", requireOwnerAdmin, adm
 
 app.get("/api/admin/captain-withdrawal-requests", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   const status = String(req.query?.status || "pending").trim();
+  const captainIdRaw = String(req.query?.captainId || "").trim();
+  const captainId = captainIdRaw ? Number(captainIdRaw) : null;
+  if (captainIdRaw && (!/^[1-9]\d*$/.test(captainIdRaw) || !Number.isSafeInteger(captainId))) return res.status(400).json({ error: "معرّف الكابتن غير صحيح" });
   res.setHeader("Cache-Control", "private, no-store");
-  res.json({ success: true, status, requests: captainWithdrawalRequestRows(status, 100) });
+  res.json({ success: true, status, requests: captainWithdrawalRequestRows(status, 100, captainId) });
 });
 
 app.post("/api/admin/captain-withdrawal-requests/:id/decision", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
