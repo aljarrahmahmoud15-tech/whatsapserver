@@ -5486,13 +5486,12 @@ async function sendCaptainAppLink(captain, baseUrl = process.env.PUBLIC_BASE_URL
   if (!isValidJordanPhone(phone)) return false;
   const accessLink = issueCaptainAutoLoginLink(prepared, baseUrl);
   if (!accessLink) return false;
-  const whatsappAuth = normalizeCaptainAuthMethod(prepared.captain_auth_method) === "whatsapp";
   const lines = [
     `الكابتن: ${prepared.name || "حساب الكابتن"}`,
     "مرحبًا بك، حسابك جاهز للدخول.",
     `رابط الدخول التلقائي لمرة واحدة: ${accessLink.url}`,
     "الرابط صالح لمدة 10 دقائق ويفتح الحساب تلقائيًا.",
-    whatsappAuth ? `يمكنك الدخول برمز WhatsApp أو PIN الموحد ${CAPTAIN_SHARED_PIN} ثم إكمال تحقق عضوية القروب.` : `إذا انتهت الصلاحية استخدم الهاتف والرمز الثابت ${CAPTAIN_SHARED_PIN} ثم أكمل تحقق WhatsApp وعضوية القروب.`,
+    "إذا انتهت صلاحية الرابط، سجّل الدخول من بوابة الكابتن برقمك المحلي الذي يبدأ بـ07 فقط؛ لا يحتاج هذا المسار إلى PIN أو رمز تحقق، ويشترط عضويتك في القروب الرسمي.",
   ];
   const cardResult = await sendCompanyOperationsCard(`${phone}@c.us`, "مرحبًا بك يا كابتن", lines, { returnMessage: true }).catch(() => ({ sent: false, messageId: null }));
   const sent = Boolean(cardResult && cardResult.sent);
@@ -6329,7 +6328,7 @@ async function verifyCaptainOfficialGroupAccessCode(user, code) {
     return { status: "verified", verifiedAt, challengeId: Number(challenge.id) };
   })();
 }
-async function completeCaptainPinLogin(user, res) {
+async function completeCaptainPhoneLogin(user, res) {
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) {
     return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
   }
@@ -6344,8 +6343,8 @@ async function completeCaptainPinLogin(user, res) {
   if (!updated.changes) return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
   const token = jwt.sign({ role: "captain", userId: user.id, phone: user.phone, groupVerifiedAt: verifiedAt }, CAPTAIN_SESSION_SECRET, { expiresIn: "7d" });
   setCaptainSessionCookie(res, token);
-  audit("captain.pin_login.membership_verified", "user", user.id, { authMethod: "pin", membershipVerified: true, otpSent: false });
-  return res.json({ success: true, authMethod: "pin", user: { id: user.id, phone: user.phone, name: user.name, role: user.role, active: true } });
+  audit("captain.phone_only_login.membership_verified", "user", user.id, { authMethod: "phone_only", membershipVerified: true, otpSent: false });
+  return res.json({ success: true, authMethod: "phone_only", user: { id: user.id, phone: user.phone, name: user.name, role: user.role, active: true } });
 }
 async function resolveReadableGroupChat(groupId) {
   if (!groupId || !client || !isReady) return null;
@@ -13773,10 +13772,11 @@ app.get("/api/customer/bookings", requireCustomer, (req, res) => {
   res.json({ success: true, bookings, pagination: { limit, offset, total, hasMore: offset + bookings.length < total } });
 });
 app.post("/api/captain/login", async (req, res) => {
-  const pin = String(req.body?.pin || "").trim();
   const rawPhone = String(req.body?.phone || "").replace(/[^0-9]/g, "");
-  const phone = phoneWithCountry(rawPhone) || rawPhone;
-  if (!phone) return res.status(400).json({ error: "رقم هاتف الكابتن مطلوب" });
+  if (!rawPhone) return res.status(400).json({ error: "رقم هاتف الكابتن مطلوب" });
+  if (!/^07\d{8}$/.test(rawPhone)) return res.status(400).json({ error: "أدخل رقم الهاتف المحلي الذي يبدأ بـ07" });
+  const phone = phoneWithCountry(rawPhone);
+  if (!phone || !isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف كابتن محلي صحيح مطلوب" });
   if (!consumeRateLimit(loginRate, `${clientAddress(req)}:${phone}`, 10)) return res.status(429).json({ error: "محاولات كثيرة؛ حاول لاحقًا" });
   const user = findCaptainByPhone(phone) || findCaptainByPhone(rawPhone);
   if (!user) {
@@ -13786,11 +13786,9 @@ app.post("/api/captain/login", async (req, res) => {
     if (invite?.status === "rejected") return res.status(403).json({ error: "تم رفض طلب تسجيل الكابتن؛ راجع الشركة لإعادة التفعيل" });
     return res.status(404).json({ error: "لا يوجد حساب كابتن بهذا الرقم؛ تأكد من رقم الهاتف أو سجّل الكابتن لأول مرة" });
   }
-  const pinValid = Boolean(user.captain_pin_hash) && validCaptainPin(pin) && bcrypt.compareSync(pin, user.captain_pin_hash);
-  if (!pinValid) return res.status(401).json({ error: "الرقم السري أو بيانات دخول الكابتن غير صحيحة" });
   if (!user.active || user.account_status !== "active") return res.status(403).json({ error: "حساب الكابتن غير مفعل" });
   if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "محاولات دخول كثيرة؛ حاول بعد قليل" });
-  return completeCaptainPinLogin(user, res);
+  return completeCaptainPhoneLogin(user, res);
 });
 app.delete("/api/captain/account", requireCaptain, (req, res) => {
   const captainId = Number(req.captainSession.userId);

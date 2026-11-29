@@ -91,10 +91,10 @@
         <label class="label">اسم الكابتن<input class="input" id="reg-name" autocomplete="name" required></label>
         <label class="label">رقم الهاتف<input class="input" id="reg-phone" inputmode="tel" autocomplete="tel" placeholder="07xxxxxxxx" required></label>
         <div class="vehicle-grid"><label class="label">نوع المركبة<input class="input" id="reg-vehicle-type" autocomplete="organization-title" placeholder="مثال: سيدان / فان" required></label><label class="label">موديل المركبة<input class="input" id="reg-vehicle-model" autocomplete="off" placeholder="مثال: Toyota Corolla 2022" required></label></div>
-        <p class="muted" id="reg-pin-policy">رمز الدخول لجميع الكباتن ثابت: <strong dir="ltr">00000</strong> ولا يمكن تغييره. بعد إدخاله يفحص النظام عضوية القروب الرسمي تلقائيًا قبل فتح البوابة.</p>
+        <p class="muted" id="reg-login-policy">بعد موافقة الشركة، يكون الدخول برقم الهاتف المحلي المسجل الذي يبدأ بـ07 فقط، دون PIN أو رمز تحقق. يفحص النظام عضوية القروب الرسمي تلقائيًا.</p>
         <button class="primary" id="register-btn" type="submit">إرسال الطلب للشركة</button>
         <div id="register-error" class="error" role="alert"></div>
-        <div class="hint">لن يُفعل الحساب إلا بعد موافقة الشركة. رمز WhatsApp صالح لمدة 10 دقائق.</div>
+        <div class="hint">لن يُفعل الحساب إلا بعد موافقة الشركة.</div>
       </form>
     </section>
     <section id="pending" class="login hidden">
@@ -109,10 +109,8 @@
       <form id="login-form" class="login-card">
         <div class="eyebrow">CAPTAIN ACCESS</div>
         <h1>دخول الكابتن</h1>
-        <p class="muted">بعد موافقة الشركة، أدخل نفس رقم الهاتف الذي سجلت به والرقم السري لعرض الرصيد والأرباح الفعلية.</p>
-        <label class="label">رقم هاتف الكابتن<input class="input" id="phone" inputmode="tel" autocomplete="tel" required></label>
-        <label class="label">الرقم السري من 5 أرقام<input class="input" id="pin" type="password" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" autocomplete="current-password" required></label>
-        <p class="muted" id="login-pin-policy">PIN ثابت لجميع الكباتن: <strong dir="ltr">00000</strong>. يفحص النظام عضوية القروب الرسمي تلقائيًا قبل فتح البوابة؛ لا يُطلب رمز WhatsApp بعد PIN.</p>
+        <p class="muted">بعد موافقة الشركة، أدخل رقم هاتفك المحلي المسجل الذي يبدأ بـ07 لعرض الرصيد والأرباح الفعلية. لا تحتاج إلى PIN أو رمز تحقق؛ يفحص النظام عضويتك في القروب الرسمي تلقائيًا.</p>
+        <label class="label">رقم هاتف الكابتن المحلي<input class="input" id="phone" inputmode="tel" autocomplete="tel-national" placeholder="07xxxxxxxx" required></label>
         <button class="primary" id="login-btn" type="submit">دخول البوابة</button>
         <div id="login-error" class="error" role="alert"></div>
         <div class="hint" id="invite-hint">للتسجيل لأول مرة، ارجع للصفحة السابقة واختر «تسجيل كابتن جديد ذاتيًا».</div>
@@ -345,29 +343,29 @@
     }
     async function loginApprovedCaptain() {
       if (!submittedCaptain) return;
-      await loginCaptain(submittedCaptain.phone, submittedCaptain.pin);
+      await loginCaptain(submittedCaptain.phone);
     }
     async function pollInvite() {
       if (!inviteToken) return;
       try { const data = await api('/api/captain/invites/' + encodeURIComponent(inviteToken)); updateInviteStatus(data.invite); if (data.invite.status === 'approved' || data.invite.status === 'rejected') { clearInterval(invitePoll); if (data.invite.status === 'approved' && submittedCaptain) await loginApprovedCaptain(); } } catch (error) { clearInterval(invitePoll); $('#register-error').textContent = error.message; }
     }
-    async function loginCaptain(phone, pin) {
-      const result = await api('/api/captain/login', {method:'POST', body:JSON.stringify({phone, pin})});
+    async function loginCaptain(phone) {
+      const result = await api('/api/captain/login', {method:'POST', body:JSON.stringify({phone})});
       await loadOverview(); showSection('app'); startCaptainAccessWatch(); return result;
     }
     $('#registration-form').addEventListener('submit', async (event) => {
       event.preventDefault(); const button = $('#register-btn'); button.disabled = true; $('#register-error').textContent = '';
-      const name = $('#reg-name').value.trim(), phone = $('#reg-phone').value.trim(), vehicleType = $('#reg-vehicle-type').value.trim(), vehicleModel = $('#reg-vehicle-model').value.trim(), authMethod = 'pin', pin = '00000';
-      try { const registrationUrl = inviteToken ? '/api/captain/invites/' + encodeURIComponent(inviteToken) + '/apply' : '/api/captain/register'; const applied = await api(registrationUrl, {method:'POST', body:JSON.stringify({name,phone,vehicleType,vehicleModel,authMethod,pin:authMethod==='pin'?pin:''})}); if (applied.token) { inviteToken = applied.token; history.replaceState({}, '', '/captain?invite=' + encodeURIComponent(inviteToken)); } submittedCaptain = {phone,pin,authMethod}; await pollInvite(); if (!invitePoll) invitePoll = setInterval(pollInvite, 10000); } catch (error) { $('#register-error').textContent = error.message; } finally { button.disabled = false; }
+      const name = $('#reg-name').value.trim(), phone = $('#reg-phone').value.trim(), vehicleType = $('#reg-vehicle-type').value.trim(), vehicleModel = $('#reg-vehicle-model').value.trim();
+      try { const registrationUrl = inviteToken ? '/api/captain/invites/' + encodeURIComponent(inviteToken) + '/apply' : '/api/captain/register'; const applied = await api(registrationUrl, {method:'POST', body:JSON.stringify({name,phone,vehicleType,vehicleModel})}); if (applied.token) { inviteToken = applied.token; history.replaceState({}, '', '/captain?invite=' + encodeURIComponent(inviteToken)); } submittedCaptain = {phone}; await pollInvite(); if (!invitePoll) invitePoll = setInterval(pollInvite, 10000); } catch (error) { $('#register-error').textContent = error.message; } finally { button.disabled = false; }
     });
     $('#entry-register')?.addEventListener('click', () => showSection('registration'));
     $('#entry-login')?.addEventListener('click', () => showSection('login'));
     $('#approved-login')?.addEventListener('click', () => { void loginApprovedCaptain().catch((error) => { $('#register-error').textContent = error.message; }); });
-    $('#login-form').addEventListener('submit', async (event) => { event.preventDefault(); const button = $('#login-btn'); button.disabled = true; $('#login-error').textContent = ''; try { await loginCaptain($('#phone').value.trim(), $('#pin').value); $('#pin').value = ''; } catch (error) { $('#login-error').textContent = error.message; } finally { button.disabled = false; } });
+    $('#login-form').addEventListener('submit', async (event) => { event.preventDefault(); const button = $('#login-btn'); button.disabled = true; $('#login-error').textContent = ''; try { await loginCaptain($('#phone').value.trim()); } catch (error) { $('#login-error').textContent = error.message; } finally { button.disabled = false; } });
     $('#group-verification-back')?.addEventListener('click', () => showSection('login'));
     $('#group-verification-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const button=$('#group-verification-submit'), status=$('#group-verification-status'), phone=$('#group-verification-phone').value.trim(), code=$('#group-verification-code').value.trim(); if(!/^\d{6}$/.test(code)){status.textContent='أدخل رمز التحقق المكوّن من 6 أرقام.';return;} button.disabled=true; status.textContent='جارٍ فحص الرمز والعضوية الحالية…'; try { await api('/api/captain/group-access/verify',{method:'POST',body:JSON.stringify({phone,code})}); pendingGroupAccessMethod=null; $('#group-verification-form').reset(); try { await loadOverview(); showSection('app'); startCaptainAccessWatch(); } catch(accessError) { lockCaptainApp(accessError); } } catch(error) { status.textContent=error.message||'تعذر التحقق.'; if(error.status===503) status.textContent='تعذر فحص العضوية مؤقتًا. لم يتغير الحساب؛ أعد المحاولة بعد قليل.'; } finally { button.disabled=false; } });
     $('#group-lock-retry')?.addEventListener('click', async () => { const button=$('#group-lock-retry'); button.disabled=true; $('#group-lock-message').textContent='جارٍ تحديث فحص العضوية…'; try { await api('/api/captain/access'); await loadOverview(); showSection('app'); startCaptainAccessWatch(); } catch(error) { if(error.code==='captain_authentication_required'||error.code==='captain_group_verification_required') { $('#group-lock-title').textContent='أعد تسجيل الدخول'; $('#group-lock-message').textContent=error.message||'سجّل الدخول بعد التأكد من عضويتك في القروب الرسمي.'; } else lockCaptainApp(error); } finally { button.disabled=false; } });
-    $('#group-lock-login')?.addEventListener('click', () => { if (captainAccessTimer) clearInterval(captainAccessTimer); captainAccessTimer=null; $('#pin').value=''; showSection('login'); });
+    $('#group-lock-login')?.addEventListener('click', () => { if (captainAccessTimer) clearInterval(captainAccessTimer); captainAccessTimer=null; showSection('login'); });
     $('#withdrawal-request-btn').addEventListener('click', async () => { const button=$('#withdrawal-request-btn'), value=Number($('#withdrawal-request-value').value), note=$('#withdrawal-request-note').value.trim(); $('#withdrawal-request-status').textContent=''; if(!value||value<=0){$('#withdrawal-request-status').textContent='أدخل مبلغًا صحيحًا';return;} button.disabled=true; button.textContent='جاري الإرسال…'; try { const data=await api('/api/captain/withdrawal-requests',{method:'POST',body:JSON.stringify({amount:value,note})}); $('#withdrawal-request-status').textContent=`تم إرسال الطلب ${data.requestCode} إلى المالك دون خصم من الرصيد.`; $('#withdrawal-request-value').value=''; $('#withdrawal-request-note').value=''; await loadOverview(); } catch(error) { $('#withdrawal-request-status').textContent=error.message; } finally { button.disabled=false; button.textContent='إرسال طلب السحب'; } });
     async function readReceiptFile(file){if(!file)return null;if(file.size>5*1024*1024)throw new Error('حجم صورة الوصل يجب ألا يتجاوز 5 ميغابايت');if(!/^image\/(jpeg|png|webp)$/i.test(file.type))throw new Error('اختر صورة وصل بصيغة JPG أو PNG أو WEBP');return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve({data:reader.result,mime:file.type,name:file.name});reader.onerror=()=>reject(new Error('تعذر قراءة صورة الوصل'));reader.readAsDataURL(file);});}
     $('#topup-request-btn').addEventListener('click', async () => { const button=$('#topup-request-btn'), value=Number($('#topup-request-value').value), method=$('#topup-payment-method').value, reference=$('#topup-transfer-reference').value.trim(), note=$('#topup-request-note').value.trim(), file=$('#topup-receipt-file').files[0], message=[`طريقة التحويل: ${method}`, reference ? `مرجع التحويل: ${reference}` : 'مرجع التحويل: لم يُرفق بعد', note || 'أطلب شحن المحفظة بعد مراجعة الإدارة.'].join('\n'); $('#topup-request-status').textContent=''; if(!value||value<1){ $('#topup-request-status').textContent='أدخل قيمة الشحن أولًا'; return; } button.disabled=true; button.textContent='جاري الإرسال…'; try { const receipt=await readReceiptFile(file); const data=await api('/api/captain/topup-request',{method:'POST',body:JSON.stringify({requestedValue:value,message,receiptData:receipt?.data||'',receiptMime:receipt?.mime||'',receiptName:receipt?.name||''})}); $('#topup-request-status').textContent=data.receiptAttached?`تم إرسال الطلب رقم ${data.ticketCode} مع صورة الوصل إلى الشركة.`:`تم إرسال الطلب رقم ${data.ticketCode} إلى الشركة دون إرفاق وصل.`; $('#topup-request-value').value=''; $('#topup-request-note').value=''; $('#topup-transfer-reference').value=''; $('#topup-receipt-file').value=''; } catch(error) { $('#topup-request-status').textContent=error.message; } finally { button.disabled=false; button.textContent='إرسال طلب شحن الرصيد'; } });

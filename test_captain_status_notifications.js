@@ -2,6 +2,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 const server = fs.readFileSync("./server.js", "utf8");
+const accessCardStart = server.indexOf("async function sendCaptainAppLink(");
+const accessCardEnd = server.indexOf("\nfunction groupParticipantPhone", accessCardStart);
+assert.ok(accessCardStart >= 0 && accessCardEnd > accessCardStart, "captain access-card source boundaries exist");
+const accessCard = server.slice(accessCardStart, accessCardEnd);
 
 assert.match(server, /CAPTAIN_STATUS_NOTICE_MAX_LENGTH\s*=\s*70/);
 assert.match(server, /async function sendCaptainStatusText\(/);
@@ -25,10 +29,12 @@ assert.match(server, /مرحبًا بك يا كابتن/);
 assert.match(server, /مرحبًا بك، حسابك جاهز للدخول/);
 assert.match(server, /رابط الدخول التلقائي لمرة واحدة: \$\{accessLink\.url\}/);
 assert.match(server, /الرابط صالح لمدة 10 دقائق ويفتح الحساب تلقائيًا/);
-assert.match(server, /whatsappAuth \? `يمكنك الدخول برمز WhatsApp أو PIN الموحد \$\{CAPTAIN_SHARED_PIN\} ثم إكمال تحقق عضوية القروب/,
-  'existing WhatsApp-authenticated captains retain the OTP access option');
-assert.match(server, /إذا انتهت الصلاحية استخدم الهاتف والرمز الثابت \$\{CAPTAIN_SHARED_PIN\} ثم أكمل تحقق WhatsApp وعضوية القروب/,
-  'fixed-PIN access still instructs captains to complete WhatsApp and official-group verification');
+assert.match(accessCard, /رقمك المحلي الذي يبدأ بـ07 فقط/,
+  'the fallback access-card instructions use local 07 phone login');
+assert.match(accessCard, /لا يحتاج هذا المسار إلى PIN أو رمز تحقق/,
+  'manual phone login is described as requiring neither PIN nor OTP');
+assert.doesNotMatch(accessCard, /CAPTAIN_SHARED_PIN|الرمز الثابت/,
+  'future captain access cards do not direct captains to a retired shared PIN');
 assert.match(server, /captain_login_links/);
 assert.match(server, /used_at IS NULL AND revoked_at IS NULL/);
 assert.doesNotMatch(server, /الخطوة 1: افتح رابط الدخول المباشر المرفق/);

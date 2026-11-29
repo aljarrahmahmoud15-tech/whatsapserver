@@ -115,10 +115,13 @@ assert.doesNotMatch(captain, /\/api\/captain\/ui-design/, 'واجهة الكاب
 assert.doesNotMatch(captain, /\/api\/admin\//, 'لا استدعاء أي مسار إدارة من بوابة الكابتن');
 assert.doesNotMatch(captain, /wallet-adjust|commission-withdrawal|\/api\/staff\//, 'لا مسار مالي إداري في بوابة الكابتن');
 
-// 8) المصادقة كما هي: PIN دخول مقنّع من 5 أرقام؛ لا تعرض الواجهة القديمة مسار تغيير أو استعادة.
+// 8) دخول الكابتن اليدوي يعتمد الهاتف المحلي فقط؛ رمز OTP محصور بمسار الرابط البديل.
 assert.doesNotMatch(captain, /id="captain-change-pin-form"|\/api\/captain\/change-pin|pin-recovery|forgot-pin-btn|captain-pin-private-note|إدارة رمز الكابتن|تغيير رمز الدخول|استعادة رمز الدخول/);
-assert.match(captain, /id="pin"/);
-assert.match(captain, /pattern="\[0-9\]\{5\}"/);
+assert.doesNotMatch(captain, /id="pin"/);
+assert.match(captain, /placeholder="07xxxxxxxx"/);
+assert.match(captain, /async function loginCaptain\(phone\)/);
+assert.match(captain, /JSON\.stringify\(\{phone\}\)/);
+assert.doesNotMatch(captain.slice(captain.indexOf('async function loginCaptain'), captain.indexOf("$('#registration-form')")), /requiresGroupVerification|beginGroupVerification/);
 assert.doesNotMatch(captain, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/);
 assert.match(captain, /\/api\/captain\/group-access\/verify/);
 

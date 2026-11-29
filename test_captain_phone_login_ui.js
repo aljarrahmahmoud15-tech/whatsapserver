@@ -1,0 +1,78 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+
+const captainPage = fs.readFileSync('public/captain.html', 'utf8');
+const server = fs.readFileSync('server.js', 'utf8');
+const ridePage = fs.readFileSync('public/ride-captain.html', 'utf8');
+const rideScript = fs.readFileSync('public/ride-captain.js', 'utf8');
+
+function section(page, id) {
+  const start = page.indexOf(`<section id="${id}"`);
+  const end = page.indexOf('</section>', start);
+  assert.ok(start >= 0 && end > start, `${id} section exists`);
+  return page.slice(start, end + '</section>'.length);
+}
+function ridePinInput(page) {
+  const input = page.match(/<input\b[^>]*\bid="pin"[^>]*>/);
+  assert.ok(input, 'the separate ride-captain PIN input remains unchanged');
+  return input[0];
+}
+
+const captainLoginSection = section(captainPage, 'login');
+const registrationSection = section(captainPage, 'registration');
+const loginRouteStart = server.indexOf('app.post("/api/captain/login", async (req, res) => {');
+const loginRouteEnd = server.indexOf('\napp.delete("/api/captain/account"', loginRouteStart);
+assert.ok(loginRouteStart >= 0 && loginRouteEnd > loginRouteStart, 'captain login API route exists');
+const loginRoute = server.slice(loginRouteStart, loginRouteEnd);
+const loginClientStart = captainPage.indexOf('async function loginCaptain(');
+const loginClientEnd = captainPage.indexOf("$('#registration-form')", loginClientStart);
+assert.ok(loginClientStart >= 0 && loginClientEnd > loginClientStart, 'phone login client code exists');
+const loginClient = captainPage.slice(loginClientStart, loginClientEnd);
+
+test('captain manual login uses local 07 only without a PIN or OTP field', () => {
+  assert.match(captainLoginSection, /رقم هاتفك المحلي المسجل الذي يبدأ بـ07/);
+  assert.match(captainLoginSection, /placeholder="07xxxxxxxx"/);
+  assert.match(captainLoginSection, /يفحص النظام عضويتك في القروب الرسمي تلقائيًا/);
+  assert.doesNotMatch(captainLoginSection, /id="pin"|type="password"|one-time-code/);
+  assert.match(loginClient, /async function loginCaptain\(phone\)/);
+  assert.match(loginClient, /JSON\.stringify\(\{phone\}\)/);
+  assert.ok(captainPage.includes("loginCaptain($('#phone').value.trim())"), 'the submit handler sends only the local phone value');
+  assert.doesNotMatch(loginClient, /requiresGroupVerification|beginGroupVerification|\.pin|id="pin"/);
+  assert.match(loginRoute, /\^07\\d\{8\}\$/);
+  assert.match(loginRoute, /isValidJordanPhone\(phone\)/);
+  assert.match(loginRoute, /completeCaptainPhoneLogin\(user, res\)/);
+  assert.doesNotMatch(loginRoute, /req\.body\?\.pin|validCaptainPin|bcrypt\.compareSync|captain_pin_hash/);
+});
+
+test('registration page describes the phone-only login and sends no PIN credential', () => {
+  assert.match(registrationSection, /id="reg-login-policy"[\s\S]*?رقم الهاتف المحلي[\s\S]*?07[\s\S]*?دون PIN أو رمز تحقق/);
+  assert.doesNotMatch(registrationSection, /id="reg-pin-policy"|00000/);
+  const registrationStart = captainPage.indexOf("$('#registration-form')");
+  const registrationEnd = captainPage.indexOf("$('#entry-register')", registrationStart);
+  const registrationClient = captainPage.slice(registrationStart, registrationEnd);
+  assert.match(registrationClient, /JSON\.stringify\(\{name,phone,vehicleType,vehicleModel\}\)/);
+  assert.match(registrationClient, /submittedCaptain = \{phone\}/);
+  assert.doesNotMatch(registrationClient, /\bpin\b|authMethod/);
+});
+
+test('the separate ride-captain page still uses its existing PIN input', () => {
+  const input = ridePinInput(ridePage);
+  assert.match(input, /\btype="password"/);
+  assert.match(input, /\binputmode="numeric"/);
+  assert.match(input, /\bmaxlength="5"/);
+  assert.match(input, /\bpattern="\[0-9\]\{5\}"/);
+  assert.match(ridePage, /id="captain-pin-private-note"/);
+  assert.match(ridePage, /لا يمكنك تغيير رمز الدخول أو استعادته من هذه الصفحة/);
+  assert.doesNotMatch(rideScript, /group-access\/verify|verify-button|beginVerification/);
+});
+
+test('the OTP screen remains wired only to the separate one-time login-link flow', () => {
+  assert.match(captainPage, /id="group-verification-code"/);
+  assert.match(captainPage, /loginWithAutoLink[\s\S]*?beginGroupVerification/);
+  assert.match(captainPage, /\/api\/captain\/group-access\/verify/);
+  assert.doesNotMatch(loginClient, /requiresGroupVerification|beginGroupVerification/);
+  assert.doesNotMatch(ridePage, /id="verify-card"|id="verify-code"/);
+  assert.match(rideScript, /captain_official_group_membership_required/);
+  assert.match(rideScript, /lockAccess/);
+});

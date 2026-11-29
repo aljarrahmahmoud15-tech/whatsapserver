@@ -63,9 +63,9 @@ assert.match(server, /app\.post\("\/api\/captain\/register", captainRegistration
 assert.match(captain, /تسجيل كابتن جديد ذاتيًا/);
 assert.match(captain, /تسجيل كابتن جديد/);
 assert.match(captain, /لا يُنشأ الحساب أو يُفعّل الدخول قبل موافقة المالك/);
-assert.match(captain, /id="reg-pin-policy"[\s\S]*?00000/);
+assert.match(captain, /id="reg-login-policy"[\s\S]*?رقم الهاتف المحلي[\s\S]*?07[\s\S]*?دون PIN أو رمز تحقق/);
 assert.match(captain, /const registrationUrl = inviteToken \? .*\/api\/captain\/register/);
 assert.match(captain, /id="entry-login"/);
 assert.match(captain, /id="invite-hint"/);
 
-console.log('captain registration stays pending until approval; new applicant and approved accounts use the fixed PIN: PASS');
+console.log('captain registration stays pending until approval; the portal explains phone-only login: PASS');
