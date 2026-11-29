@@ -34,6 +34,17 @@ assert.ok(v26.includes("api('/api/admin/captain-topup-request-status').catch(()=
   'a failed optional marker read does not block the V26 refresh');
 assert.match(v26, /topup-pending-badge/,
   'V26 renders a red pending top-up marker');
+const screenLoaderStart = v26.indexOf('async function loadScreenData(');
+const screenLoaderEnd = v26.indexOf('async function loadData()', screenLoaderStart);
+assert.ok(screenLoaderStart >= 0 && screenLoaderEnd > screenLoaderStart,
+  'V26 lazy screen loader boundaries exist');
+const screenLoader = v26.slice(screenLoaderStart, screenLoaderEnd);
+assert.match(screenLoader, /state\.fullDataLoaded&&!\(screen==='captains'&&force\)/,
+  'a forced captain refresh still runs after the full dashboard data load');
+assert.match(screenLoader, /screen==='captains'\?api\('\/api\/admin\/captain-topup-request-status'\)\.catch\(\(\)=>\(\{requests:\[\]\}\)\)/,
+  'opening or refreshing the captains screen fetches the optional top-up summary');
+assert.match(screenLoader, /if\(screen==='captains'\)state\.topupRequestCounts=Object\.fromEntries\(/,
+  'the top-up request map is updated before captain cards are rendered');
 const fiveButtonStart = v26.indexOf('async function sendFiveJodTopupCard(');
 const fiveButtonEnd = v26.indexOf('async function approveCaptainTopup(', fiveButtonStart);
 assert.ok(fiveButtonStart >= 0 && fiveButtonEnd > fiveButtonStart,
