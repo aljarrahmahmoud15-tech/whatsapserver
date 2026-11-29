@@ -7,7 +7,10 @@ assert.match(source, /scheduleNonCriticalConfiguredGroupMaintenance\(msg, "messa
 assert.match(source, /isConfiguredGroup\(notification\.chatId\)\) return/);
 assert.match(source, /scheduleConfiguredGroupCaptainSync\("group_join"\)/);
 assert.match(source, /scheduleNonCriticalConfiguredGroupMaintenance\(msg, "message_create"\)/);
-assert.match(source, /registerGroupMembersAsCaptains\(\{ sendLinks: false, reactivate: true \}\)/);
+assert.match(source, /registerGroupMembersAsCaptains\(\{ sendLinks: false, reactivateGroupMembershipSuspendedOnly: true \}\)/);
+const syncStart = source.indexOf('function scheduleConfiguredGroupCaptainSync(');
+const syncEnd = source.indexOf('\nfunction scheduleNonCriticalConfiguredGroupMaintenance', syncStart);
+assert.doesNotMatch(source.slice(syncStart, syncEnd), /reactivate:\s*true/, 'scheduled sync must not override an administrative suspension');
 assert.match(source, /captains\.auto_activated_from_group/);
 assert.match(source, /isProtectedOwnerIdentity/);
 assert.match(source, /isBotFinancialRole|is_bot=0/);

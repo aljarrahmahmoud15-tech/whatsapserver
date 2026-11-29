@@ -9,13 +9,14 @@ assert(source.includes("resolveWhatsappUserPhone(contact"), "يستخدم محو
 assert(source.includes("function activateHumanCaptainAccount"), "يوحد تسجيل وتفعيل حساب الكابتن");
 assert(source.includes("role='captain',active=1,is_bot=0,account_status='active'"), "يحوّل المستخدم البشري المؤهل إلى كابتن نشط");
 assert(source.includes('const REQUESTED_CAPTAIN_NAME = "محمود الجراح"'), "يفعّل حساب محمود الجراح المطلوب ككابتن");
-assert(source.includes("reactivate: true });"), "يتم تفعيل الحساب المطلوب حتى لو كان غير نشط");
+assert(source.includes("reactivate: false });"), "تفعيل البداية لا يتجاوز الإيقاف الإداري");
 assert(source.includes("requested_captain_activation_version"), "التفعيل المطلوب يُنفّذ مرة واحدة فقط");
 assert(source.includes("isProtectedOwnerIdentity"), "يستثني حساب المالك والنظام من التحويل");
 assert(source.includes('app.post("/api/admin/group/register-members", requireAdmin'), "مسار التسجيل محمي إداريًا");
 assert(source.includes('app.post("/api/admin/captains/normalize-all", requireAdmin'), "يوجد مسار محمي لتثبيت جميع الحسابات الحالية");
-assert(source.includes('CAPTAIN_NORMALIZATION_VERSION = "all-group-members-captains-v1"'), "التطبيع التلقائي إصدار واحد ولا يتكرر بعد النجاح");
-assert(source.includes("sendLinks: false, reactivate: true"), "التطبيع الشامل صامت ويعيد تفعيل الحسابات الحالية");
+assert(source.includes("CAPTAIN_NORMALIZATION_VERSION = \"all-group-members-captains-v1\""), "التطبيع التلقائي إصدار واحد ولا يتكرر بعد النجاح");
+assert(source.includes("reactivateGroupMembershipSuspendedOnly: true"), "مزامنة العضوية الآلية تعيد فقط الحساب الذي أوقفه هذا المسار");
+assert(source.includes("captain_group_membership_auto_suspended"), "سبب الإيقاف الآلي محفوظ في حالة منفصلة");
 assert(source.includes("function reconcileCaptainLinksWithoutSettlement"), "يربط الطلبات القديمة بالحسابات بعد تثبيتها");
 assert(source.includes("financialSettlementsApplied: 0"), "لا ينفذ تسويات مالية أثناء إصلاح الهوية");
 assert(source.includes("activeRegistered: activeCaptains"), "يعرض عدد الكباتن النشطين للتحقق المباشر");

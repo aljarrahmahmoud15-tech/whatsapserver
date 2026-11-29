@@ -1740,6 +1740,7 @@ if (!existingUserColumns.includes("activated_at")) db.exec("ALTER TABLE users AD
 if (!existingUserColumns.includes("merged_into_user_id")) db.exec("ALTER TABLE users ADD COLUMN merged_into_user_id INTEGER");
 if (!existingUserColumns.includes("archived_at")) db.exec("ALTER TABLE users ADD COLUMN archived_at TEXT");
 if (!existingUserColumns.includes("archive_reason")) db.exec("ALTER TABLE users ADD COLUMN archive_reason TEXT");
+if (!existingUserColumns.includes("captain_group_membership_auto_suspended")) db.exec("ALTER TABLE users ADD COLUMN captain_group_membership_auto_suspended INTEGER NOT NULL DEFAULT 0");
 const existingInviteAuthColumns = db.prepare("PRAGMA table_info(captain_invites)").all().map((column) => column.name);
 if (!existingInviteAuthColumns.includes("auth_method")) db.exec("ALTER TABLE captain_invites ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'pin'");
 const existingOrderColumns = db.prepare("PRAGMA table_info(orders)").all().map((column) => column.name);
@@ -5659,7 +5660,7 @@ async function sendConfiguredGroupCaptainWelcome(notification) {
     try { await sendCaptainGroupWelcome(participant, groupId); } catch (error) { console.warn(`[CaptainWelcome] participant failed: ${String(error?.message || error).slice(0, 160)}`); }
   }
 }
-function activateHumanCaptainAccount({ phone, name, reactivate = false }) {
+function activateHumanCaptainAccount({ phone, name, reactivate = false, reactivateGroupMembershipSuspendedOnly = false }) {
   const normalized = phoneWithCountry(phone);
   if (!isValidJordanPhone(normalized) || isBlockedPhone(normalized)) return { status: "skipped_invalid_or_blocked", phone: normalized || String(phone || "") };
   if (isProtectedOwnerIdentity(normalized)) return { status: "skipped_owner", phone: normalized };
@@ -5669,11 +5670,20 @@ function activateHumanCaptainAccount({ phone, name, reactivate = false }) {
   if (existing && (existing.is_bot === 1 || existing.role === "company")) return { status: "skipped_system", phone: normalized, userId: existing.id };
   if (existing) {
     if (existing.account_status === "merged") return { status: "skipped_merged", phone: normalized, userId: existing.id };
+    if (existing.account_status === "deleted") return { status: "skipped_deleted", phone: normalized, userId: existing.id };
+    if (existing.archived_at) return { status: "skipped_archived", phone: normalized, userId: existing.id };
     if (Number(existing.wallet_cents || 0) < 0) return { status: "skipped_negative_balance", phone: normalized, userId: existing.id, balanceCents: Number(existing.wallet_cents || 0) };
-    if (!reactivate && (existing.active !== 1 || existing.account_status === "suspended")) return { status: "skipped_suspended", phone: normalized, userId: existing.id };
+    const activeEligibleForGroupSync = Number(existing.active) === 1 && existing.account_status === "active";
+    const groupMembershipReactivationAllowed = reactivateGroupMembershipSuspendedOnly
+      && existing.role === "captain" && Number(existing.active) === 0 && existing.account_status === "suspended"
+      && Number(existing.captain_group_membership_auto_suspended || 0) === 1;
+    if (reactivateGroupMembershipSuspendedOnly && !activeEligibleForGroupSync && !groupMembershipReactivationAllowed) {
+      return { status: "skipped_suspended", phone: normalized, userId: existing.id };
+    }
+    if (!reactivate && (existing.active !== 1 || existing.account_status === "suspended") && !groupMembershipReactivationAllowed) return { status: "skipped_suspended", phone: normalized, userId: existing.id };
     const resolvedName = existing.name && !/^\+?\d+$/.test(String(existing.name).trim()) ? existing.name : displayName;
     const pinHash = captainPinHashMatchesSharedPin(existing.captain_pin_hash) ? String(existing.captain_pin_hash) : hashCaptainSharedPin();
-    db.prepare("UPDATE users SET name=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=COALESCE(NULLIF(captain_auth_method,''),'whatsapp'),captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?")
+    db.prepare("UPDATE users SET name=?,role='captain',active=1,is_bot=0,account_status='active',captain_group_membership_auto_suspended=0,captain_auth_method=COALESCE(NULLIF(captain_auth_method,''),'whatsapp'),captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?")
       .run(resolvedName, pinHash, stamp, stamp, stamp, existing.id);
     return { status: existing.role === "captain" && existing.active === 1 && existing.account_status === "active" ? "existing_captain" : "activated_captain", phone: normalized, userId: existing.id, name: resolvedName };
   }
@@ -5687,7 +5697,7 @@ function activateRequestedCaptain() {
   if (getSetting("requested_captain_activation_version", "") === REQUESTED_CAPTAIN_ACTIVATION_VERSION) return { status: "already_completed" };
   const existing = db.prepare("SELECT phone,name FROM users WHERE name=? AND is_bot=0 AND role<>'company' ORDER BY id LIMIT 1").get(REQUESTED_CAPTAIN_NAME);
   if (!existing) return { status: "not_found", name: REQUESTED_CAPTAIN_NAME };
-  const result = activateHumanCaptainAccount({ phone: existing.phone, name: existing.name, reactivate: true });
+  const result = activateHumanCaptainAccount({ phone: existing.phone, name: existing.name, reactivate: false });
   if (["registered", "activated_captain", "existing_captain"].includes(result.status)) {
     setSetting("requested_captain_activation_version", REQUESTED_CAPTAIN_ACTIVATION_VERSION);
     audit("captain.requested_account_activated", "user", result.userId, { name: REQUESTED_CAPTAIN_NAME });
@@ -5718,7 +5728,7 @@ function scheduleConfiguredGroupCaptainSync(trigger = "group_activity") {
     if (!isReady || !client || configuredGroupCaptainSyncInFlight) return;
     configuredGroupCaptainSyncInFlight = true;
     try {
-      const result = await registerGroupMembersAsCaptains({ sendLinks: false, reactivate: true });
+      const result = await registerGroupMembersAsCaptains({ sendLinks: false, reactivateGroupMembershipSuspendedOnly: true });
       const activated = (result.results || []).filter((item) => ["registered", "activated_captain"].includes(item.status));
       if (activated.length) {
         audit("captains.auto_activated_from_group", "group", result.groupId, { trigger, activated: activated.map((item) => ({ captainId: item.captainId, phone: item.phone })) });
@@ -6271,6 +6281,56 @@ function revokeCaptainOfficialGroupVerification(userId, reason = "not_official_g
   if (updated.changes) audit("captain.group_access.revoked", "user", captainId, { reason, accountDisabled: false, financialMutation: false, walletMutation: false });
   return updated.changes > 0;
 }
+async function suspendCaptainForOfficialGroupDeparture(phone, groupId) {
+  const officialGroupId = String(groupId || "").trim();
+  if (!isOfficialGroupTarget(officialGroupId)) return { status: "not_official_group" };
+  const normalized = phoneWithCountry(String(phone || ""));
+  if (!isValidJordanPhone(normalized) || isBlockedPhone(normalized) || isProtectedOwnerIdentity(normalized)) return { status: "invalid_or_protected" };
+  const captain = db.prepare("SELECT id FROM users WHERE phone=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active' AND archived_at IS NULL LIMIT 1").get(normalized);
+  if (!captain) return { status: "not_active_registered_captain" };
+  const membership = await getCaptainOfficialGroupMembership(normalized);
+  if (!isOfficialGroupTarget(officialGroupId)) return { status: "not_official_group" };
+  if (membership.status === "member") return { status: "still_member" };
+  if (membership.status !== "not_member") return { status: "membership_unavailable" };
+  const stamp = now();
+  const updated = db.prepare("UPDATE users SET active=0,account_status='suspended',captain_group_membership_auto_suspended=1,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active' AND archived_at IS NULL").run(stamp, captain.id);
+  if (!updated.changes) return { status: "state_changed" };
+  revokeCaptainOfficialGroupVerification(captain.id, "not_official_group_member");
+  audit("captain.group_membership.auto_suspended", "user", captain.id, { groupId: officialGroupId, trigger: "group_leave", financialMutation: false, walletMutation: false });
+  return { status: "suspended", captainId: captain.id };
+}
+async function suspendCaptainsForOfficialGroupDeparture(notification) {
+  const groupId = String(notification?.chatId || "").trim();
+  if (!isOfficialGroupTarget(groupId)) return { status: "not_official_group", suspended: 0, stillMember: 0, membershipUnavailable: 0, unresolved: 0, notEligible: 0, overflowRecipients: 0 };
+  const allRecipients = Array.isArray(notification?.recipientIds) ? notification.recipientIds : [];
+  const seen = new Set();
+  const recipients = [];
+  for (const recipient of allRecipients.slice(0, 1024)) {
+    const key = serializedWhatsappUserId(recipient) || (typeof recipient === "string" ? recipient.trim() : "");
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    recipients.push(recipient);
+  }
+  const summary = { status: recipients.length ? "processed" : "no_recipients", suspended: 0, stillMember: 0, membershipUnavailable: 0, unresolved: 0, notEligible: 0, overflowRecipients: Math.max(0, allRecipients.length - 1024) };
+  for (const recipient of recipients) {
+    if (!isOfficialGroupTarget(groupId)) {
+      summary.status = "group_target_changed";
+      break;
+    }
+    try {
+      const phone = await resolveGroupParticipantPhone(recipient);
+      if (!phone) { summary.unresolved += 1; continue; }
+      const result = await suspendCaptainForOfficialGroupDeparture(phone, groupId);
+      if (result.status === "suspended") summary.suspended += 1;
+      else if (result.status === "still_member") summary.stillMember += 1;
+      else if (result.status === "membership_unavailable") summary.membershipUnavailable += 1;
+      else summary.notEligible += 1;
+    } catch (_) {
+      summary.membershipUnavailable += 1;
+    }
+  }
+  return summary;
+}
 async function requestCaptainOfficialGroupAccessCode(user, { source = "captain_login" } = {}) {
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) return { status: "not_available" };
   const membership = await getCaptainOfficialGroupMembership(user.phone);
@@ -6611,11 +6671,15 @@ async function fetchExactGroupEvidenceMessages(groupId, sourceMessageId, accepta
 function createCaptainPin() {
   return CAPTAIN_SHARED_PIN;
 }
-async function registerGroupMembersAsCaptains({ groupId = getSetting("group_id", null), sendLinks = false, baseUrl = process.env.PUBLIC_BASE_URL || "", inviteCode = "", reactivate = false } = {}) {
+async function registerGroupMembersAsCaptains({ groupId = getSetting("group_id", null), sendLinks = false, baseUrl = process.env.PUBLIC_BASE_URL || "", inviteCode = "", reactivate = false, reactivateGroupMembershipSuspendedOnly = false } = {}) {
   if (!groupId || !isConfiguredGroup(groupId)) return { status: "group_not_configured", groupId: groupId || null, results: [] };
   if (!client || !isReady) return { status: "bot_not_ready", groupId, results: [] };
-  const chat = await readGroupSnapshot(groupId) || await resolveGroupChat(groupId, inviteCode);
+  if (reactivateGroupMembershipSuspendedOnly && !isOfficialGroupTarget(groupId)) return { status: "group_not_configured", groupId, results: [] };
+  const chat = reactivateGroupMembershipSuspendedOnly
+    ? await readGroupSnapshot(groupId, { forceRefresh: true })
+    : await readGroupSnapshot(groupId) || await resolveGroupChat(groupId, inviteCode);
   if (!chat || !Array.isArray(chat.participants)) return { status: "group_unavailable", groupId, results: [] };
+  if (reactivateGroupMembershipSuspendedOnly && !isOfficialGroupTarget(groupId)) return { status: "group_not_configured", groupId, results: [] };
   const results = [];
   const resolvedParticipants = new Map();
   for (const participant of chat.participants) {
@@ -6627,6 +6691,10 @@ async function registerGroupMembersAsCaptains({ groupId = getSetting("group_id",
     if (!resolvedParticipants.has(phone)) resolvedParticipants.set(phone, participant);
   }
   for (const [phone, participant] of resolvedParticipants) {
+    if (reactivateGroupMembershipSuspendedOnly && !isOfficialGroupTarget(groupId)) {
+      results.push({ phone, status: "group_target_changed" });
+      break;
+    }
     if (isProtectedOwnerIdentity(phone)) {
       results.push({ phone, status: "skipped_owner" });
       continue;
@@ -6636,7 +6704,11 @@ async function registerGroupMembersAsCaptains({ groupId = getSetting("group_id",
       || await withTimeout(client.getContactById(`${phone}@c.us`), 8000, null);
     const contactName = String(contact && (contact.pushname || contact.name || contact.shortName) || "").trim();
     const name = captainDisplayName(contactName).slice(0, 100);
-    const normalized = activateHumanCaptainAccount({ phone, name, reactivate });
+    if (reactivateGroupMembershipSuspendedOnly && !isOfficialGroupTarget(groupId)) {
+      results.push({ phone, status: "group_target_changed" });
+      continue;
+    }
+    const normalized = activateHumanCaptainAccount({ phone, name, reactivate, reactivateGroupMembershipSuspendedOnly });
     const captain = normalized.userId ? db.prepare("SELECT * FROM users WHERE id=? AND role='captain'").get(normalized.userId) : null;
     if (normalized.status === "registered") audit("captain.registered_from_group", "user", normalized.userId, { phone, groupId });
     else if (normalized.status === "activated_captain") audit("captain.activated_from_group", "user", normalized.userId, { phone, groupId });
@@ -6707,8 +6779,8 @@ async function normalizeAllCaptains({ force = false, baseUrl = process.env.PUBLI
   if (captainNormalizationInFlight) return { status: "already_running" };
   captainNormalizationInFlight = true;
   try {
-    const existingUsers = normalizeExistingHumanUsersAsCaptains({ reactivate: true });
-    const groupMembers = await registerGroupMembersAsCaptains({ sendLinks: false, reactivate: true, baseUrl });
+    const existingUsers = normalizeExistingHumanUsersAsCaptains({ reactivate: force });
+    const groupMembers = await registerGroupMembersAsCaptains({ sendLinks: false, reactivate: force, reactivateGroupMembershipSuspendedOnly: !force, baseUrl });
     if (groupMembers.status !== "completed") throw new Error(`Group captain synchronization did not complete: ${groupMembers.status}`);
     const reconciliation = reconcileCaptainLinksWithoutSettlement();
     const totals = db.prepare(`SELECT
@@ -10437,7 +10509,7 @@ function createClient() {
       void normalizeAllCaptains()
         .then(async (normalization) => {
           if (normalization.status !== "already_completed") return normalization;
-          const result = await registerGroupMembersAsCaptains({ sendLinks: false, reactivate: true });
+          const result = await registerGroupMembersAsCaptains({ sendLinks: false, reactivateGroupMembershipSuspendedOnly: true });
           console.log(`[Captains] configured group sync completed: members=${result.resolvedMembers || 0} registered=${(result.results || []).filter((item) => item.status === "registered").length} activated=${(result.results || []).filter((item) => item.status === "activated_captain").length}`);
           return result;
         })
@@ -10487,15 +10559,19 @@ function createClient() {
   });
   instance.on("group_join", (notification) => {
     if (generation !== connectionGeneration || !notification || !isConfiguredGroup(notification.chatId)) return;
-    invalidateCaptainGroupMembershipCache();
-    scheduleConfiguredGroupCaptainSync("group_join");
+    if (isOfficialGroupTarget(notification.chatId)) {
+      invalidateCaptainGroupMembershipCache();
+      scheduleConfiguredGroupCaptainSync("group_join");
+    }
     void sendConfiguredGroupCaptainWelcome(notification).catch((error) => console.warn(`[CaptainWelcome] group handler failed: ${String(error?.message || error).slice(0, 180)}`));
-    console.log(`[Captains] configured group member joined; activation sync scheduled recipients=${Array.isArray(notification.recipientIds) ? notification.recipientIds.length : 0}`);
+    if (isOfficialGroupTarget(notification.chatId)) console.log(`[Captains] configured group member joined; activation sync scheduled recipients=${Array.isArray(notification.recipientIds) ? notification.recipientIds.length : 0}`);
   });
   instance.on("group_leave", (notification) => {
     if (generation !== connectionGeneration || !notification || !isOfficialGroupTarget(notification.chatId)) return;
     invalidateCaptainGroupMembershipCache();
-    console.log(`[Captains] official group member left; access will be rechecked on protected requests recipients=${Array.isArray(notification.recipientIds) ? notification.recipientIds.length : 0}`);
+    void suspendCaptainsForOfficialGroupDeparture(notification)
+      .then((result) => console.log(`[Captains] official group leave status sync: suspended=${result.suspended} still_member=${result.stillMember} unavailable=${result.membershipUnavailable} unresolved=${result.unresolved} not_eligible=${result.notEligible} overflow=${result.overflowRecipients}`))
+      .catch((error) => console.error(`[Captains] official group leave status sync failed: ${String(error?.message || error).slice(0, 180)}`));
   });
   instance.on("message_create", async (msg) => {
     if (generation !== connectionGeneration || !msg) return;
@@ -13552,7 +13628,7 @@ app.post("/api/admin/captain-invites/:id/decision", requireAdmin, adminMutationL
   const authMethod = normalizeCaptainAuthMethod(existing?.captain_auth_method || requestedAuthMethod);
   let captainId;
   if (existing) {
-    db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, authMethod, hashCaptainSharedPin(), stamp, stamp, stamp, existing.id);
+    db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_group_membership_auto_suspended=0,captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, authMethod, hashCaptainSharedPin(), stamp, stamp, stamp, existing.id);
     captainId = existing.id;
   } else {
     captainId = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?,\'captain\',0,1,0,?,NULL,?,'active',?,?,?,?)").run(invite.phone, invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, hashCaptainSharedPin(), authMethod, stamp, stamp, stamp, stamp).lastInsertRowid;
@@ -13803,7 +13879,7 @@ app.delete("/api/captain/account", requireCaptain, (req, res) => {
   db.transaction(() => {
     db.prepare("DELETE FROM captain_auth_challenges WHERE captain_user_id=?").run(captain.id);
     db.prepare("UPDATE whatsapp_identities SET active=0,phone=? WHERE user_id=?").run(anonymizedPhone, captain.id);
-    db.prepare("UPDATE users SET phone=?,name='حساب محذوف',registration_name=NULL,vehicle_type=NULL,vehicle_model=NULL,active=0,account_status='deleted',captain_pin_hash=NULL,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND active=1").run(anonymizedPhone, stamp, captain.id);
+    db.prepare("UPDATE users SET phone=?,name='حساب محذوف',registration_name=NULL,vehicle_type=NULL,vehicle_model=NULL,active=0,account_status='deleted',captain_group_membership_auto_suspended=0,captain_pin_hash=NULL,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND active=1").run(anonymizedPhone, stamp, captain.id);
     audit("captain.account.deleted", "user", captain.id, { previousPhoneLast4: String(captain.phone).slice(-4), anonymized: true, financialMutation: false, walletMutation: false });
   })();
   clearCaptainSessionCookie(res);
@@ -16413,8 +16489,8 @@ app.patch("/api/admin/users/:id", requireAdmin, adminMutationLimiter, (req, res)
   const stamp = now();
   const pinHash = captainPinHashMatchesSharedPin(user.captain_pin_hash) ? String(user.captain_pin_hash) : hashCaptainSharedPin();
   const authMethod = requestedAuthMethod || normalizeCaptainAuthMethod(user.captain_auth_method);
-  db.prepare("UPDATE users SET phone=?,name=?,vehicle_type=?,vehicle_model=?,role=?,active=?,account_status=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,captain_auth_method=?,updated_at=? WHERE id=?")
-    .run(phone, name, vehicleType, vehicleModel, role, active, active ? "active" : "suspended", pinHash, authMethod, stamp, id);
+  db.prepare("UPDATE users SET phone=?,name=?,vehicle_type=?,vehicle_model=?,role=?,active=?,account_status=?,captain_group_membership_auto_suspended=CASE WHEN ?=1 THEN 0 ELSE captain_group_membership_auto_suspended END,captain_pin_hash=?,captain_pin_ciphertext=NULL,captain_auth_method=?,updated_at=? WHERE id=?")
+    .run(phone, name, vehicleType, vehicleModel, role, active, active ? "active" : "suspended", req.body.active === undefined ? 0 : 1, pinHash, authMethod, stamp, id);
   audit("admin.user.updated", "user", id, { phone, name, role, active, pinChanged: !captainPinHashMatchesSharedPin(user.captain_pin_hash), fixedPinPolicy: true, authMethod, authMethodChanged: requestedAuthMethod !== null });
   res.json({ success: true, user: db.prepare("SELECT id,phone,name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,account_status,captain_auth_method,created_at,updated_at FROM users WHERE id=?").get(id) });
 });
@@ -16428,7 +16504,7 @@ app.delete("/api/admin/users/:id", requireAdmin, (req, res) => {
   if (user.archived_at || user.account_status === "merged") return res.status(409).json({ error: "الحساب مؤرشف مسبقًا", archived: true });
   const reason = String(req.body?.reason || "حذف من واجهة المالك").trim().slice(0, 240) || "حذف من واجهة المالك";
   const stamp = now();
-  const result = db.prepare("UPDATE users SET active=0,account_status='suspended',archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND archived_at IS NULL").run(stamp, reason, stamp, id);
+  const result = db.prepare("UPDATE users SET active=0,account_status='suspended',captain_group_membership_auto_suspended=0,archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND archived_at IS NULL").run(stamp, reason, stamp, id);
   if (!result.changes) return res.status(409).json({ error: "تعذر أرشفة الحساب؛ أعد تحميل القائمة" });
   audit("admin.user.deleted", "user", id, { phone: user.phone, name: user.name, role: user.role, reason, archived: true, financialMutation: false, settlementMutation: false });
   res.json({ success: true, archived: id, archivedAt: stamp, removedFromInterface: true, financialMutation: false, settlementMutation: false });
@@ -16632,7 +16708,7 @@ app.post("/api/admin/captains", requireAdminOrDashboardApi, adminMutationLimiter
   const stamp = now();
   const pinHash = hashCaptainSharedPin();
   if (existing) {
-    db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(name, name, vehicleType, vehicleModel, authMethod, pinHash, stamp, stamp, stamp, existing.id);
+    db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_group_membership_auto_suspended=0,captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(name, name, vehicleType, vehicleModel, authMethod, pinHash, stamp, stamp, stamp, existing.id);
     audit("captain.reactivated", "user", existing.id, { phone, name, authMethod });
     void addCaptainToConfiguredGroup({ phone, name });
     void sendCaptainAppLink({ phone, name }, captainInviteBaseUrl(req));
@@ -16743,8 +16819,9 @@ app.patch("/api/admin/captains/:id", requireAdmin, (req, res) => {
   const active = req.body.active === undefined ? captain.active : (req.body.active ? 1 : 0);
   if (!name || name.length > 100) return res.status(400).json({ error: "Captain name is invalid" });
   const stamp = now();
-  const statusChange = db.prepare("UPDATE users SET name=?,active=?,account_status=?,updated_at=? WHERE id=? AND role='captain' AND active<>?").run(name, active, active ? "active" : "suspended", stamp, id, active);
+  const statusChange = db.prepare("UPDATE users SET name=?,active=?,account_status=?,captain_group_membership_auto_suspended=0,updated_at=? WHERE id=? AND role='captain' AND active<>?").run(name, active, active ? "active" : "suspended", stamp, id, active);
   if (!statusChange.changes) {
+    if (req.body.active !== undefined) db.prepare("UPDATE users SET captain_group_membership_auto_suspended=0,updated_at=? WHERE id=? AND role='captain'").run(stamp, id);
     db.prepare("UPDATE users SET name=?,updated_at=? WHERE id=? AND role='captain'").run(name, stamp, id);
     audit("captain.updated", "user", id, { phone: captain.phone, name, active, statusChanged: false, notificationSent: false });
     return res.json({ success: true, id, active, name, statusChanged: false, notificationSent: false });
@@ -16809,7 +16886,7 @@ app.post("/api/admin/captains/:id/suspend-and-remove", requireOwnerAdmin, async 
   }
 
   const stamp = now();
-  const updated = db.prepare("UPDATE users SET active=0,account_status='suspended',updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(stamp, id);
+  const updated = db.prepare("UPDATE users SET active=0,account_status='suspended',captain_group_membership_auto_suspended=0,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(stamp, id);
   audit("captain.suspended_and_removed_from_official_group", "user", id, {
     groupId,
     phone: normalizedPhone,
@@ -16833,7 +16910,7 @@ app.delete("/api/admin/captains/:id", requireOwnerAdmin, (req, res) => {
   // It never changes wallets, settlements, orders, or the historical record.
   const reason = String(req.body?.reason || "أرشفة من واجهة المالك").trim().slice(0, 240) || "أرشفة من واجهة المالك";
   const stamp = now();
-  const result = db.prepare("UPDATE users SET active=0,account_status='suspended',archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND archived_at IS NULL").run(stamp, reason, stamp, id);
+  const result = db.prepare("UPDATE users SET active=0,account_status='suspended',captain_group_membership_auto_suspended=0,archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND archived_at IS NULL").run(stamp, reason, stamp, id);
   if (!result.changes) return res.status(409).json({ error: "تعذر أرشفة الحساب؛ أعد تحميل القائمة" });
   audit("captain.archived", "user", id, { phone: captain.phone, name: captain.name, reason, financialMutation: false, settlementMutation: false });
   res.json({ success: true, archived: id, archivedAt: stamp, removedFromInterface: true, financialMutation: false, settlementMutation: false });
@@ -16848,7 +16925,7 @@ app.post("/api/admin/captains/:id/restore", requireOwnerAdmin, (req, res) => {
   if (!captain) return res.status(404).json({ error: "الكابتن غير موجود", mutation: "none" });
   if (!captain.archived_at) return res.status(409).json({ error: "الحساب غير موجود في الأرشيف", mutation: "none" });
   const stamp = now();
-  const result = db.prepare("UPDATE users SET active=1,account_status='active',archived_at=NULL,archive_reason=NULL,captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged' AND archived_at IS NOT NULL").run(hashCaptainSharedPin(), stamp, id);
+  const result = db.prepare("UPDATE users SET active=1,account_status='active',captain_group_membership_auto_suspended=0,archived_at=NULL,archive_reason=NULL,captain_pin_hash=?,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged' AND archived_at IS NOT NULL").run(hashCaptainSharedPin(), stamp, id);
   if (!result.changes) return res.status(409).json({ error: "تعذر استعادة الحساب؛ أعد تحميل الأرشيف", mutation: "none" });
   audit("captain.restored", "user", id, {
     phone: captain.phone,
@@ -16921,7 +16998,7 @@ app.post("/api/admin/captains/:id/merge", requireAdmin, async (req, res) => {
     const mergedPhone = `merged:${sourceId}:${source.phone}`;
     const targetBalance = Number(target.wallet_cents || 0) + Number(source.wallet_cents || 0);
     db.prepare("UPDATE users SET wallet_cents=?,updated_at=? WHERE id=?").run(targetBalance, stamp, targetId);
-    db.prepare("UPDATE users SET phone=?,wallet_cents=0,active=0,account_status='merged',merged_into_user_id=?,captain_pin_hash=NULL,captain_pin_ciphertext=NULL,updated_at=? WHERE id=?").run(mergedPhone, targetId, stamp, sourceId);
+    db.prepare("UPDATE users SET phone=?,wallet_cents=0,active=0,account_status='merged',captain_group_membership_auto_suspended=0,merged_into_user_id=?,captain_pin_hash=NULL,captain_pin_ciphertext=NULL,updated_at=? WHERE id=?").run(mergedPhone, targetId, stamp, sourceId);
     db.prepare("DELETE FROM captain_auth_challenges WHERE captain_user_id=?").run(sourceId);
     db.prepare("INSERT INTO captain_merge_history(source_captain_id,target_captain_id,source_phone,target_phone,details_json,created_at) VALUES(?,?,?,?,?,?)").run(sourceId, targetId, source.phone, target.phone, JSON.stringify({ reason, counts, sourceBalanceCents: source.wallet_cents, targetBalanceBeforeCents: target.wallet_cents, targetBalanceAfterCents: targetBalance, backupName }), stamp);
     audit("captain.merged", "user", targetId, { sourceId, sourcePhone: source.phone, targetPhone: target.phone, reason, counts, backupName });
@@ -17686,12 +17763,12 @@ app.post("/api/admin/captains/cleanup-execute", requireAdmin, async (req, res) =
   db.transaction(() => {
     for (const candidate of deletable) {
       const id = candidate.user.id;
-      const result = db.prepare("UPDATE users SET active=0,account_status='suspended',archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND account_status<>'merged' AND is_bot=0 AND archived_at IS NULL").run(stamp, "تنظيف حساب كابتن فارغ من واجهة المالك", stamp, id);
+      const result = db.prepare("UPDATE users SET active=0,account_status='suspended',captain_group_membership_auto_suspended=0,archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND account_status<>'merged' AND is_bot=0 AND archived_at IS NULL").run(stamp, "تنظيف حساب كابتن فارغ من واجهة المالك", stamp, id);
       if (result.changes === 1) deleted.push({ id, phone: candidate.user.phone, name: candidate.user.registration_name || candidate.user.name });
     }
     for (const candidate of preserveHistory) {
       const id = candidate.user.id;
-      const result = db.prepare("UPDATE users SET active=0,account_status='suspended',updated_at=? WHERE id=? AND role='captain' AND account_status<>'merged' AND is_bot=0").run(stamp, id);
+      const result = db.prepare("UPDATE users SET active=0,account_status='suspended',captain_group_membership_auto_suspended=0,updated_at=? WHERE id=? AND role='captain' AND account_status<>'merged' AND is_bot=0").run(stamp, id);
       if (result.changes === 1) suspended.push({ id, phone: candidate.user.phone, name: candidate.user.registration_name || candidate.user.name });
     }
   })();
@@ -17952,7 +18029,7 @@ app.post("/api/admin/captains/remove-outside-group", requireOwnerAdmin, adminMut
       }
     }
     for (const item of unlinkTargets) {
-      const result = db.prepare("UPDATE users SET active=0,account_status='deleted',archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(stamp, OUTSIDE_GROUP_CAPTAIN_ARCHIVE_REASON, stamp, item.id);
+      const result = db.prepare("UPDATE users SET active=0,account_status='deleted',captain_group_membership_auto_suspended=0,archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(stamp, OUTSIDE_GROUP_CAPTAIN_ARCHIVE_REASON, stamp, item.id);
       if (result.changes === 1) {
         try { db.prepare("UPDATE captain_login_links SET revoked_at=?,updated_at=? WHERE captain_user_id=? AND revoked_at IS NULL").run(stamp, stamp, item.id); } catch (_) {}
         try { db.prepare("DELETE FROM captain_auth_challenges WHERE captain_user_id=?").run(item.id); } catch (_) {}

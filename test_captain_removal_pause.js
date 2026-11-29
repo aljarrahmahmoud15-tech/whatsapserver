@@ -17,7 +17,7 @@ const blockedRoutes = [
   [
     'generic captain archive',
     route('app.delete("/api/admin/users/:id"', 'app.get("/api/admin/captains"'),
-    'db.prepare("UPDATE users SET active=0,account_status=\'suspended\',archived_at='
+    'db.prepare("UPDATE users SET active=0,account_status=\'suspended\',captain_group_membership_auto_suspended=0,archived_at='
   ],
   [
     'official group removal and suspension',
@@ -27,7 +27,7 @@ const blockedRoutes = [
   [
     'captain archive',
     route('app.delete("/api/admin/captains/:id"', 'app.post("/api/admin/captains/:id/restore"'),
-    'db.prepare("UPDATE users SET active=0,account_status=\'suspended\',archived_at='
+    'db.prepare("UPDATE users SET active=0,account_status=\'suspended\',captain_group_membership_auto_suspended=0,archived_at='
   ],
   [
     'captain merge',
