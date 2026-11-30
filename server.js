@@ -45,6 +45,10 @@ const {
   matchesCaptainPendingArchiveApproval,
   archiveCaptainPendingCandidates,
 } = require("./captain-pending-archive-policy");
+const {
+  createUnconfirmedOpenOrderArchiveSweep,
+  scheduleUnconfirmedOpenOrderArchiveSweep,
+} = require("./unconfirmed-order-archive");
 
 const app = express();
 app.set("trust proxy", 1);
@@ -7411,6 +7415,15 @@ function startOrderArchiveScheduler() {
     try { archiveExpiredOrders(); } catch (error) { console.error("[OrderArchive] sweep failed:", error.message); }
   }, ORDER_ARCHIVE_INTERVAL_MS);
   timer.unref?.();
+}
+function startUnconfirmedOpenOrderArchiveScheduler() {
+  const sweep = createUnconfirmedOpenOrderArchiveSweep({
+    db,
+    getGroupId: () => String(getSetting("group_id", "") || "").trim(),
+    isConfiguredGroup,
+    audit,
+  });
+  scheduleUnconfirmedOpenOrderArchiveSweep({ sweep, logger: console });
 }
 const customerRatingReminderInFlight = new Set();
 async function sendPendingCustomerRatingReminders() {
@@ -22846,6 +22859,7 @@ app.listen(PORT, () => {
   startRuntimeMemoryWatchdog();
   startTopupCardArchiveScheduler();
   startOrderArchiveScheduler();
+  startUnconfirmedOpenOrderArchiveScheduler();
   startCustomerRatingReminderScheduler();
   startCaptainSubscriptionScheduler();
   startCaptainBalancePolicyScheduler();
