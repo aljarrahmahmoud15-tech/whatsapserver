@@ -7588,9 +7588,8 @@ function createOrderCandidate({ messageId, groupId, body, producer, parsed }) {
     });
     return null;
   }
-  const recentCutoff = new Date(Date.now() - 120000).toISOString();
-  const recentDuplicate = db.prepare("SELECT * FROM order_candidates WHERE group_id=? AND producer_user_id=? AND raw_text=? AND created_at>=? ORDER BY id DESC LIMIT 1").get(groupId, producer.id, body, recentCutoff);
-  if (recentDuplicate) return recentDuplicate;
+  // Distinct source messages are distinct candidates, even when their text is identical.
+  // findEquivalentCandidate above remains the idempotency guard for the same WhatsApp message.
   const stamp = now();
   const result = db.prepare("INSERT INTO order_candidates(source_message_id,group_id,raw_text,price_cents,origin,destination,trip_time,order_kind,producer_user_id,producer_phone_snapshot,producer_name_snapshot,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'candidate',?,?)").run(messageId, groupId, body, cents(parsed.price), parsed.origin, parsed.destination, parsed.tripTime, parsed.orderKind, producer.id, phoneWithCountry(producer.phone), producer.name || null, stamp, stamp);
   assignCandidatePublicTripNo(result.lastInsertRowid);
