@@ -202,7 +202,11 @@ const TOPUP_CARD_ARCHIVE_INTERVAL_MS = Math.max(60 * 1000, Number(process.env.TO
 const ORDER_ARCHIVE_AFTER_MS = 24 * 60 * 60 * 1000;
 const ORDER_ARCHIVE_INTERVAL_MS = Math.max(60 * 60 * 1000, Number(process.env.ORDER_ARCHIVE_INTERVAL_MS || 24 * 60 * 60 * 1000));
 // Preserve terminal order history during the owner-reviewed Captain queue archive workflow.
-const ORDER_ARCHIVE_AUTOMATION_ENABLED = false;
+// Owner decision 2026-12-03 02:36 +03: archive terminal orders automatically every 24 hours.
+// The sweep only flips archive_state on orders/candidates that are already final and settled or cancelled;
+// it never touches money, open orders or pending confirmations. Set ORDER_ARCHIVE_AUTOMATION_ENABLED=false
+// to pause it from the Render environment without a code change.
+const ORDER_ARCHIVE_AUTOMATION_ENABLED = String(process.env.ORDER_ARCHIVE_AUTOMATION_ENABLED ?? "true").trim().toLowerCase() !== "false";
 // الطلبات لا تُحذف؛ الأرشفة تغيّر الظهور فقط. حذف رسائل «تم» عند نقص الرصيد مسار مستقل.
 const ORDER_DELETION_DISABLED = true;
 const WHATSAPP_GROUP_CHAT_DELETION_DISABLED = true;
@@ -7386,7 +7390,13 @@ function archiveExpiredOrders() {
       }
     })();
     const result = { archivedOrders: orders.length, archivedCandidates: candidates.length, cutoff, archivedAt, financialMutation: false };
-    if (orders.length || candidates.length) console.log(`[OrderArchive] archivedOrders=${orders.length} archivedCandidates=${candidates.length} cutoff=${cutoff}`);
+    try {
+      setSetting("order_archive_last_run", JSON.stringify({ at: archivedAt, cutoff, archivedOrders: orders.length, archivedCandidates: candidates.length, financialMutation: false }));
+    } catch (_) {}
+    if (orders.length || candidates.length) {
+      console.log(`[OrderArchive] archivedOrders=${orders.length} archivedCandidates=${candidates.length} cutoff=${cutoff}`);
+      void notifyOperations({ event: "orders.archive.sweep", title: "أرشفة الطلبات الدورية", lines: [`طلبات مؤرشفة: ${orders.length}`, `مرشحات مؤرشفة: ${candidates.length}`, `حد الأقدمية: أقدم من 24 ساعة`, "لم تُمس أي حركة مالية أو طلب مفتوح."], ownersOnly: true });
+    }
     return result;
   } finally {
     orderArchiveSweepRunning = false;
@@ -7422,7 +7432,11 @@ function startOrderArchiveScheduler() {
     }
   };
   void initializeCutoff();
-  if (!ORDER_ARCHIVE_AUTOMATION_ENABLED) return;
+  if (!ORDER_ARCHIVE_AUTOMATION_ENABLED) {
+    console.log("[OrderArchive] automation disabled by ORDER_ARCHIVE_AUTOMATION_ENABLED=false");
+    return;
+  }
+  console.log(`[OrderArchive] automation enabled: terminal orders older than ${Math.round(ORDER_ARCHIVE_AFTER_MS / 3600000)}h are archived every ${Math.round(ORDER_ARCHIVE_INTERVAL_MS / 3600000)}h`);
   try { archiveExpiredOrders(); } catch (error) { console.error("[OrderArchive] initial sweep failed:", error.message); }
   const timer = setInterval(() => {
     try { archiveExpiredOrders(); } catch (error) { console.error("[OrderArchive] sweep failed:", error.message); }
@@ -21372,6 +21386,37 @@ app.post("/api/admin/orders/:id/cancel-and-reverse", requireBotWalletOwner, asyn
   } catch (error) {
     console.error("[OwnerCancellation] failed:", error);
     res.status(500).json({ error: "تعذر إلغاء الحجز وعكس الحوالة؛ أُلغيت العملية كاملة", financialMutation: false });
+  }
+});
+app.get("/api/admin/orders/archive/status", requireAdmin, adminReadLimiter, (req, res) => {
+  const cutoff = new Date(Date.now() - ORDER_ARCHIVE_AFTER_MS).toISOString();
+  const counts = db.prepare(`SELECT
+    SUM(CASE WHEN COALESCE(archive_state,'active')='archived' THEN 1 ELSE 0 END) AS archived,
+    SUM(CASE WHEN COALESCE(archive_state,'active')='active' THEN 1 ELSE 0 END) AS active,
+    SUM(CASE WHEN COALESCE(archive_state,'active')='active' AND status IN ('accepted','completed','cancelled') AND settlement_state IN ('settled','reversed','cancelled') AND datetime(COALESCE(updated_at,created_at))<=datetime(?) THEN 1 ELSE 0 END) AS eligible_now
+    FROM orders`).get(cutoff) || {};
+  let lastRun = null;
+  try { lastRun = JSON.parse(getSetting("order_archive_last_run", null) || "null"); } catch (_) { lastRun = null; }
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    success: true,
+    mutation: "none",
+    enabled: ORDER_ARCHIVE_AUTOMATION_ENABLED,
+    afterHours: Math.round(ORDER_ARCHIVE_AFTER_MS / 3600000),
+    intervalHours: Math.round(ORDER_ARCHIVE_INTERVAL_MS / 3600000),
+    cutoff,
+    counts: { active: Number(counts.active || 0), archived: Number(counts.archived || 0), eligibleNow: Number(counts.eligible_now || 0) },
+    lastRun,
+    financialMutation: false,
+  });
+});
+app.post("/api/admin/orders/archive/run", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  try {
+    const result = archiveExpiredOrders();
+    audit("orders.archive.manual_run", "order_archive", "manual", { ...result, actor: "owner" });
+    res.json({ success: true, mutation: result.skipped ? "none" : "applied", ...result });
+  } catch (error) {
+    res.status(500).json({ success: false, mutation: "none", error: String(error?.message || error), financialMutation: false });
   }
 });
 app.get("/api/admin/orders", requireAdmin, adminReadLimiter, v27AdminReadCache("orders", 1500), (req, res) => {
