@@ -104,7 +104,20 @@ const WHATSAPP_IDENTITY_SCOPE = String(
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const AUTH_PATH = process.env.AUTH_PATH || path.join(DATA_DIR, ".wwebjs_auth");
 const BAILEYS_AUTH_PATH = process.env.BAILEYS_AUTH_PATH || path.join(DATA_DIR, ".baileys_auth");
-const PUBLIC_APP_URL = String(process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://whatsapserver-2.onrender.com").replace(/\/$/, "");
+const CANONICAL_APP_URL = "https://whatsapserver-2-9lma.onrender.com";
+const LEGACY_APP_HOSTS = new Set(["whatsapserver-2.onrender.com", "meta-bot-2026.onrender.com"]);
+function canonicalAppUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return CANONICAL_APP_URL;
+  try {
+    const parsed = new URL(raw.includes("://") ? raw : `https://${raw}`);
+    if (LEGACY_APP_HOSTS.has(parsed.hostname.toLowerCase())) return CANONICAL_APP_URL;
+    return raw.replace(/\/$/, "");
+  } catch {
+    return CANONICAL_APP_URL;
+  }
+}
+const PUBLIC_APP_URL = canonicalAppUrl(process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "");
 const BUILD_COMMIT = String(process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA || process.env.GIT_COMMIT || "unknown").trim().slice(0, 80);
 const runningOnRender = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID || process.env.RENDER_INSTANCE_ID);
 const expectedRenderDataDir = path.resolve(process.env.RENDER_DATA_DIR || "/var/data");
