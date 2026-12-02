@@ -17146,6 +17146,51 @@ function handleAdminDirectWalletCredit(req, res) {
   });
   return res.status(201).json({ success: true, mode: "direct", alreadyApplied: false, ledgerId, reference, balance: money(nextBalance), balanceCents: nextBalance, credited: money(amountCents), delivery: "wallet_only" });
 }
+function handleAdminDirectWalletDebit(req, res) {
+  const id = Number(req.params.id);
+  const captain = db.prepare("SELECT id,phone,name,wallet_cents,active,role,account_status,is_bot FROM users WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").get(id);
+  if (!captain) return res.status(404).json({ error: "المستخدم البشري غير موجود أو غير مؤهل لمحفظة كابتن" });
+  const amount = Number(req.body?.amount);
+  const reason = String(req.body?.reason || "").trim();
+  const idempotencyKey = String(req.body?.idempotencyKey || "").trim();
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000 || reason.length < 3 || reason.length > 240 || idempotencyKey.length < 16 || idempotencyKey.length > 100) return res.status(400).json({ error: "المبلغ والسبب ومفتاح منع التكرار مطلوبة" });
+  const amountCents = Math.round(amount * 100);
+  if (amountCents < 1) return res.status(400).json({ error: "المبلغ صغير جدًا" });
+  const existing = db.prepare("SELECT id,user_id,amount_cents,balance_after_cents,reference FROM wallet_ledger WHERE idempotency_key=? LIMIT 1").get(idempotencyKey);
+  if (existing) {
+    if (Number(existing.user_id) !== id || Number(existing.amount_cents) !== -amountCents) return res.status(409).json({ error: "مفتاح العملية مستخدم لحركة مختلفة" });
+    return res.json({ success: true, mode: "direct", alreadyApplied: true, ledgerId: existing.id, reference: existing.reference, balance: money(existing.balance_after_cents), balanceCents: existing.balance_after_cents, debited: money(amountCents), delivery: "wallet_only" });
+  }
+  const currentBalance = Number(captain.wallet_cents) || 0;
+  if (currentBalance < amountCents) {
+    return res.status(409).json({ error: "الرصيد الحالي لا يكفي للخصم المطلوب", code: "INSUFFICIENT_BALANCE_FOR_MANUAL_DEBIT", balance: money(currentBalance), balanceCents: currentBalance, requested: money(amountCents), financialMutation: false });
+  }
+  const nextBalance = currentBalance - amountCents;
+  const reference = "ADMIN-DEBIT-" + Date.now() + "-" + crypto.randomBytes(4).toString("hex");
+  const stamp = now();
+  const details = { idempotencyKey, direction: "debit", amount, amountCents, reason, actor: "owner", source: "manual_owner_debit", delivery: "wallet_only", balanceBeforeCents: currentBalance };
+  const ledgerId = db.transaction(() => {
+    const updated = db.prepare("UPDATE users SET wallet_cents=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND wallet_cents=?").run(nextBalance, stamp, id, currentBalance);
+    if (!updated.changes) throw new Error("تغيّر رصيد الكابتن أثناء العملية؛ أعد المحاولة بعد تحديث البيانات");
+    const result = db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)").run(id, "admin_debit", -amountCents, nextBalance, reference, reason, stamp, JSON.stringify(details), idempotencyKey);
+    audit("captain.wallet.debited_direct", "user", id, { phone: captain.phone, amountCents, reason, reference, balanceBeforeCents: currentBalance, balanceAfterCents: nextBalance, actor: "owner", source: "manual_owner_debit", delivery: "wallet_only" });
+    return result.lastInsertRowid;
+  })();
+  void notifyOperations({
+    event: "captain.wallet.debited_direct",
+    title: "خصم يدوي من محفظة كابتن",
+    captainPhone: captain.phone,
+    lines: [
+      "الكابتن: " + captain.name,
+      "تم الخصم: " + money(amountCents) + " JOD",
+      "الرصيد بعد الخصم: " + money(nextBalance) + " JOD",
+      "السبب: " + reason,
+      "خصم مباشر من لوحة V26 بقرار المالك، دون مساس بالطلبات أو التسويات."
+    ],
+    ownersOnly: true
+  });
+  return res.status(201).json({ success: true, mode: "direct", alreadyApplied: false, ledgerId, reference, balance: money(nextBalance), balanceCents: nextBalance, debited: money(amountCents), delivery: "wallet_only" });
+}
 function buildCaptainCommissionWithdrawalPreview(captain) {
   const balanceCents = Number(captain?.wallet_cents || 0);
   const wallet = captainWalletBalanceDetails(balanceCents);
@@ -17337,6 +17382,7 @@ app.post("/api/admin/captain-withdrawal-requests/:id/decision", requireOwnerAdmi
 
 app.post("/api/admin/users/:id/direct-credit", requireBotWalletOwner, handleAdminDirectWalletCredit);
 app.post("/api/admin/captains/:id/direct-credit", requireBotWalletOwner, handleAdminDirectWalletCredit);
+app.post("/api/admin/captains/:id/direct-debit", requireOwnerAdmin, adminMutationLimiter, handleAdminDirectWalletDebit);
 app.post("/api/admin/captains/:id/wallet-adjustment", requireOwnerAdmin, handleAdminWalletAdjustment);
 app.post("/api/admin/users/:id/wallet-adjustment", requireOwnerAdmin, handleAdminWalletAdjustment);
 app.get("/api/admin/wallet/:phone", requireBotWalletOwner, (req, res) => {
@@ -17945,6 +17991,24 @@ function ensureOutsideGroupRemovalIndexes() {
   return created;
 }
 
+function deleteOutsideGroupCaptainRow(item, stamp) {
+  try { db.prepare("DELETE FROM captain_login_links WHERE captain_user_id=?").run(item.id); } catch (_) {}
+  try { db.prepare("UPDATE captain_invites SET approved_user_id=NULL,updated_at=? WHERE approved_user_id=?").run(stamp, item.id); } catch (_) {}
+  const result = db.prepare("DELETE FROM users WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(item.id);
+  if (result.changes !== 1) return false;
+  audit("captain.outside_group.deleted", "user", item.id, { references: 0, accessArtifactsRemoved: item.access || 0, walletCents: 0, financialMutation: false, settlementMutation: false, ledgerRowsPreserved: true, membership: "outside_official_group", trigger: "outside_group_removal" });
+  return true;
+}
+
+function unlinkOutsideGroupCaptainRow(item, stamp) {
+  const result = db.prepare("UPDATE users SET active=0,account_status='deleted',captain_group_membership_auto_suspended=0,archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(stamp, OUTSIDE_GROUP_CAPTAIN_ARCHIVE_REASON, stamp, item.id);
+  if (result.changes !== 1) return false;
+  try { db.prepare("UPDATE captain_login_links SET revoked_at=?,updated_at=? WHERE captain_user_id=? AND revoked_at IS NULL").run(stamp, stamp, item.id); } catch (_) {}
+  try { db.prepare("DELETE FROM captain_auth_challenges WHERE captain_user_id=?").run(item.id); } catch (_) {}
+  audit("captain.outside_group.unlinked", "user", item.id, { references: item.refs, walletCents: item.walletCents, financialMutation: false, settlementMutation: false, ledgerRowsPreserved: true, membership: "outside_official_group", trigger: "outside_group_removal" });
+  return true;
+}
+
 app.get("/api/admin/captains/outside-group-preview", requireOwnerAdmin, adminReadLimiter, async (req, res) => {
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
   const groupId = String(req.query.groupId || configuredRuntimeGroupId() || "").trim();
@@ -17973,6 +18037,12 @@ app.get("/api/admin/captains/outside-group-preview", requireOwnerAdmin, adminRea
       unlink: plan.buckets.unlink.slice(0, 20).map((item) => ({ id: item.id, phone: displayPhone(item.phone), refs: item.refs, balance: money(item.walletCents), reason: item.reason })),
       hold: plan.buckets.hold.slice(0, 20).map((item) => ({ id: item.id, refs: item.refs, balance: money(item.walletCents), reason: item.reason })),
       protectedKeep: plan.buckets.protectedKeep.slice(0, 10).map((item) => ({ id: item.id, phone: displayPhone(item.phone) })),
+    },
+    ids: {
+      delete: plan.buckets.delete.map((item) => item.id),
+      unlink: plan.buckets.unlink.map((item) => item.id),
+      hold: plan.buckets.hold.map((item) => item.id),
+      protectedKeep: plan.buckets.protectedKeep.map((item) => item.id),
     },
   });
 });
@@ -18045,25 +18115,13 @@ app.post("/api/admin/captains/remove-outside-group", requireOwnerAdmin, adminMut
     for (const item of deleteTargets) {
       try {
         // Clear the money-free access artifacts first: links and invites must never keep a ghost account alive.
-        try { db.prepare("DELETE FROM captain_login_links WHERE captain_user_id=?").run(item.id); } catch (_) {}
-        try { db.prepare("UPDATE captain_invites SET approved_user_id=NULL,updated_at=? WHERE approved_user_id=?").run(stamp, item.id); } catch (_) {}
-        const result = db.prepare("DELETE FROM users WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(item.id);
-        if (result.changes === 1) {
-          deleted.push({ id: item.id, phone: displayPhone(item.phone) });
-          audit("captain.outside_group.deleted", "user", item.id, { references: 0, accessArtifactsRemoved: item.access || 0, walletCents: 0, financialMutation: false, settlementMutation: false, ledgerRowsPreserved: true, membership: "outside_official_group" });
-        }
+        if (deleteOutsideGroupCaptainRow(item, stamp)) deleted.push({ id: item.id, phone: displayPhone(item.phone) });
       } catch (error) {
         held.push({ id: item.id, reason: "reference_protected", detail: boundedDiagnosticText(error?.message || error, 140) });
       }
     }
     for (const item of unlinkTargets) {
-      const result = db.prepare("UPDATE users SET active=0,account_status='deleted',captain_group_membership_auto_suspended=0,archived_at=?,archive_reason=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND account_status<>'merged'").run(stamp, OUTSIDE_GROUP_CAPTAIN_ARCHIVE_REASON, stamp, item.id);
-      if (result.changes === 1) {
-        try { db.prepare("UPDATE captain_login_links SET revoked_at=?,updated_at=? WHERE captain_user_id=? AND revoked_at IS NULL").run(stamp, stamp, item.id); } catch (_) {}
-        try { db.prepare("DELETE FROM captain_auth_challenges WHERE captain_user_id=?").run(item.id); } catch (_) {}
-        unlinked.push({ id: item.id, phone: displayPhone(item.phone), refs: item.refs, balanceCents: item.walletCents });
-        audit("captain.outside_group.unlinked", "user", item.id, { references: item.refs, walletCents: item.walletCents, financialMutation: false, settlementMutation: false, ledgerRowsPreserved: true, membership: "outside_official_group" });
-      }
+      if (unlinkOutsideGroupCaptainRow(item, stamp)) unlinked.push({ id: item.id, phone: displayPhone(item.phone), refs: item.refs, balanceCents: item.walletCents });
     }
   })();
   // Recounted in memory from the same trusted participant snapshot: no second WhatsApp read, and the numbers
@@ -18109,6 +18167,74 @@ app.post("/api/admin/captains/remove-outside-group", requireOwnerAdmin, adminMut
     unlinked: unlinked.slice(0, 100),
     held,
   });
+});
+
+app.post("/api/admin/captains/:id/remove-outside-group", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  const targetId = Number(req.params.id);
+  if (!Number.isSafeInteger(targetId) || targetId < 1) return res.status(400).json({ success: false, mutation: "none", error: "معرّف الكابتن غير صالح" });
+  if (String(req.body?.confirmation || "") !== OUTSIDE_GROUP_CAPTAIN_REMOVAL_CONFIRMATION) {
+    return res.status(400).json({ success: false, mutation: "none", error: "مطلوب تأكيد صريح من المالك لحذف كابتن غير موجود في القروب الرسمي" });
+  }
+  if (req.body?.execute !== true) return res.status(400).json({ success: false, mutation: "none", error: "مطلوب execute:true للتنفيذ الفعلي" });
+  if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
+  const groupId = String(req.body?.groupId || configuredRuntimeGroupId() || "").trim();
+  if (!groupId || !isConfiguredGroup(groupId)) return res.status(409).json({ success: false, mutation: "none", error: "القروب الرسمي غير مضبوط" });
+  let snapshot = null;
+  try { snapshot = await readGroupSnapshot(groupId) || await resolveGroupChat(groupId); } catch (_) { snapshot = null; }
+  if (!snapshot || !snapshot.isGroup || !Array.isArray(snapshot.participants)) {
+    return res.status(502).json({ success: false, mutation: "none", error: "تعذّر قراءة لقطة المشاركين؛ لم يتم أي تغيير" });
+  }
+  const plan = buildOutsideGroupCaptainRemovalPlan(snapshot);
+  if (!plan.trust.trusted) {
+    return res.status(503).json({ success: false, mutation: "none", error: "لقطة المشاركين غير موثوقة؛ لم يتم أي تغيير", trust: plan.trust });
+  }
+  const deleteTarget = plan.buckets.delete.find((item) => Number(item.id) === targetId) || null;
+  const unlinkTarget = plan.buckets.unlink.find((item) => Number(item.id) === targetId) || null;
+  const holdTarget = plan.buckets.hold.find((item) => Number(item.id) === targetId) || null;
+  if (holdTarget) {
+    return res.status(409).json({ success: false, mutation: "none", error: "هذا الكابتن خارج القروب لكن لديه مراجع تمنع الحذف؛ راجعه يدويًا", reason: holdTarget.reason, refs: holdTarget.refs, balance: money(holdTarget.walletCents || 0) });
+  }
+  if (!deleteTarget && !unlinkTarget) {
+    return res.status(409).json({ success: false, mutation: "none", error: "هذا الكابتن موجود داخل القروب الرسمي؛ لا يمكن حذفه من هذا المسار", code: "CAPTAIN_INSIDE_OFFICIAL_GROUP" });
+  }
+  const backupDir = path.join(DATA_DIR, "backups");
+  fs.mkdirSync(backupDir, { recursive: true });
+  let backupName = null;
+  if (req.body?.skipBackup === true) {
+    const prior = fs.readdirSync(backupDir).filter((name) => /^pre-outside-group-removal-\d+\.sqlite$/.test(name)).sort();
+    if (!prior.length) {
+      return res.status(503).json({ success: false, mutation: "none", error: "لا توجد نسخة احتياطية سابقة؛ نفّذ الحذف مرة واحدة بدون skipBackup أولًا", code: "BACKUP_REQUIRED" });
+    }
+    backupName = prior[prior.length - 1];
+  } else {
+    backupName = "pre-outside-group-removal-" + Date.now() + ".sqlite";
+    await db.backup(path.join(backupDir, backupName));
+  }
+  ensureOutsideGroupRemovalIndexes();
+  const stamp = now();
+  let outcome = null;
+  db.transaction(() => {
+    if (deleteTarget) {
+      if (deleteOutsideGroupCaptainRow(deleteTarget, stamp)) outcome = { action: "deleted", id: targetId, phone: displayPhone(deleteTarget.phone) };
+      return;
+    }
+    if (unlinkOutsideGroupCaptainRow(unlinkTarget, stamp)) outcome = { action: "unlinked", id: targetId, phone: displayPhone(unlinkTarget.phone), refs: unlinkTarget.refs, balance: money(unlinkTarget.walletCents || 0) };
+  })();
+  if (!outcome) return res.status(409).json({ success: false, mutation: "none", error: "لم يتم تغيير أي حساب؛ أعد تحديث البيانات وحاول مجددًا" });
+  const recount = buildOutsideGroupCaptainRemovalPlan({ isGroup: true, participants: plan.participants });
+  audit("captains.outside_group.removal.per_captain", "group", groupId, { ...outcome, backupName, remaining: recount.counts });
+  void notifyOperations({
+    event: "captains.outside_group.removal.per_captain",
+    title: "حذف كابتن غير موجود في القروب الرسمي",
+    lines: [
+      "الكابتن: " + outcome.phone,
+      outcome.action === "deleted" ? "النتيجة: حذف كامل بلا أي صلة مالية" : "النتيجة: إخراج من النظام مع حفظ السجل المالي",
+      "المتبقي خارج القروب: " + (recount.counts.deleteCount + recount.counts.unlinkCount),
+      "النسخة الاحتياطية: " + backupName,
+    ],
+    ownersOnly: true,
+  });
+  res.json({ success: true, mutation: "applied", groupId, backupName, outcome, remaining: recount.counts });
 });
 
 // Owner decision 2026-11-24 12:38 +03: «نفّذ» على محو السجل المالي والتدقيقي للحسابات المُخرَجة من القروب الرسمي.

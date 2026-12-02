@@ -12,7 +12,7 @@ assert.match(page, /function captainName\(c\)\{return c\?\.name\|\|c\?\.registra
 assert.match(page, /function walletBalanceCents\(entry\)/, 'V26 has an explicit cents parser');
 assert.match(page, /function walletBalanceText\(entry\)/, 'V26 formats balances from authoritative cents');
 assert.equal((page.match(/walletBalanceAmount\(c\)/g) || []).length, 7, 'captain balance calculations use the cents contract');
-assert.equal((page.match(/walletBalanceText\(c\)/g) || []).length, 5, 'captain balance displays use the cents contract');
+assert.equal((page.match(/walletBalanceText\(c\)/g) || []).length, 6, 'captain balance displays use the cents contract (card, archive, profile, debit modal)');
 assert.match(page, /api\('\/api\/admin\/captains\?fresh=1'\)/, 'captain list bypasses stale read cache');
 assert.match(page, /api\('\/api\/admin\/company-wallet\?fresh=1'\)/, 'company wallet bypasses stale read cache');
 const editStart = page.indexOf('async function saveCaptainEdit');
