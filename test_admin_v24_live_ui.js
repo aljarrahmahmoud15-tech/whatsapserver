@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const page = fs.readFileSync('./public/admin-v24.html', 'utf8');
+const page = fs.readFileSync('./legacy-panels/admin-v24.html', 'utf8');
 assert.match(page, /وصلني الآن/, 'V24 branding is present');
 assert.match(page, /id="activeCaptains"/, 'active captain metric exists');
 assert.match(page, /id="confirmedOrders"/, 'confirmed order metric exists');

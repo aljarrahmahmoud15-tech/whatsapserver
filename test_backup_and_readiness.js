@@ -1,0 +1,41 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+
+const server = fs.readFileSync('server.js', 'utf8');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+
+// Daily backups of the authoritative database and the WhatsApp session folder.
+assert.ok(server.includes('const BACKUP_AUTOMATION_ENABLED = String(process.env.BACKUP_AUTOMATION_ENABLED ?? "true")'), 'backups run by default');
+assert.match(server, /async function runDatabaseBackup\(/, 'database snapshot function exists');
+assert.ok(server.includes('await db.backup(file)'), 'snapshot uses the SQLite backup API, not a raw file copy');
+assert.match(server, /function runAuthBackup\(/, 'session folder snapshot function exists');
+assert.ok(server.includes('fs.cpSync(profile, target'), 'session folder is copied recursively');
+assert.ok(server.includes('pruneBackupEntries("aljarah-", BACKUP_DB_RETENTION)'), 'database retention is enforced');
+assert.ok(server.includes('pruneBackupEntries("auth-", BACKUP_AUTH_RETENTION)'), 'session retention is enforced');
+assert.ok(server.includes('startBackupScheduler();'), 'scheduler starts with the server');
+assert.ok(server.includes('lastBackupAt: backupState.lastDatabaseBackup'), 'liveness exposes the last backup time');
+
+// Owner-only access to status, manual run and download.
+for (const route of ['app.get("/api/admin/backups/status", requireAdmin', 'app.post("/api/admin/backups/run", requireAdmin', 'app.get("/api/admin/backups/download", requireAdmin']) {
+  assert.ok(server.includes(route), `guarded route: ${route}`);
+}
+assert.ok(server.includes('/^aljarah-[0-9A-Za-z-]+\\.sqlite$/'), 'download only accepts generated snapshot names');
+assert.ok(server.includes('path.basename(String(req.query.file || ""))'), 'download path is basename-sanitised');
+
+// Readiness alerts reach the owner, not just the logs.
+assert.ok(server.includes('const READINESS_ALERT_ENABLED'), 'readiness alerts can be configured');
+assert.ok(server.includes('const READINESS_ALERT_AFTER_MS = 10 * 60 * 1000'), 'alert waits ten minutes before reporting');
+assert.ok(server.includes('const READINESS_ALERT_COOLDOWN_MS = 60 * 60 * 1000'), 'repeat alerts are rate limited');
+assert.ok(server.includes('startReadinessMonitor();'), 'readiness monitor starts with the server');
+assert.match(server, /whatsapp\.readiness\.down[\s\S]{0,400}ownersOnly: true/, 'downtime alert targets owners');
+assert.match(server, /whatsapp\.readiness\.recovered/, 'recovery is reported too');
+
+// The production dependency set no longer carries critical or high advisories.
+const auditFix = JSON.parse(fs.readFileSync('package-lock.json', 'utf8')).packages;
+assert.ok(auditFix['node_modules/body-parser'] && auditFix['node_modules/body-parser'].version >= '1.20.9', 'body-parser is patched');
+assert.ok(auditFix['node_modules/ws'] && auditFix['node_modules/ws'].version >= '8.22.3', 'ws is patched');
+assert.ok(auditFix['node_modules/cross-spawn'] && auditFix['node_modules/cross-spawn'].version >= '7.0.7', 'cross-spawn is patched');
+assert.ok(pkg.dependencies['express'], 'express dependency intact');
+assert.ok(lock.lockfileVersion >= 2, 'lockfile is present and consistent');
+console.log('Backup automation, readiness alerts and patched dependencies: PASS');

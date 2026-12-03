@@ -15,8 +15,8 @@ const numericName = '1234567890';
 
 for (const [file, helperName] of [
   ['public/admin-v27.html', 'captainName'],
-  ['public/admin-v24.html', 'nameOf'],
-  ['public/admin-merged-readonly.html', 'captainName'],
+  ['legacy-panels/admin-v24.html', 'nameOf'],
+  ['legacy-panels/admin-merged-readonly.html', 'captainName'],
 ]) {
   const helper = loadHelper(file, helperName);
   assert.strictEqual(

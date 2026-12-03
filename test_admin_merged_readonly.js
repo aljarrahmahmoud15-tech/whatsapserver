@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const page = fs.readFileSync('./public/admin-merged-readonly.html', 'utf8');
+const page = fs.readFileSync('./legacy-panels/admin-merged-readonly.html', 'utf8');
 assert.match(page, /<title>وصلني الآن · لوحة الإدارة الموحدة<\/title>/);
 assert.match(page, /مصدرها V27/);
 assert.match(page, /لا توجد حركة تلقائية/);

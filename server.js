@@ -694,7 +694,7 @@ app.get("/health", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Server-Timing", `app;dur=${publicStatusTimingMs(startedAt)}`);
   // Liveness must remain independent of SQLite, Redis, filesystem scans, and WhatsApp calls.
-  return res.status(200).json({ ok: true, service: "whatsapserver", buildCommit: BUILD_COMMIT, ready: Boolean(isReady), insufficientBalanceAcceptanceDeletionPaused: !insufficientBalanceAcceptanceDeletionEnabled(), captainRemovalPaused: CAPTAIN_REMOVAL_PAUSED });
+  return res.status(200).json({ ok: true, service: "whatsapserver", buildCommit: BUILD_COMMIT, ready: Boolean(isReady), lastBackupAt: backupState.lastDatabaseBackup ? backupState.lastDatabaseBackup.at : null, insufficientBalanceAcceptanceDeletionPaused: !insufficientBalanceAcceptanceDeletionEnabled(), captainRemovalPaused: CAPTAIN_REMOVAL_PAUSED });
 });
 app.get("/api/meta/build", (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
@@ -23028,6 +23028,146 @@ function reconcileConfiguredGroupFromEnvironment() {
   console.log(`[Config] synchronized active WhatsApp group from environment: ${WHATSAPP_GROUP_ID}`);
 }
 
+// Daily off-request backup of the authoritative SQLite database and the WhatsApp
+// session folder, with bounded retention and an owner-only download path.
+const BACKUP_AUTOMATION_ENABLED = String(process.env.BACKUP_AUTOMATION_ENABLED ?? "true").trim().toLowerCase() !== "false";
+const BACKUP_DIR = path.join(DATA_DIR, "backups");
+const BACKUP_INTERVAL_MS = Math.max(1, Number(process.env.BACKUP_INTERVAL_HOURS || 24)) * 60 * 60 * 1000;
+const BACKUP_DB_RETENTION = Math.max(1, Number(process.env.BACKUP_DB_RETENTION || 7));
+const BACKUP_AUTH_RETENTION = Math.max(1, Number(process.env.BACKUP_AUTH_RETENTION || 3));
+let backupRunning = false;
+const backupState = { enabled: BACKUP_AUTOMATION_ENABLED, running: false, lastDatabaseBackup: null, lastAuthBackup: null, lastError: null, lastAttemptAt: null };
+function backupStamp() { return new Date().toISOString().replace(/[:.]/g, "-"); }
+function pruneBackupEntries(prefix, keep) {
+  try {
+    const entries = fs.readdirSync(BACKUP_DIR).filter((name) => name.startsWith(prefix)).sort();
+    for (const name of entries.slice(0, Math.max(0, entries.length - keep))) {
+      fs.rmSync(path.join(BACKUP_DIR, name), { recursive: true, force: true });
+    }
+  } catch (error) { console.error("[Backup] prune failed:", error.message); }
+}
+async function runDatabaseBackup(reason = "scheduled") {
+  if (backupRunning) return { skipped: true, reason: "backup_in_progress" };
+  backupRunning = true;
+  backupState.running = true;
+  backupState.lastAttemptAt = new Date().toISOString();
+  try {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const name = `aljarah-${backupStamp()}.sqlite`;
+    const file = path.join(BACKUP_DIR, name);
+    await db.backup(file);
+    const sizeBytes = fs.statSync(file).size;
+    pruneBackupEntries("aljarah-", BACKUP_DB_RETENTION);
+    backupState.lastDatabaseBackup = { name, sizeBytes, at: new Date().toISOString(), reason };
+    backupState.lastError = null;
+    audit("backup.database.created", "system", "backup", { name, sizeBytes, reason, financialMutation: false });
+    console.log(`[Backup] database snapshot ${name} (${sizeBytes} bytes) reason=${reason}`);
+    return backupState.lastDatabaseBackup;
+  } catch (error) {
+    backupState.lastError = error.message;
+    audit("backup.database.failed", "system", "backup", { reason, error: String(error.message).slice(0, 200), financialMutation: false });
+    console.error("[Backup] database snapshot failed:", error.message);
+    return null;
+  } finally {
+    backupRunning = false;
+    backupState.running = false;
+  }
+}
+function runAuthBackup(reason = "scheduled") {
+  const profile = path.join(AUTH_PATH, `session-${WHATSAPP_CLIENT_ID}`);
+  try {
+    if (!fs.existsSync(profile)) return { skipped: true, reason: "session_folder_missing" };
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const name = `auth-${backupStamp()}`;
+    const target = path.join(BACKUP_DIR, name);
+    fs.cpSync(profile, target, { recursive: true, force: true });
+    pruneBackupEntries("auth-", BACKUP_AUTH_RETENTION);
+    backupState.lastAuthBackup = { name, at: new Date().toISOString(), reason };
+    audit("backup.session.created", "system", "backup", { name, reason, containsCredentials: true, financialMutation: false });
+    console.log(`[Backup] session snapshot ${name} reason=${reason}`);
+    return backupState.lastAuthBackup;
+  } catch (error) {
+    backupState.lastError = error.message;
+    console.error("[Backup] session snapshot failed:", error.message);
+    return null;
+  }
+}
+function startBackupScheduler() {
+  if (!BACKUP_AUTOMATION_ENABLED) {
+    console.log("[Backup] automation disabled by BACKUP_AUTOMATION_ENABLED=false");
+    return;
+  }
+  const run = async () => {
+    try {
+      await runDatabaseBackup("scheduled");
+      runAuthBackup("scheduled");
+    } catch (error) {
+      console.error("[Backup] scheduled run failed:", error.message);
+    }
+  };
+  const first = setTimeout(() => { void run(); }, 5 * 60 * 1000);
+  first.unref?.();
+  const timer = setInterval(() => { void run(); }, BACKUP_INTERVAL_MS);
+  timer.unref?.();
+  console.log(`[Backup] automation enabled: every ${Math.round(BACKUP_INTERVAL_MS / 3600000)}h, keep ${BACKUP_DB_RETENTION} database snapshots`);
+}
+app.get("/api/admin/backups/status", requireAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, ...backupState, intervalHours: Math.round(BACKUP_INTERVAL_MS / 3600000), retention: { database: BACKUP_DB_RETENTION, session: BACKUP_AUTH_RETENTION } });
+});
+app.post("/api/admin/backups/run", requireAdmin, async (req, res) => {
+  const database = await runDatabaseBackup("owner_request");
+  const session = runAuthBackup("owner_request");
+  res.json({ success: Boolean(database), database, session });
+});
+app.get("/api/admin/backups/download", requireAdmin, (req, res) => {
+  const name = path.basename(String(req.query.file || ""));
+  if (!/^aljarah-[0-9A-Za-z-]+\.sqlite$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
+  const file = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(file)) return res.status(404).json({ success: false, error: "النسخة غير موجودة" });
+  res.setHeader("Cache-Control", "no-store");
+  return res.download(file, name);
+});
+// Readiness monitor: the existing watchdog restarts a stalled connection, while this
+// monitor tells the owner when the bot stays unready long enough to matter.
+const READINESS_ALERT_ENABLED = String(process.env.READINESS_ALERT_ENABLED ?? "true").trim().toLowerCase() !== "false";
+const READINESS_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+const READINESS_ALERT_AFTER_MS = 10 * 60 * 1000;
+const READINESS_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
+let readinessDownSince = null;
+let readinessAlerted = false;
+let readinessAlertedAt = 0;
+function startReadinessMonitor() {
+  if (!READINESS_ALERT_ENABLED) {
+    console.log("[Readiness] owner alerts disabled by READINESS_ALERT_ENABLED=false");
+    return;
+  }
+  const timer = setInterval(() => {
+    try {
+      if (isReady) {
+        if (readinessAlerted) {
+          readinessAlerted = false;
+          void notifyOperations({ event: "whatsapp.readiness.recovered", title: "البوت عاد جاهزاً", lines: ["تمت استعادة الاتصال وخدمة الرد تعمل الآن."], ownersOnly: true }).catch(() => null);
+          audit("whatsapp.readiness.recovered", "system", "whatsapp", { financialMutation: false });
+        }
+        readinessDownSince = null;
+        return;
+      }
+      if (!readinessDownSince) readinessDownSince = Date.now();
+      const downFor = Date.now() - readinessDownSince;
+      if (downFor < READINESS_ALERT_AFTER_MS) return;
+      if (readinessAlerted && Date.now() - readinessAlertedAt < READINESS_ALERT_COOLDOWN_MS) return;
+      readinessAlerted = true;
+      readinessAlertedAt = Date.now();
+      const minutes = Math.round(downFor / 60000);
+      audit("whatsapp.readiness.down", "system", "whatsapp", { minutes, financialMutation: false });
+      void notifyOperations({ event: "whatsapp.readiness.down", title: "تحذير: البوت غير جاهز", lines: [`البوت غير جاهز منذ ${minutes} دقيقة.`, "افتح اللوحة وافحص QR أو السجلات."], ownersOnly: true }).catch(() => null);
+    } catch (error) {
+      console.error("[Readiness] monitor failed:", error.message);
+    }
+  }, READINESS_CHECK_INTERVAL_MS);
+  timer.unref?.();
+}
 reconcileConfiguredGroupFromEnvironment();
 
 app.listen(PORT, () => {
@@ -23043,6 +23183,8 @@ app.listen(PORT, () => {
   startCaptainBalancePolicyScheduler();
   startCaptainStatusNotificationRetryScheduler();
   startConfirmationDeliveryMonitor();
+  startBackupScheduler();
+  startReadinessMonitor();
   initializeWhatsApp();
   startWhatsAppWatchdog();
   startWhatsAppReactionScanner();
