@@ -99,8 +99,13 @@ function createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute
     applied_count INTEGER NOT NULL DEFAULT 0,
     total_cents INTEGER NOT NULL DEFAULT 0,
     skipped_count INTEGER NOT NULL DEFAULT 0,
+    active_count INTEGER NOT NULL DEFAULT 0,
+    silent_count INTEGER NOT NULL DEFAULT 0,
     error TEXT
   )`);
+  const runColumns = new Set(db.prepare('PRAGMA table_info(captain_weekly_schedule_runs)').all().map((row) => row.name));
+  if (!runColumns.has('active_count')) db.exec('ALTER TABLE captain_weekly_schedule_runs ADD COLUMN active_count INTEGER NOT NULL DEFAULT 0');
+  if (!runColumns.has('silent_count')) db.exec('ALTER TABLE captain_weekly_schedule_runs ADD COLUMN silent_count INTEGER NOT NULL DEFAULT 0');
   let timer = null;
   let running = false;
 
@@ -121,17 +126,18 @@ function createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute
     const lastRun = db.prepare(`SELECT schedule_key AS scheduleKey,scheduled_at AS scheduledAt,
       status,attempt_count AS attemptCount,last_attempt_at AS lastAttemptAt,
       completed_at AS completedAt,applied_count AS appliedCount,total_cents AS totalCents,
-      skipped_count AS skippedCount,error FROM captain_weekly_schedule_runs
+      skipped_count AS skippedCount,active_count AS activeCount,silent_count AS silentCount,error FROM captain_weekly_schedule_runs
       ORDER BY scheduled_at DESC LIMIT 1`).get() || null;
     let nextRunAt = current.enabled ? nextWeeklyOccurrence(stamp, current.weekday, current.hour, current.minute) : null;
     if (nextRunAt && Date.parse(nextRunAt) < Date.parse(current.firstRunAt)) nextRunAt = current.firstRunAt;
     const due = dueSlot(current, stamp);
     const dueRecord = due ? db.prepare('SELECT status,attempt_count FROM captain_weekly_schedule_runs WHERE schedule_key=?').get(due.key) : null;
     if (due && (!dueRecord || (dueRecord.status === 'failed' && dueRecord.attempt_count < MAX_ATTEMPTS))) nextRunAt = due.scheduledAt;
-    return { ...current, nextRunAt, amountCents: 100,
+    return { ...current, nextRunAt, amountCents: 100, activeAmountCents: 100, silentAmountCents: 50,
+      tierPolicy: 'official_group_member_active_100_silent_50',
       activityPolicyStartsAt: getSetting('captain_weekly_activity_policy_start_v1', null),
       activityPeriod: 'previous_completed_Thursday_00_to_Thursday_00_Asia_Amman',
-      eligibleScope: 'active_non_archived_captains_with_official_group_valid_post_or_final_settled_acceptance',
+      eligibleScope: 'active_non_archived_official_group_members_charged_100_active_or_50_silent',
       excludeRegisteredOnExecutionDay: false, minimumBalanceCents: 0,
       excludedIdentities: ['bot', 'company', 'archived', 'merged', 'inactive', 'official_group_admin'],
       repeatedWithinWeek: false, catchUp: 'same_weekday_only', maxAttempts: MAX_ATTEMPTS,
@@ -176,17 +182,22 @@ function createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute
         if (applied.status !== 'completed' || (applied.skipped || []).some((row) => row.state === 'error')) {
           throw new Error('Weekly charge batch failed; wallet changes rolled back');
         }
-        const appliedCount = (applied.applied || []).length;
-        const totalCents = appliedCount * 100;
+        const appliedRows = applied.applied || [];
+        const appliedCount = appliedRows.length;
+        const totalCents = appliedRows.reduce((sum, row) => sum + Number(row.amountCents || 0), 0);
+        const silentCount = appliedRows.filter((row) => row.tier === 'silent' || Number(row.amountCents) === 50).length;
+        const activeCount = appliedCount - silentCount;
         if (Number(applied.totalCents) !== totalCents) throw new Error('Weekly charge total mismatch');
+        if (totalCents !== activeCount * 100 + silentCount * 50) throw new Error('Weekly charge tier total mismatch');
         db.prepare(`UPDATE captain_weekly_schedule_runs SET status='completed',completed_at=?,
-          applied_count=?,total_cents=?,skipped_count=?,error=NULL WHERE schedule_key=?`)
-          .run(stamp, appliedCount, totalCents, (applied.skipped || []).length, slot.key);
+          applied_count=?,total_cents=?,skipped_count=?,active_count=?,silent_count=?,error=NULL WHERE schedule_key=?`)
+          .run(stamp, appliedCount, totalCents, (applied.skipped || []).length, activeCount, silentCount, slot.key);
         audit('captain.subscription.scheduled_run', 'system', 'captains', {
           scheduleKey: slot.key, scheduledAt: slot.scheduledAt, executedAt: stamp,
-          timezone: TIMEZONE, appliedCount, totalCents, skippedCount: (applied.skipped || []).length,
+          timezone: TIMEZONE, appliedCount, activeCount, silentCount, totalCents,
+          skippedCount: (applied.skipped || []).length,
         });
-        return { status: 'completed', scheduleKey: slot.key, appliedCount, totalCents };
+        return { status: 'completed', scheduleKey: slot.key, appliedCount, activeCount, silentCount, totalCents };
       })();
       logger.info?.(`[SubscriptionSchedule] ${slot.key} ${result.status} count=${result.appliedCount || 0}`);
       return result;

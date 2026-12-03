@@ -85,7 +85,8 @@ function fixture(options = {}) {
     isConfiguredGroup: (id) => groupEnabled && Boolean(configuredGroup) && id === configuredGroup,
     WHATSAPP_GROUP_ID: '', console: { error() {} }, Intl, Date,
     CAPTAIN_SUBSCRIPTION_START: '2026-09-18T00:00:00.000Z', CAPTAIN_SUBSCRIPTION_PERIOD_DAYS: 7,
-    CAPTAIN_SUBSCRIPTION_CENTS: 100, CAPTAIN_MIN_BALANCE_CENTS: 0, CAPTAIN_WALLET_RESERVE_CENTS, now: () => current });
+    CAPTAIN_SUBSCRIPTION_CENTS: 100, CAPTAIN_SUBSCRIPTION_SILENT_CENTS: 50, CAPTAIN_MIN_BALANCE_CENTS: 0, CAPTAIN_WALLET_RESERVE_CENTS,
+    officialGroupMembershipSnapshot: () => ({ fresh: false, syncedAt: null, phones: new Set() }), now: () => current });
   for (const name of ['captainWalletMinimumBalanceCents', 'ensureCaptainSubscriptionActivityPolicyStart', 'currentCaptainSubscriptionPeriod',
     'ammanDateKey', 'weeklyChargeEligibleCaptains', 'manualWeeklyChargeEligibleCaptains', 'applyManualWeeklyCaptainCharges']) {
     vm.runInContext(functionSource(name), context);
@@ -193,7 +194,7 @@ test('charges only active captains with valid activity and never spends the fixe
   f.seed(15, { activity: { status: 'cancelled', settlementStatus: 'reversed', candidateStatus: 'cancelled', finalOrderId: null } });
   activate(f);
   const r = f.scheduler.tick(FRIDAY);
-  assert.deepEqual(r, { status: 'completed', scheduleKey: 'FRIDAY-2026-10-23', appliedCount: 3, totalCents: 300 });
+  assert.deepEqual({ ...r }, { status: 'completed', scheduleKey: 'FRIDAY-2026-10-23', appliedCount: 3, activeCount: 3, silentCount: 0, totalCents: 300 });
   assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 100); assert.equal(f.balance(3), 0); assert.equal(f.balance(4), 500); assert.equal(f.balance(5), -50);
   assert.equal(f.db.prepare('SELECT active FROM users WHERE id=2').get().active, 1);
   for (const id of [6,7,8,9,10,11,14,15]) assert.equal(f.balance(id), 500);
@@ -204,7 +205,7 @@ test('charges only active captains with valid activity and never spends the fixe
   assert.equal(JSON.parse(reserveSkip.details_json).reason, 'captain_wallet_reserve');
   const details = JSON.parse(f.db.prepare('SELECT details_json FROM wallet_ledger WHERE user_id=1').get().details_json);
   assert.equal(details.scheduled, true); assert.equal(details.manual, false);
-  assert.equal(details.activityScope, 'official_group_valid_post_or_final_settled_acceptance');
+  assert.equal(details.activityScope, 'official_group_member_tiered_active_or_silent');
 });
 
 test('publisher and final settled accepter qualify once; wrong-group, unlinked, unfinished, or unsettled activity does not', () => {
@@ -222,7 +223,7 @@ test('publisher and final settled accepter qualify once; wrong-group, unlinked, 
   f.seedPost(8, { status: 'cancelled' });
   f.seedPost(9, { priceCents: 0 });
   activate(f);
-  assert.deepEqual(f.context.weeklyChargeEligibleCaptains(FRIDAY).map((row) => Number(row.id)), [1,2]);
+  assert.deepEqual([...f.context.weeklyChargeEligibleCaptains(FRIDAY).map((row) => Number(row.id))], [1,2]);
   const result = f.scheduler.tick(FRIDAY);
   assert.equal(result.appliedCount, 2);
   assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 400);
@@ -249,7 +250,7 @@ test('completed Amman week uses inclusive start and exclusive end boundaries', (
   const period = f.context.currentCaptainSubscriptionPeriod(FRIDAY);
   assert.equal(period.start, '2026-10-14T21:00:00.000Z');
   assert.equal(period.end, '2026-10-21T21:00:00.000Z');
-  assert.deepEqual(f.context.weeklyChargeEligibleCaptains(FRIDAY, period).map((row) => Number(row.id)), [1,3]);
+  assert.deepEqual([...f.context.weeklyChargeEligibleCaptains(FRIDAY, period).map((row) => Number(row.id))], [1,3]);
   activate(f);
   assert.equal(f.scheduler.tick(FRIDAY).appliedCount, 2);
   assert.equal(f.balance(1), 400); assert.equal(f.balance(3), 400);
