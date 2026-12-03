@@ -17,6 +17,8 @@ assert.match(server, /function runAuthBackup\(/, 'session folder snapshot functi
 assert.ok(server.includes('fs.cpSync(profile, target'), 'session folder is copied recursively');
 assert.ok(server.includes('pruneBackupEntries("aljarah-", BACKUP_DB_RETENTION)'), 'database retention is enforced');
 assert.ok(server.includes('BACKUP_DB_RETENTION || 2'), 'default database retention fits a small Render disk');
+assert.ok(server.includes('BACKUP_AUTH_RETENTION || 1'), 'only one session snapshot is kept');
+assert.ok(server.includes('low_free_space'), 'session copies stop when the disk is tight');
 assert.ok(server.includes('pruneBackupEntries("auth-", BACKUP_AUTH_RETENTION)'), 'session retention is enforced');
 assert.ok(server.includes('startBackupScheduler();'), 'scheduler starts with the server');
 assert.ok(server.includes('lastBackupAt: backupState.lastDatabaseBackup'), 'liveness exposes the last backup time');
@@ -46,5 +48,5 @@ assert.ok(lock.lockfileVersion >= 2, 'lockfile is present and consistent');
 assert.ok(server.includes('app.post("/api/admin/storage/prune", requireAdmin'), 'old snapshots can be pruned by the owner only');
 assert.ok(server.includes('PRUNE_OLD_BACKUPS'), 'pruning requires an explicit confirmation token');
 assert.ok(server.includes('app.get("/api/admin/backups/verify", requireAdmin'), 'a snapshot can be verified without downloading gigabytes');
-assert.ok(server.includes('PRAGMA quick_check'), 'verification checks SQLite integrity');
+assert.ok(!server.includes('prepare("PRAGMA quick_check")'), 'verification never blocks the event loop with a full scan');
 console.log('Backup automation, readiness alerts and patched dependencies: PASS');

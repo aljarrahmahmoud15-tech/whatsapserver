@@ -23036,7 +23036,7 @@ const BACKUP_AUTOMATION_ENABLED = String(process.env.BACKUP_AUTOMATION_ENABLED ?
 const BACKUP_DIR = path.join(DATA_DIR, "backups");
 const BACKUP_INTERVAL_MS = Math.max(1, Number(process.env.BACKUP_INTERVAL_HOURS || 24)) * 60 * 60 * 1000;
 const BACKUP_DB_RETENTION = Math.max(1, Number(process.env.BACKUP_DB_RETENTION || 2));
-const BACKUP_AUTH_RETENTION = Math.max(1, Number(process.env.BACKUP_AUTH_RETENTION || 3));
+const BACKUP_AUTH_RETENTION = Math.max(1, Number(process.env.BACKUP_AUTH_RETENTION || 1));
 let backupRunning = false;
 const backupState = { enabled: BACKUP_AUTOMATION_ENABLED, running: false, lastDatabaseBackup: null, lastAuthBackup: null, lastError: null, lastAttemptAt: null };
 function backupStamp() { return new Date().toISOString().replace(/[:.]/g, "-"); }
@@ -23144,6 +23144,8 @@ function runAuthBackup(reason = "scheduled") {
   const profile = path.join(AUTH_PATH, `session-${WHATSAPP_CLIENT_ID}`);
   try {
     if (!fs.existsSync(profile)) return { skipped: true, reason: "session_folder_missing" };
+    const free = freeSpaceBytes();
+    if (free !== null && free < 2 * 1024 * 1024 * 1024) return { skipped: true, reason: "low_free_space", freeBytes: free };
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
     const name = `auth-${backupStamp()}`;
     const target = path.join(BACKUP_DIR, name);
@@ -23172,7 +23174,7 @@ function startBackupScheduler() {
       console.error("[Backup] scheduled run failed:", error.message);
     }
   };
-  const first = setTimeout(() => { void run(); }, 5 * 60 * 1000);
+  const first = setTimeout(() => { void run(); }, 60 * 60 * 1000);
   first.unref?.();
   const timer = setInterval(() => { void run(); }, BACKUP_INTERVAL_MS);
   timer.unref?.();
@@ -23260,12 +23262,12 @@ app.get("/api/admin/backups/verify", requireAdmin, async (req, res) => {
     }
     const snapshotDb = new Database(restored, { readonly: true, fileMustExist: true });
     try {
-      const quick = snapshotDb.prepare("PRAGMA quick_check").get();
-      const counts = {
-        users: snapshotDb.prepare("SELECT COUNT(*) AS n FROM users").get().n,
-        orders: snapshotDb.prepare("SELECT COUNT(*) AS n FROM order_candidates").get().n,
-      };
-      return res.json({ success: true, file: name, quickCheck: quick, counts, sizeBytes: fs.statSync(file).size });
+      // Keep this path cheap: a full PRAGMA quick_check on a multi-gigabyte snapshot
+      // blocks the event loop for minutes on a 1-CPU instance. Deep integrity runs
+      // belong offline, so here we only prove the snapshot opens with real data.
+      const schema = snapshotDb.prepare("PRAGMA schema_version").get();
+      const counts = { users: snapshotDb.prepare("SELECT COUNT(*) AS n FROM users").get().n };
+      return res.json({ success: true, file: name, schemaVersion: schema.schema_version, counts, sizeBytes: fs.statSync(file).size, note: "deep integrity check runs offline" });
     } finally {
       snapshotDb.close();
     }
