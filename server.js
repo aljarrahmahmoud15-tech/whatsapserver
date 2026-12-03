@@ -880,11 +880,7 @@ app.post("/api/public/direct-rides/:id/cancel", publicSpecialBookingLimiter, (re
   if (!result.ok) return res.status(result.status || 409).json({ success: false, error: result.error });
   res.json({ success: true, ride: directRideService.getPublicRide(id, token), walletChanged: false });
 });
-app.get("/captain/ride", v27PageLimiter, (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "ride-captain.html"));
-});
+app.get("/captain/ride", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
 app.post("/api/public/special-bookings", publicSpecialBookingLimiter, (req, res) => {
   const policy = currentSpecialBookingPolicy();
   if (!policy.enabled) return res.status(409).json({ success: false, error: "استقبال طلبات الرحلة الذكية متوقف حاليًا من إعدادات المالك" });
@@ -962,6 +958,11 @@ const SUPERSEDED_PANEL_PATHS = new Set([
   "/", "/index", "/index.html", "/admin", "/admin.html", "/admin-v24.html",
   "/admin-v27.html", "/admin-merged-readonly.html", "/v27", "/v27.html",
   "/waslni-now", "/waslni-v27",
+  // Dead or unused pages verified against live data: no staff accounts, no special
+  // booking requests, no direct rides, and no panel link points to any of them.
+  "/captain-link-test.html", "/v27/special-booking", "/special-booking-settings.html",
+  "/special-booking/confirm.html", "/v27/direct-rides", "/direct-ride-admin.html",
+  "/captain/ride",
 ]);
 function sendPrimaryPanel(res, options) {
   res.setHeader("Cache-Control", "no-cache");
@@ -989,26 +990,14 @@ app.get("/waslni-v26", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "admin-v26.html"));
 });
 app.get("/waslni-v27", (req, res) => sendPrimaryPanel(res));
-app.get("/v27/special-booking", v27PageLimiter, (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "special-booking-settings.html"));
-});
+app.get("/v27/special-booking", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
 app.get("/v27/customer-bookings", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
   res.sendFile(path.join(__dirname, "public", "customer-booking-settings.html"));
 });
-app.get("/v27/direct-rides", v27PageLimiter, (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "direct-ride-admin.html"));
-});
-app.get("/special-booking-settings.html", v27PageLimiter, (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "special-booking-settings.html"));
-});
+app.get("/v27/direct-rides", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
+app.get("/special-booking-settings.html", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
 app.get("/customer-booking-settings.html", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
@@ -1024,11 +1013,7 @@ app.get("/v27/ride", v27PageLimiter, (req, res) => {
   res.setHeader("Referrer-Policy", "same-origin");
   res.redirect(302, "/book.html");
 });
-app.get("/special-booking/confirm.html", v27PageLimiter, (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.sendFile(path.join(__dirname, "public", "special-booking-confirmation.html"));
-});
+app.get("/special-booking/confirm.html", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
 app.get("/owner-direct", (req, res) => {
   const provided = String(req.query.token || "");
   const validToken = OWNER_DIRECT_TOKEN && constantTimeEquals(provided, OWNER_DIRECT_TOKEN);
@@ -1051,6 +1036,16 @@ function applyStaticCacheHeaders(res, filePath) {
     res.setHeader("Cache-Control", "no-cache");
   }
 }
+app.get("/staff.html", (req, res, next) => {
+  try {
+    const staffAccounts = db.prepare("SELECT COUNT(*) AS count FROM users WHERE role='staff'").get();
+    if (!staffAccounts || !staffAccounts.count) return sendPrimaryPanel(res);
+  } catch (error) {
+    return next();
+  }
+  res.setHeader("Cache-Control", "no-cache");
+  return res.sendFile(path.join(__dirname, "public", "staff.html"));
+});
 // Any superseded dashboard file (for example /admin-v24.html or
 // /admin-merged-readonly.html) is answered with the adopted primary panel.
 app.use((req, res, next) => {
@@ -15942,7 +15937,7 @@ function extractInviteCode(value = "") {
   const match = raw.match(/chat\.whatsapp\.com\/([A-Za-z0-9_-]+)/i);
   return match ? match[1] : raw.replace(/[^A-Za-z0-9_-]/g, "");
 }
-app.get("/code", async (req, res) => {
+app.get("/code", requireAdmin, async (req, res) => {
     try {
         const phone = req.query.phone || BOT_PHONE_INTL;
         let code = "";

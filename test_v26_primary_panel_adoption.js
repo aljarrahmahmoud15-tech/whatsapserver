@@ -16,7 +16,7 @@ for (const path of ['"/admin-v24.html"', '"/admin-merged-readonly.html"', '"/was
   assert.ok(server.includes(path), `superseded path ${path} is redirected`);
 }
 // Feature screens reached from V26 and the role portals stay available.
-for (const kept of ['app.get("/v27/special-booking"', 'app.get("/v27/customer-bookings"', 'app.get("/v27/direct-rides"']) {
+for (const kept of ['app.get("/v27/customer-bookings"', 'app.get("/customer-booking-settings.html"']) {
   assert.ok(server.includes(kept), `feature screen kept: ${kept}`);
 }
 assert.ok(server.includes('X-Aljarah-Primary-Panel'), 'redirects identify the adopted panel');
