@@ -43,4 +43,8 @@ assert.ok(auditFix['node_modules/ws'] && auditFix['node_modules/ws'].version >= 
 assert.ok(auditFix['node_modules/cross-spawn'] && auditFix['node_modules/cross-spawn'].version >= '7.0.7', 'cross-spawn is patched');
 assert.ok(pkg.dependencies['express'], 'express dependency intact');
 assert.ok(lock.lockfileVersion >= 2, 'lockfile is present and consistent');
+assert.ok(server.includes('app.post("/api/admin/storage/prune", requireAdmin'), 'old snapshots can be pruned by the owner only');
+assert.ok(server.includes('PRUNE_OLD_BACKUPS'), 'pruning requires an explicit confirmation token');
+assert.ok(server.includes('app.get("/api/admin/backups/verify", requireAdmin'), 'a snapshot can be verified without downloading gigabytes');
+assert.ok(server.includes('PRAGMA quick_check'), 'verification checks SQLite integrity');
 console.log('Backup automation, readiness alerts and patched dependencies: PASS');

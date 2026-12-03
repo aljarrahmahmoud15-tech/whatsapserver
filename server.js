@@ -23180,7 +23180,14 @@ function startBackupScheduler() {
 }
 app.get("/api/admin/backups/status", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  res.json({ success: true, ...backupState, intervalHours: Math.round(BACKUP_INTERVAL_MS / 3600000), retention: { database: BACKUP_DB_RETENTION, session: BACKUP_AUTH_RETENTION }, storage: storageSnapshot() });
+  let files = [];
+  try {
+    files = fs.readdirSync(BACKUP_DIR, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+      const stat = fs.statSync(path.join(BACKUP_DIR, entry.name));
+      return { name: entry.name, sizeBytes: stat.size, at: new Date(stat.mtimeMs).toISOString() };
+    }).sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 30);
+  } catch (_) { files = []; }
+  res.json({ success: true, ...backupState, intervalHours: Math.round(BACKUP_INTERVAL_MS / 3600000), retention: { database: BACKUP_DB_RETENTION, session: BACKUP_AUTH_RETENTION }, storage: storageSnapshot(), files });
 });
 app.post("/api/admin/backups/run", requireAdmin, async (req, res) => {
   const database = await runDatabaseBackup("owner_request");
@@ -23194,6 +23201,75 @@ app.get("/api/admin/backups/download", requireAdmin, (req, res) => {
   if (!fs.existsSync(file)) return res.status(404).json({ success: false, error: "النسخة غير موجودة" });
   res.setHeader("Cache-Control", "no-store");
   return res.download(file, name);
+});
+app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
+  const confirmation = String(req.body && req.body.confirmation || "");
+  if (confirmation !== "PRUNE_OLD_BACKUPS") return res.status(400).json({ success: false, error: "يلزم تأكيد PRUNE_OLD_BACKUPS" });
+  const keepDays = Math.max(1, Number(req.body && req.body.keepDays || 3));
+  const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000;
+  const before = storageSnapshot();
+  let removed = 0;
+  let freedBytes = 0;
+  const removedNames = [];
+  try {
+    const entries = fs.readdirSync(BACKUP_DIR, { withFileTypes: true });
+    const candidates = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const full = path.join(BACKUP_DIR, entry.name);
+      const stat = fs.statSync(full);
+      if (stat.mtimeMs < cutoff) candidates.push({ name: entry.name, full, size: stat.size, mtime: stat.mtimeMs });
+    }
+    const newest = new Map();
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const key = entry.name.startsWith("aljarah-") ? "aljarah" : entry.name.startsWith("auth-") ? "auth" : entry.name.startsWith("group-reset") ? "group-reset" : "other";
+      const stat = fs.statSync(path.join(BACKUP_DIR, entry.name));
+      if (!newest.has(key) || stat.mtimeMs > newest.get(key).mtimeMs) newest.set(key, { name: entry.name, mtime: stat.mtimeMs });
+    }
+    for (const item of candidates) {
+      if ([...newest.values()].some((entry) => entry.name === item.name)) continue;
+      fs.rmSync(item.full, { force: true });
+      removed += 1;
+      freedBytes += item.size;
+      removedNames.push(item.name);
+    }
+    audit("storage.backups.pruned", "system", "backup", { removed, freedBytes, keepDays, removedNames: removedNames.slice(0, 20), financialMutation: false });
+    const after = storageSnapshot();
+    res.json({ success: true, keepDays, removed, freedBytes, removedNames: removedNames.slice(0, 50), storage: { before, after } });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message, removed, freedBytes });
+  }
+});
+app.get("/api/admin/backups/verify", requireAdmin, async (req, res) => {
+  const name = path.basename(String(req.query.file || ""));
+  if (!/^aljarah-[0-9A-Za-z-]+\.sqlite(\.gz)?$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
+  const file = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(file)) return res.status(404).json({ success: false, error: "النسخة غير موجودة" });
+  let restored = file;
+  let tempFile = null;
+  try {
+    if (name.endsWith(".gz")) {
+      tempFile = path.join(BACKUP_DIR, `verify-${Date.now()}.sqlite`);
+      await pipeline(fs.createReadStream(file), zlib.createGunzip(), fs.createWriteStream(tempFile));
+      restored = tempFile;
+    }
+    const snapshotDb = new Database(restored, { readonly: true, fileMustExist: true });
+    try {
+      const quick = snapshotDb.prepare("PRAGMA quick_check").get();
+      const counts = {
+        users: snapshotDb.prepare("SELECT COUNT(*) AS n FROM users").get().n,
+        orders: snapshotDb.prepare("SELECT COUNT(*) AS n FROM order_candidates").get().n,
+      };
+      return res.json({ success: true, file: name, quickCheck: quick, counts, sizeBytes: fs.statSync(file).size });
+    } finally {
+      snapshotDb.close();
+    }
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  } finally {
+    if (tempFile) { try { fs.rmSync(tempFile, { force: true }); } catch (_) { /* ignore */ } }
+  }
 });
 // Readiness monitor: the existing watchdog restarts a stalled connection, while this
 // monitor tells the owner when the bot stays unready long enough to matter.
