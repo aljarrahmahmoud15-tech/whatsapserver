@@ -70,3 +70,9 @@ assert.match(source, /function applyManualWeeklyCaptainCharges\(stamp = now\(\),
 assert.match(source, /manualOnly: true/);
 assert.match(source, /confirmation \|\| ""\) !== "APPLY_WEEKLY_CAPTAIN_CHARGE"/);
 console.log('captain subscription policy, official-group activity, settlement, idempotency, and scheduler guardrails verified');
+
+assert.match(eligibility, /if \(!membership\.fresh\) return \[\]/);
+assert.match(eligibility, /membership\.phones\.has\(phoneWithCountry\(captain\.phone\)\) && !isOfficialGroupAdminPhone\(captain\.phone\)/);
+assert.match(source, /readGroupSnapshot\(groupId, \{ forceRefresh: true \}\)/);
+assert.match(source, /prepareExecution: syncOfficialGroupMembershipCache/);
+assert.match(source, /deferred_group_membership_snapshot/);

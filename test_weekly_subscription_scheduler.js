@@ -41,9 +41,11 @@ function memoryDb() {
 }
 
 function functionSource(name) {
-  const start = source.indexOf(`function ${name}(`);
+  let start = source.indexOf(`function ${name}(`);
+  if (source.slice(start - 6, start) === 'async ') start -= 6;
   assert.ok(start >= 0, `${name} exists`);
-  const end = source.indexOf('\nfunction ', start + 1);
+  const next = /\n(?:async )?function /g; next.lastIndex = start + 1;
+  const end = next.exec(source)?.index || -1;
   assert.ok(end > start, `${name} boundary exists`);
   return source.slice(start, end);
 }
@@ -61,7 +63,8 @@ function fixture(options = {}) {
     CREATE TABLE order_candidates(id INTEGER PRIMARY KEY AUTOINCREMENT,source_message_id TEXT UNIQUE,
       group_id TEXT NOT NULL,raw_text TEXT NOT NULL,price_cents INTEGER NOT NULL,producer_user_id INTEGER NOT NULL,
       status TEXT,final_order_id INTEGER,created_at TEXT,updated_at TEXT);
-    CREATE TABLE order_settlements(id INTEGER PRIMARY KEY,order_id INTEGER UNIQUE,status TEXT);`);
+    CREATE TABLE order_settlements(id INTEGER PRIMARY KEY,order_id INTEGER UNIQUE,status TEXT);
+    CREATE TABLE captain_group_membership(phone TEXT PRIMARY KEY,in_group INTEGER,synced_at TEXT);`);
   for (const table of ['wallet_ledger', 'captain_subscription_charges']) {
     const sql = source.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\([\\s\\S]*?\\n\\);`));
     assert.ok(sql, `production ${table} schema exists`);
@@ -80,15 +83,16 @@ function fixture(options = {}) {
     if (event === 'captain.subscription.charged' && Number(id) === auditFailUser) throw new Error('simulated ledger audit failure');
   };
   const context = vm.createContext({ db, businessWeekPeriod, getSetting, setSetting, audit,
+    phoneWithCountry: (phone) => phone,
     isOfficialGroupAdminPhone: (phone) => Boolean(options.adminPhones?.includes(phone)),
     configuredRuntimeGroupId: () => groupEnabled ? configuredGroup : '',
     isConfiguredGroup: (id) => groupEnabled && Boolean(configuredGroup) && id === configuredGroup,
     WHATSAPP_GROUP_ID: '', console: { error() {} }, Intl, Date,
     CAPTAIN_SUBSCRIPTION_START: '2026-09-18T00:00:00.000Z', CAPTAIN_SUBSCRIPTION_PERIOD_DAYS: 7,
     CAPTAIN_SUBSCRIPTION_CENTS: 100, CAPTAIN_SUBSCRIPTION_SILENT_CENTS: 50, CAPTAIN_MIN_BALANCE_CENTS: 0, CAPTAIN_WALLET_RESERVE_CENTS,
-    officialGroupMembershipSnapshot: () => ({ fresh: false, syncedAt: null, phones: new Set() }), now: () => current });
+    officialGroupMembershipSnapshot: () => ({ fresh: options.membershipFresh !== false, syncedAt: current, phones: new Set(db.prepare('SELECT phone FROM captain_group_membership WHERE in_group=1').all().map(r => r.phone)) }), now: () => current });
   for (const name of ['captainWalletMinimumBalanceCents', 'ensureCaptainSubscriptionActivityPolicyStart', 'currentCaptainSubscriptionPeriod',
-    'ammanDateKey', 'weeklyChargeEligibleCaptains', 'manualWeeklyChargeEligibleCaptains', 'applyManualWeeklyCaptainCharges']) {
+    'ammanDateKey', 'isCaptainSubscriptionGroupMember', 'weeklyChargeEligibleCaptains', 'manualWeeklyChargeEligibleCaptains', 'applyManualWeeklyCaptainCharges', 'collectPendingWeeklyCaptainCharges']) {
     vm.runInContext(functionSource(name), context);
   }
   const dependencies = { db, getSetting, setSetting,
@@ -100,6 +104,7 @@ function fixture(options = {}) {
     const row = { id, phone: `fixture-captain-${id}`, name: `Captain ${id}`, ...patch };
     const keys = Object.keys(row);
     db.prepare(`INSERT INTO users(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`).run(...Object.values(row));
+    if (!options.memberIds || options.memberIds.includes(id)) db.prepare('INSERT INTO captain_group_membership VALUES(?,1,?)').run(row.phone, current);
   }
 
   function seedAccepted(id, activity = {}) {
@@ -180,7 +185,7 @@ test('no run before 14:00, Saturday, or a missed previous week', () => {
   assert.equal(dueSlot(config, '2026-10-23T11:45:00.000Z').key, 'FRIDAY-2026-10-23');
 });
 
-test('charges only active captains with valid activity and never spends the fixed wallet reserve', () => {
+test('charges active and silent group members at their tier and never spends the fixed wallet reserve', () => {
   const f = fixture();
   f.seed(1); f.seed(2, { wallet_cents: 100 });
   f.seed(3, { wallet_cents: 0 });
@@ -194,12 +199,13 @@ test('charges only active captains with valid activity and never spends the fixe
   f.seed(15, { activity: { status: 'cancelled', settlementStatus: 'reversed', candidateStatus: 'cancelled', finalOrderId: null } });
   activate(f);
   const r = f.scheduler.tick(FRIDAY);
-  assert.deepEqual({ ...r }, { status: 'completed', scheduleKey: 'FRIDAY-2026-10-23', appliedCount: 3, activeCount: 3, silentCount: 0, totalCents: 300 });
-  assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 100); assert.equal(f.balance(3), 0); assert.equal(f.balance(4), 500); assert.equal(f.balance(5), -50);
+  assert.deepEqual({ ...r }, { status: 'completed', scheduleKey: 'FRIDAY-2026-10-23', appliedCount: 6, activeCount: 3, silentCount: 3, totalCents: 450 });
+  assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 100); assert.equal(f.balance(3), 0); assert.equal(f.balance(4), 450); assert.equal(f.balance(5), -50);
   assert.equal(f.db.prepare('SELECT active FROM users WHERE id=2').get().active, 1);
-  for (const id of [6,7,8,9,10,11,14,15]) assert.equal(f.balance(id), 500);
+  for (const id of [6,7,8,9,10,11]) assert.equal(f.balance(id), 500);
   assert.equal(f.balance(12), 400); assert.equal(f.balance(13), 400);
-  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM wallet_ledger').get().n, 3);
+  assert.equal(f.balance(14), 450); assert.equal(f.balance(15), 450);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM wallet_ledger').get().n, 6);
   const reserveSkip = f.db.prepare('SELECT status,details_json FROM captain_subscription_charges WHERE user_id=2').get();
   assert.equal(reserveSkip.status, 'skipped_debt_limit');
   assert.equal(JSON.parse(reserveSkip.details_json).reason, 'captain_wallet_reserve');
@@ -208,7 +214,7 @@ test('charges only active captains with valid activity and never spends the fixe
   assert.equal(details.activityScope, 'official_group_member_tiered_active_or_silent');
 });
 
-test('publisher and final settled accepter qualify once; wrong-group, unlinked, unfinished, or unsettled activity does not', () => {
+test('publisher and final settled accepter are active; invalid activity remains silent for current members', () => {
   const f = fixture();
   for (const id of [1,2,3,4,5,6,7,8,9]) f.seed(id, { activity: false });
   f.seedPost(1, { sourceMessageId: 'POST-1-A' });
@@ -223,12 +229,13 @@ test('publisher and final settled accepter qualify once; wrong-group, unlinked, 
   f.seedPost(8, { status: 'cancelled' });
   f.seedPost(9, { priceCents: 0 });
   activate(f);
-  assert.deepEqual([...f.context.weeklyChargeEligibleCaptains(FRIDAY).map((row) => Number(row.id))], [1,2]);
+  assert.deepEqual([...f.context.weeklyChargeEligibleCaptains(FRIDAY).filter(row => row.tier === 'active').map((row) => Number(row.id))], [1,2]);
   const result = f.scheduler.tick(FRIDAY);
-  assert.equal(result.appliedCount, 2);
+  assert.equal(result.appliedCount, 9);
+  assert.equal(result.activeCount, 2); assert.equal(result.silentCount, 7); assert.equal(result.totalCents, 550);
   assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 400);
-  for (const id of [3,4,5,6,7,8,9]) assert.equal(f.balance(id), 500);
-  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM captain_subscription_charges').get().n, 2);
+  for (const id of [3,4,5,6,7,8,9]) assert.equal(f.balance(id), 450);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM captain_subscription_charges').get().n, 9);
 });
 
 test('official group must resolve and pass the group allowlist before any captain qualifies', () => {
@@ -250,11 +257,11 @@ test('completed Amman week uses inclusive start and exclusive end boundaries', (
   const period = f.context.currentCaptainSubscriptionPeriod(FRIDAY);
   assert.equal(period.start, '2026-10-14T21:00:00.000Z');
   assert.equal(period.end, '2026-10-21T21:00:00.000Z');
-  assert.deepEqual([...f.context.weeklyChargeEligibleCaptains(FRIDAY, period).map((row) => Number(row.id))], [1,3]);
+  assert.deepEqual([...f.context.weeklyChargeEligibleCaptains(FRIDAY, period).filter(row => row.tier === 'active').map((row) => Number(row.id))], [1,3]);
   activate(f);
-  assert.equal(f.scheduler.tick(FRIDAY).appliedCount, 2);
+  assert.equal(f.scheduler.tick(FRIDAY).appliedCount, 4);
   assert.equal(f.balance(1), 400); assert.equal(f.balance(3), 400);
-  assert.equal(f.balance(2), 500); assert.equal(f.balance(4), 500);
+  assert.equal(f.balance(2), 450); assert.equal(f.balance(4), 450);
 });
 
 test('completed schedule is never rerun after restart or later top-up', () => {
@@ -279,11 +286,11 @@ test('manual and scheduled operations share idempotency within the same Amman we
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM wallet_ledger').get().n, 1);
 });
 
-test('the next Friday charges only captains with fresh activity in that completed Amman week', () => {
+test('the next Friday reevaluates active versus silent tier for all current members', () => {
   const f = fixture(); f.seed(1); f.seed(2, { activity: { acceptedAt: '2026-10-24T12:00:00.000Z' } }); activate(f);
-  assert.equal(f.scheduler.tick(FRIDAY).appliedCount, 1);
-  assert.equal(f.scheduler.tick('2026-10-30T11:00:00.000Z').appliedCount, 1);
-  assert.equal(f.balance(1), 400); assert.equal(f.balance(2), 400);
+  assert.equal(f.scheduler.tick(FRIDAY).appliedCount, 2);
+  assert.equal(f.scheduler.tick('2026-10-30T11:00:00.000Z').appliedCount, 2);
+  assert.equal(f.balance(1), 350); assert.equal(f.balance(2), 350);
 });
 
 test('batch failure rolls back all wallets and ledgers; retry is bounded and idempotent', () => {
@@ -410,4 +417,114 @@ test('legacy manual fee remains visible and blocks a second fee in the Amman wee
   assert.equal(report.periodStart, '2026-10-07T21:00:00.000Z');
   assert.equal(report.appliedCount, 1); assert.equal(report.total, '1.00');
   assert.equal(f.db.prepare('SELECT period_start FROM captain_subscription_charges').get().period_start, '2026-10-07T21:00:00.000Z');
+});
+
+
+test('former members with valid activity never qualify; both member tiers exclude admins', () => {
+  const f = fixture({ memberIds: [1,2,4,5], adminPhones: ['fixture-captain-4','fixture-captain-5'] });
+  f.seed(1); f.seed(2, { activity: false }); f.seed(3); f.seed(4); f.seed(5, { activity: false });
+  const rows = [...f.context.weeklyChargeEligibleCaptains(FRIDAY)];
+  assert.deepEqual(rows.map(r => [r.id,r.tier,r.amountCents]), [[1,'active',100],[2,'silent',50]]);
+  activate(f);
+  assert.equal(f.scheduler.tick(FRIDAY).totalCents, 150);
+  for (const id of [3,4,5]) assert.equal(f.balance(id), 500);
+});
+
+test('missing or stale membership defers the entire batch without any wallet or run completion', () => {
+  const f = fixture({ membershipFresh: false }); f.seed(1); activate(f);
+  assert.equal(f.context.weeklyChargeEligibleCaptains(FRIDAY).length, 0);
+  assert.equal(f.context.applyManualWeeklyCaptainCharges(FRIDAY).status, 'deferred_group_membership_snapshot');
+  assert.equal(f.scheduler.tick(FRIDAY).status, 'failed');
+  assert.equal(f.balance(1),500);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM wallet_ledger').get().n,0);
+});
+
+test('member who leaves after preview is excluded before charging', () => {
+  const f = fixture(); f.seed(1); f.seed(2, { activity: false });
+  assert.equal(f.context.weeklyChargeEligibleCaptains(FRIDAY).length,2);
+  f.db.prepare('DELETE FROM captain_group_membership WHERE phone=?').run('fixture-captain-1');
+  const r = f.context.applyManualWeeklyCaptainCharges(FRIDAY);
+  assert.equal(r.applied.length,1); assert.equal(r.totalCents,50);
+  assert.equal(f.balance(1),500); assert.equal(f.balance(2),450);
+});
+
+test('pending collection preserves tier amount and excludes departed members and admins', () => {
+  const f = fixture({ memberIds:[1,2,4], adminPhones:['fixture-captain-4'] });
+  for (const id of [1,2,3,4]) f.seed(id,{activity:false});
+  const period=f.context.currentCaptainSubscriptionPeriod(FRIDAY);
+  for (const [id,amount] of [[1,100],[2,50],[3,100],[4,50]]) {
+    f.db.prepare(`INSERT INTO captain_subscription_charges(user_id,period_start,period_end,amount_cents,status,reference,created_at)
+      VALUES(?,?,?,?, 'skipped_debt_limit',?,?)`).run(id,period.start,period.end,amount,`PENDING-${id}`,FRIDAY);
+  }
+  const result=f.context.collectPendingWeeklyCaptainCharges(FRIDAY);
+  assert.equal(result.applied.length,2); assert.equal(result.totalCents,150);
+  assert.equal(f.balance(1),400); assert.equal(f.balance(2),450);
+  assert.equal(f.balance(3),500); assert.equal(f.balance(4),500);
+  assert.equal(f.context.collectPendingWeeklyCaptainCharges(FRIDAY).applied.length,0);
+});
+
+test('scheduled preflight refresh runs only when due and never charges after refresh failure', async () => {
+  let refreshCount=0, callback;
+  const f=fixture({prepareExecution:async()=>{refreshCount++;return {status:'group_unavailable'};},setIntervalFn:fn=>{callback=fn;return {unref(){}};}});
+  f.seed(1); activate(f); f.scheduler.start();
+  await new Promise(resolve=>setImmediate(resolve)); assert.equal(refreshCount,0);
+  f.setNow(FRIDAY); callback(); callback();
+  await new Promise(resolve=>setImmediate(resolve)); assert.equal(refreshCount,1);
+  assert.equal(f.balance(1),500);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM captain_weekly_schedule_runs').get().n,0);
+  f.scheduler.stop();
+});
+
+test('successful scheduled refresh sees a departure and remains once-only', async () => {
+  let refreshCount=0, callback;
+  const f=fixture({prepareExecution:async()=>{refreshCount++;f.db.prepare('DELETE FROM captain_group_membership WHERE phone=?').run('fixture-captain-1');return {status:'completed'};},setIntervalFn:fn=>{callback=fn;return {unref(){}};}});
+  f.seed(1); f.seed(2,{activity:false}); activate(f); f.setNow(FRIDAY); f.scheduler.start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.balance(1),500); assert.equal(f.balance(2),450); assert.equal(refreshCount,1);
+  callback(); await new Promise(resolve=>setImmediate(resolve)); assert.equal(refreshCount,1);
+  assert.equal(f.balance(2),450); f.scheduler.stop();
+});
+
+
+test('real membership snapshot rejects wrong group, expired and future snapshots', () => {
+  const f = fixture(); f.seed(1);
+  f.context.CAPTAIN_GROUP_MEMBERSHIP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+  vm.runInContext(functionSource('officialGroupMembershipSnapshot'), f.context);
+  f.dependencies.setSetting('captain_group_membership_synced_at', FRIDAY);
+  assert.equal(f.context.officialGroupMembershipSnapshot(FRIDAY).fresh, false);
+  f.dependencies.setSetting('captain_group_membership_group_id', OTHER_GROUP);
+  assert.equal(f.context.officialGroupMembershipSnapshot(FRIDAY).fresh, false);
+  f.dependencies.setSetting('captain_group_membership_group_id', GROUP);
+  assert.equal(f.context.officialGroupMembershipSnapshot(FRIDAY).fresh, true);
+  assert.equal(f.context.officialGroupMembershipSnapshot('2026-10-23T10:59:59.000Z').fresh, false);
+  assert.equal(f.context.officialGroupMembershipSnapshot('2026-10-30T11:00:00.001Z').fresh, false);
+});
+
+test('incomplete or empty group refresh never replaces a valid cached membership', async () => {
+  const f = fixture(); f.seed(1);
+  f.context.client = {}; f.context.isReady = true;
+  f.context.readGroupSnapshot = async (_group, opts) => { assert.equal(opts.forceRefresh, true); return { participants: [{ phone: 'fixture-new' }, { phone: null }] }; };
+  f.context.connectedBotInGroupSnapshot = () => true;
+  f.context.updateOfficialGroupAdminSnapshot = () => {};
+  f.context.resolveGroupParticipantPhone = async p => p.phone;
+  vm.runInContext(functionSource('syncOfficialGroupMembershipCache'), f.context);
+  assert.equal((await f.context.syncOfficialGroupMembershipCache()).status, 'membership_identity_unresolved');
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM captain_group_membership').get().n, 1);
+  f.context.readGroupSnapshot = async () => ({ participants: [] });
+  assert.equal((await f.context.syncOfficialGroupMembershipCache()).status, 'membership_empty');
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM captain_group_membership').get().n, 1);
+  f.context.readGroupSnapshot = async () => ({ participants: [{ phone: 'fixture-new' }] });
+  assert.equal((await f.context.syncOfficialGroupMembershipCache()).status, 'completed');
+  assert.equal(f.db.prepare('SELECT phone FROM captain_group_membership').get().phone, 'fixture-new');
+  assert.equal(f.dependencies.getSetting('captain_group_membership_group_id'), GROUP);
+});
+
+test('pending collection never defaults an invalid stored amount to an active fee', () => {
+  const f=fixture(); f.seed(1,{activity:false});
+  const p=f.context.currentCaptainSubscriptionPeriod(FRIDAY);
+  f.db.prepare(`INSERT INTO captain_subscription_charges(user_id,period_start,period_end,amount_cents,status,reference,created_at)
+    VALUES(1,?,?,0,'skipped_debt_limit','INVALID-PENDING',?)`).run(p.start,p.end,FRIDAY);
+  const r=f.context.collectPendingWeeklyCaptainCharges(FRIDAY);
+  assert.equal(r.applied.length,0); assert.equal(r.skipped[0].state,'invalid_stored_amount');
+  assert.equal(f.balance(1),500); assert.equal(f.db.prepare('SELECT COUNT(*) n FROM wallet_ledger').get().n,0);
 });

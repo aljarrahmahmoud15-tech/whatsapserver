@@ -7105,28 +7105,45 @@ function officialGroupMembershipSnapshot(stamp = now()) {
   const syncedAt = getSetting("captain_group_membership_synced_at", null);
   const syncedMs = Date.parse(syncedAt || "");
   const stampMs = Date.parse(stamp);
-  const fresh = Number.isFinite(syncedMs) && Number.isFinite(stampMs) && stampMs - syncedMs <= CAPTAIN_GROUP_MEMBERSHIP_MAX_AGE_MS;
+  const groupId = configuredRuntimeGroupId();
+  const fresh = Boolean(groupId) && isConfiguredGroup(groupId) &&
+    getSetting("captain_group_membership_group_id", null) === groupId &&
+    Number.isFinite(syncedMs) && Number.isFinite(stampMs) && stampMs >= syncedMs &&
+    stampMs - syncedMs <= CAPTAIN_GROUP_MEMBERSHIP_MAX_AGE_MS;
   if (!fresh) return { fresh: false, syncedAt: null, phones: new Set() };
   const rows = db.prepare("SELECT phone FROM captain_group_membership WHERE in_group=1").all();
   return { fresh: true, syncedAt, phones: new Set(rows.map((row) => row.phone)) };
+}
+function isCaptainSubscriptionGroupMember(phone, stamp = now()) {
+  const membership = officialGroupMembershipSnapshot(stamp);
+  return membership.fresh && membership.phones.has(phoneWithCountry(phone)) && !isOfficialGroupAdminPhone(phone);
 }
 async function syncOfficialGroupMembershipCache() {
   const groupId = configuredRuntimeGroupId();
   if (!groupId || !isConfiguredGroup(groupId)) return { status: "group_not_configured" };
   if (!client || !isReady) return { status: "bot_not_ready" };
-  const chat = await readGroupSnapshot(groupId);
+  const chat = await readGroupSnapshot(groupId, { forceRefresh: true });
   if (!chat || !Array.isArray(chat.participants)) return { status: "group_unavailable" };
+  if (Number.isInteger(chat.participantRawCount) && chat.participantRawCount !== chat.participants.length) return { status: "membership_partial" };
   const phones = new Set();
+  const participants = [];
   for (const participant of chat.participants) {
     const phone = await resolveGroupParticipantPhone(participant).catch(() => null);
-    if (phone) phones.add(phone);
+    if (!phone) return { status: "membership_identity_unresolved" };
+    phones.add(phone);
+    participants.push({ ...participant, id: `${phone}@c.us`, user: phone });
   }
+  if (!phones.size) return { status: "membership_empty" };
+  const resolvedSnapshot = { ...chat, participants };
+  if (!connectedBotInGroupSnapshot(resolvedSnapshot)) return { status: "bot_not_in_group" };
+  updateOfficialGroupAdminSnapshot(groupId, resolvedSnapshot);
   const stamp = now();
   db.transaction(() => {
     db.prepare("DELETE FROM captain_group_membership").run();
     const insert = db.prepare("INSERT OR REPLACE INTO captain_group_membership(phone,in_group,synced_at) VALUES(?,1,?)");
     for (const phone of phones) insert.run(phone, stamp);
     setSetting("captain_group_membership_synced_at", stamp);
+    setSetting("captain_group_membership_group_id", groupId);
     setSetting("captain_group_membership_count", String(phones.size));
   })();
   return { status: "completed", groupId, count: phones.size, syncedAt: stamp };
@@ -7138,6 +7155,8 @@ function startOfficialGroupMembershipSync() {
 }
 function weeklyChargeEligibleCaptains(stamp = now(), period = currentCaptainSubscriptionPeriod(stamp)) {
   const officialGroupId = configuredRuntimeGroupId();
+  const membership = officialGroupMembershipSnapshot(stamp);
+  if (!membership.fresh) return [];
   const policyStartMs = Date.parse(getSetting("captain_weekly_activity_policy_start_v1", "") || "");
   const periodStartMs = Date.parse(period?.start || "");
   const periodEndMs = Date.parse(period?.end || "");
@@ -7169,9 +7188,8 @@ function weeklyChargeEligibleCaptains(stamp = now(), period = currentCaptainSubs
       )
     ORDER BY u.id`).all(officialGroupId, activityStart, activityEnd,
     officialGroupId, activityStart, activityEnd, officialGroupId, activityStart, activityEnd)
-    .filter((captain) => !isOfficialGroupAdminPhone(captain.phone));
+    .filter((captain) => membership.phones.has(phoneWithCountry(captain.phone)) && !isOfficialGroupAdminPhone(captain.phone));
   const byId = new Map(activityRows.map((captain) => [Number(captain.id), { ...captain, tier: "active", amountCents: CAPTAIN_SUBSCRIPTION_CENTS }]));
-  const membership = officialGroupMembershipSnapshot(stamp);
   if (membership.fresh) {
     const silentRows = db.prepare(`SELECT u.id,u.phone,u.name,u.wallet_cents
       FROM users u
@@ -7180,7 +7198,7 @@ function weeklyChargeEligibleCaptains(stamp = now(), period = currentCaptainSubs
         AND u.archived_at IS NULL`).all();
     for (const captain of silentRows) {
       const id = Number(captain.id);
-      if (byId.has(id) || isOfficialGroupAdminPhone(captain.phone)) continue;
+      if (byId.has(id) || !membership.phones.has(phoneWithCountry(captain.phone)) || isOfficialGroupAdminPhone(captain.phone)) continue;
       byId.set(id, { ...captain, tier: "silent", amountCents: CAPTAIN_SUBSCRIPTION_SILENT_CENTS });
     }
   }
@@ -7197,6 +7215,7 @@ function manualWeeklyChargeEligibleCaptains(stamp = now()) {
 function applyManualWeeklyCaptainCharges(stamp = now(), { scheduled = false, scheduleKey = null } = {}) {
   const period = currentCaptainSubscriptionPeriod(stamp);
   if (!period) return { status: "before_start", applied: [], skipped: [], eligibleCount: 0 };
+  if (!officialGroupMembershipSnapshot(stamp).fresh) return { status: "deferred_group_membership_snapshot", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
   if (typeof WHATSAPP_GROUP_ID !== "undefined" && WHATSAPP_GROUP_ID && !officialGroupAdminSnapshotReady()) return { status: "deferred_group_admin_snapshot", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
   const today = ammanDateKey(stamp);
   const businessWeek = businessWeekPeriod(stamp);
@@ -7216,6 +7235,7 @@ function applyManualWeeklyCaptainCharges(stamp = now(), { scheduled = false, sch
         if (existing) return { state: "already_recorded", chargeId: existing.id, status: existing.status };
         const current = db.prepare("SELECT id,phone,name,registration_name,wallet_cents,active,is_bot,account_status,created_at FROM users WHERE id=? AND role='captain' AND is_bot=0 AND account_status='active' AND archived_at IS NULL").get(captain.id);
         if (!current || !current.active) return { state: "ineligible" };
+        if (!isCaptainSubscriptionGroupMember(current.phone, stamp)) return { state: "ineligible" };
         const nextBalance = Number(current.wallet_cents) - amountCents;
         if (nextBalance < captainWalletMinimumBalanceCents()) {
           const charge = db.prepare("INSERT INTO captain_subscription_charges(user_id,period_start,period_end,amount_cents,status,reference,created_at,details_json) VALUES(?,?,?,?,?,?,?,?)")
@@ -7245,6 +7265,8 @@ function applyManualWeeklyCaptainCharges(stamp = now(), { scheduled = false, sch
 function collectPendingWeeklyCaptainCharges(stamp = now()) {
   const period = currentCaptainSubscriptionPeriod(stamp);
   if (!period) return { status: "before_start", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
+  if (!officialGroupMembershipSnapshot(stamp).fresh) return { status: "deferred_group_membership_snapshot", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
+  if (typeof WHATSAPP_GROUP_ID !== "undefined" && WHATSAPP_GROUP_ID && !officialGroupAdminSnapshotReady()) return { status: "deferred_group_admin_snapshot", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
   const pending = db.prepare(`SELECT c.id AS charge_id,c.user_id,c.period_start,c.period_end,c.amount_cents,c.reference,
       u.id,u.phone,u.name,u.registration_name,u.wallet_cents,u.active,u.is_bot,u.account_status
     FROM captain_subscription_charges c JOIN users u ON u.id=c.user_id
@@ -7256,9 +7278,11 @@ function collectPendingWeeklyCaptainCharges(stamp = now()) {
   for (const candidate of pending) {
     try {
       const result = db.transaction(() => {
+        if (!isCaptainSubscriptionGroupMember(candidate.phone, stamp)) return { state: "ineligible_group_membership" };
         const current = db.prepare("SELECT id,phone,name,registration_name,wallet_cents,active,is_bot,account_status FROM users WHERE id=? AND role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL").get(candidate.user_id);
         if (!current) return { state: "ineligible" };
-        const amountCents = Number(candidate.amount_cents || CAPTAIN_SUBSCRIPTION_CENTS);
+        const amountCents = Number(candidate.amount_cents);
+        if (![CAPTAIN_SUBSCRIPTION_CENTS, CAPTAIN_SUBSCRIPTION_SILENT_CENTS].includes(amountCents)) return { state: "invalid_stored_amount" };
         const nextBalance = Number(current.wallet_cents) - amountCents;
         if (nextBalance < captainWalletMinimumBalanceCents()) return { state: "skipped_debt_limit", balanceBeforeCents: Number(current.wallet_cents), minimumBalanceCents: captainWalletMinimumBalanceCents() };
         const ledger = db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)")
@@ -22586,7 +22610,8 @@ app.get("/api/admin/wallets", requireAdmin, adminReadLimiter, v27AdminReadCache(
     FROM users u ORDER BY u.role,u.id`).all();
   res.json({ wallets: users.map((user) => ({ ...user, balance: money(user.wallet_cents), postedShare: money(user.posted_share_cents), executedDebit: money(user.executed_debit_cents), companyShare: money(user.company_share_cents), netMovement: money(Number(user.posted_share_cents || 0) - Number(user.executed_debit_cents || 0)) })), companyWallet: companyWalletSummary() });
 });
-const weeklySubscriptionScheduler = createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute: applyManualWeeklyCaptainCharges, audit, clock: now });
+const weeklySubscriptionScheduler = createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute: applyManualWeeklyCaptainCharges, audit, clock: now,
+  prepareExecution: syncOfficialGroupMembershipCache });
 ensureCaptainSubscriptionActivityPolicyStart();
 app.get("/api/admin/captain-subscriptions/schedule", requireBotWalletOwner, adminReadLimiter, v27AdminReadCache("subscription-schedule", 2000), (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -22641,8 +22666,12 @@ app.get("/api/admin/captain-subscriptions/preview", requireBotWalletOwner, admin
     membership, captains: chargeable.map(rowView),
     skippedForReserve: skippedForReserve.map((captain) => ({ id: captain.id, name: captainDisplayName(captain.name || captain.registration_name), tier: captain.tier, balance: money(captain.wallet_cents), ...captainWalletBalanceDetails(captain.wallet_cents) })) });
 });
-app.post("/api/admin/captain-subscriptions/execute", requireBotWalletOwner, (req, res) => {
+app.post("/api/admin/captain-subscriptions/execute", requireBotWalletOwner, async (req, res) => {
   if (String(req.body?.confirmation || "") !== "APPLY_WEEKLY_CAPTAIN_CHARGE") return res.status(400).json({ error: "التأكيد APPLY_WEEKLY_CAPTAIN_CHARGE مطلوب" });
+  try {
+    const membership = await syncOfficialGroupMembershipCache();
+    if (membership.status !== "completed") return res.status(503).json({ success: false, financialMutation: false, status: "deferred_group_membership_snapshot", reason: membership.status });
+  } catch (error) { return res.status(503).json({ success: false, financialMutation: false, status: "deferred_group_membership_snapshot" }); }
   const stamp = now();
   const result = applyManualWeeklyCaptainCharges(stamp);
   audit("captain.subscription.manual_run", "system", "captains", { period: result.period || null, appliedCount: result.applied?.length || 0, appliedActiveCount: result.appliedActiveCount || 0, appliedSilentCount: result.appliedSilentCount || 0, totalCents: result.totalCents || 0, skippedCount: result.skipped?.length || 0, manualOnly: true });
@@ -22659,7 +22688,9 @@ app.get("/api/admin/captain-subscriptions/pending-preview", requireBotWalletOwne
     ORDER BY u.id`).all(period.start);
   const captains = rows.map((row) => {
     const amountCents = Number(row.amountCents || CAPTAIN_SUBSCRIPTION_CENTS);
-    return { ...row, amountCents, tier: amountCents === CAPTAIN_SUBSCRIPTION_SILENT_CENTS ? "silent" : "active", balance: money(row.balanceCents), ...captainWalletBalanceDetails(row.balanceCents), collectible: Number(row.balanceCents) - amountCents >= captainWalletMinimumBalanceCents() };
+    const eligibleGroupMember = isCaptainSubscriptionGroupMember(row.phone);
+    const validStoredAmount = [CAPTAIN_SUBSCRIPTION_CENTS, CAPTAIN_SUBSCRIPTION_SILENT_CENTS].includes(Number(row.amountCents));
+    return { ...row, amountCents, eligibleGroupMember, validStoredAmount, tier: amountCents === CAPTAIN_SUBSCRIPTION_SILENT_CENTS ? "silent" : "active", balance: money(row.balanceCents), ...captainWalletBalanceDetails(row.balanceCents), collectible: eligibleGroupMember && validStoredAmount && Number(row.balanceCents) - amountCents >= captainWalletMinimumBalanceCents() };
   });
   res.setHeader("Cache-Control", "no-store");
   const collectible = captains.filter((row) => row.collectible);
@@ -22675,8 +22706,12 @@ app.post("/api/admin/captain-subscriptions/sync-membership", requireBotWalletOwn
     res.status(500).json({ error: error.message });
   }
 });
-app.post("/api/admin/captain-subscriptions/collect-pending", requireBotWalletOwner, (req, res) => {
+app.post("/api/admin/captain-subscriptions/collect-pending", requireBotWalletOwner, async (req, res) => {
   if (String(req.body?.confirmation || "") !== "COLLECT_PENDING_WEEKLY_CAPTAIN_CHARGE") return res.status(400).json({ error: "تأكيد تحصيل الرسوم المؤجلة مطلوب" });
+  try {
+    const membership = await syncOfficialGroupMembershipCache();
+    if (membership.status !== "completed") return res.status(503).json({ success: false, financialMutation: false, status: "deferred_group_membership_snapshot", reason: membership.status });
+  } catch (error) { return res.status(503).json({ success: false, financialMutation: false, status: "deferred_group_membership_snapshot" }); }
   const result = collectPendingWeeklyCaptainCharges(now());
   audit("captain.subscription.pending_manual_run", "system", "captains", { period: result.period || null, appliedCount: result.applied?.length || 0, skippedCount: result.skipped?.length || 0, amountCents: CAPTAIN_SUBSCRIPTION_CENTS, ownerApproved: true });
   res.json({ success: true, manualOnly: true, automaticDeductions: false, ...result, appliedCount: result.applied?.length || 0, skippedCount: result.skipped?.length || 0 });

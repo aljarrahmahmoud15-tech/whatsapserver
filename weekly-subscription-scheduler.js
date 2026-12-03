@@ -88,7 +88,7 @@ function dueSlot(config, stamp) {
 
 function createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute, audit,
   clock = () => new Date().toISOString(), logger = console,
-  setIntervalFn = setInterval, clearIntervalFn = clearInterval }) {
+  setIntervalFn = setInterval, clearIntervalFn = clearInterval, prepareExecution = null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS captain_weekly_schedule_runs (
     schedule_key TEXT PRIMARY KEY,
     scheduled_at TEXT NOT NULL,
@@ -108,6 +108,7 @@ function createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute
   if (!runColumns.has('silent_count')) db.exec('ALTER TABLE captain_weekly_schedule_runs ADD COLUMN silent_count INTEGER NOT NULL DEFAULT 0');
   let timer = null;
   let running = false;
+  let preparing = false;
 
   function config() {
     const fallback = { enabled: false, weekday: 5, hour: 14, minute: 0,
@@ -135,6 +136,7 @@ function createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute
     if (due && (!dueRecord || (dueRecord.status === 'failed' && dueRecord.attempt_count < MAX_ATTEMPTS))) nextRunAt = due.scheduledAt;
     return { ...current, nextRunAt, amountCents: 100, activeAmountCents: 100, silentAmountCents: 50,
       tierPolicy: 'official_group_member_active_100_silent_50',
+      membershipPolicy: 'refresh_before_execution_current_official_group_members_only',
       activityPolicyStartsAt: getSetting('captain_weekly_activity_policy_start_v1', null),
       activityPeriod: 'previous_completed_Thursday_00_to_Thursday_00_Asia_Amman',
       eligibleScope: 'active_non_archived_official_group_members_charged_100_active_or_50_silent',
@@ -215,7 +217,24 @@ function createWeeklySubscriptionScheduler({ db, getSetting, setSetting, execute
 
   function start() {
     if (timer !== null) return;
-    const safelyTick = () => { try { tick(); } catch (error) { logger.error?.(`[SubscriptionSchedule] check failed: ${error.message}`); } };
+    const safelyTick = () => {
+      if (preparing) return;
+      const stamp = clock();
+      const slot = dueSlot(config(), stamp);
+      const record = slot ? db.prepare('SELECT status,attempt_count,last_attempt_at FROM captain_weekly_schedule_runs WHERE schedule_key=?').get(slot.key) : null;
+      const needsRefresh = slot && record?.status !== 'completed' &&
+        (!record || (record.attempt_count < MAX_ATTEMPTS && Date.parse(stamp) - Date.parse(record.last_attempt_at) >= RETRY_DELAY_MS));
+      if (prepareExecution && needsRefresh) {
+        preparing = true;
+        Promise.resolve().then(() => prepareExecution()).then((result) => {
+          if (result?.status !== 'completed') throw new Error('Official group membership refresh unavailable; no wallets charged');
+          if (timer !== null) tick(clock());
+        }).catch((error) => logger.error?.(`[SubscriptionSchedule] preflight failed: ${error.message}`))
+          .finally(() => { preparing = false; });
+        return;
+      }
+      try { tick(stamp); } catch (error) { logger.error?.(`[SubscriptionSchedule] check failed: ${error.message}`); }
+    };
     safelyTick();
     timer = setIntervalFn(safelyTick, POLL_MS);
     timer.unref?.();
