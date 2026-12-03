@@ -13,7 +13,7 @@ const compression = require("compression");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const pino = require("pino");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
 const applyWhatsAppMediaPatch = require("./scripts/patch-whatsapp-web-media");
 const whatsappMediaPatchState = applyWhatsAppMediaPatch();
 const { Client, LocalAuth, MessageMedia } = require("whatsapp-web.js");
@@ -23265,36 +23265,58 @@ app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
     res.status(500).json({ success: false, error: error.message, removed, freedBytes });
   }
 });
-app.get("/api/admin/backups/verify", requireAdmin, async (req, res) => {
-  const name = path.basename(String(req.query.file || ""));
+app.post("/api/admin/backups/verify", requireAdmin, async (req, res) => {
+  const name = path.basename(String((req.body && req.body.file) || req.query.file || ""));
   if (!/^aljarah-[0-9A-Za-z-]+\.sqlite(\.gz)?$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
   const file = path.join(BACKUP_DIR, name);
   if (!fs.existsSync(file)) return res.status(404).json({ success: false, error: "النسخة غير موجودة" });
-  let restored = file;
-  let tempFile = null;
-  try {
-    if (name.endsWith(".gz")) {
-      tempFile = path.join(BACKUP_DIR, `verify-${Date.now()}.sqlite`);
-      await pipeline(fs.createReadStream(file), zlib.createGunzip(), fs.createWriteStream(tempFile));
-      restored = tempFile;
-    }
-    const snapshotDb = new Database(restored, { readonly: true, fileMustExist: true });
-    try {
-      // Keep this path cheap: a full PRAGMA quick_check on a multi-gigabyte snapshot
-      // blocks the event loop for minutes on a 1-CPU instance. Deep integrity runs
-      // belong offline, so here we only prove the snapshot opens with real data.
-      const schema = snapshotDb.prepare("PRAGMA schema_version").get();
-      const counts = { users: snapshotDb.prepare("SELECT COUNT(*) AS n FROM users").get().n };
-      return res.json({ success: true, file: name, schemaVersion: schema.schema_version, counts, sizeBytes: fs.statSync(file).size, note: "deep integrity check runs offline" });
-    } finally {
-      snapshotDb.close();
-    }
-  } catch (error) {
-    return res.status(500).json({ success: false, error: error.message });
-  } finally {
-    if (tempFile) { try { fs.rmSync(tempFile, { force: true }); } catch (_) { /* ignore */ } }
+  if (backupState.verification && backupState.verification.status === "running") {
+    return res.status(409).json({ success: false, error: "يوجد تحقق قيد التنفيذ", verification: backupState.verification });
   }
+  backupState.verification = { status: "running", file: name, startedAt: new Date().toISOString() };
+  res.status(202).json({ success: true, verification: backupState.verification });
+  // Verification runs after the response and outside the event loop: decompression is
+  // streamed, and the SQLite integrity scan runs in a child process so /health never blocks.
+  void (async () => {
+    const tempFile = path.join(BACKUP_DIR, `verify-${Date.now()}.sqlite`);
+    try {
+      if (name.endsWith(".gz")) {
+        await pipeline(fs.createReadStream(file), zlib.createGunzip(), fs.createWriteStream(tempFile));
+      } else {
+        fs.copyFileSync(file, tempFile);
+      }
+      const script = [
+        "const Database=require('better-sqlite3');",
+        "const db=new Database(process.argv[1],{readonly:true,fileMustExist:true});",
+        "const quick=db.prepare('PRAGMA quick_check').all();",
+        "const users=db.prepare('SELECT COUNT(*) AS n FROM users').get().n;",
+        "const orders=db.prepare('SELECT COUNT(*) AS n FROM order_candidates').get().n;",
+        "console.log(JSON.stringify({quick,users,orders}));",
+        "db.close();",
+      ].join("");
+      const child = spawn(process.execPath, ["-e", script, tempFile], { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (chunk) => { out += chunk; });
+      child.stderr.on("data", (chunk) => { err += chunk; });
+      const result = await new Promise((resolve) => {
+        const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch (_) { /* ignore */ } resolve({ ok: false, error: "verification_timeout" }); }, 15 * 60 * 1000);
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          if (code !== 0) return resolve({ ok: false, error: (err || `exit_${code}`).slice(0, 300) });
+          try { resolve({ ok: true, ...JSON.parse(out.trim()) }); } catch (error) { resolve({ ok: false, error: "unreadable_result" }); }
+        });
+      });
+      backupState.verification = { ...result, status: result.ok ? "passed" : "failed", file: name, finishedAt: new Date().toISOString() };
+      audit(result.ok ? "backup.verified" : "backup.verification_failed", "system", "backup", { file: name, ...result, financialMutation: false });
+    } catch (error) {
+      backupState.verification = { status: "failed", file: name, error: error.message, finishedAt: new Date().toISOString() };
+    } finally {
+      try { fs.rmSync(tempFile, { force: true }); } catch (_) { /* ignore */ }
+    }
+  })();
 });
+
 // Readiness monitor: the existing watchdog restarts a stalled connection, while this
 // monitor tells the owner when the bot stays unready long enough to matter.
 const READINESS_ALERT_ENABLED = String(process.env.READINESS_ALERT_ENABLED ?? "true").trim().toLowerCase() !== "false";
