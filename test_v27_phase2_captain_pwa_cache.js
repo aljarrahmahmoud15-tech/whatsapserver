@@ -41,7 +41,7 @@ assert.match(server, /writeRedisJson/);
 assert.match(server, /X-V27-Bootstrap-Cache.*REDIS-HIT/);
 assert.match(server, /X-Group-Summary-Cache.*REDIS-HIT/);
 assert.match(server, /using memory cache/);
-assert.match(server, /app\.get\("\/v27", v27PageLimiter, \(req, res\) =>[\s\S]{0,260}res\.sendFile\(path\.join\(__dirname, "public", "admin-v27\.html"\)\)/);
-assert.match(server, /app\.get\("\/admin-v27\.html", \(req, res\) =>[\s\S]{0,180}res\.sendFile\(path\.join\(__dirname, "public", "admin-v27\.html"\)\)/);
+assert.match(server, /app\.get\("\/v27", v27PageLimiter, \(req, res\) => sendPrimaryPanel\(res\)\)/);
+assert.match(server, /app\.get\("\/admin-v27\.html", \(req, res\) => sendPrimaryPanel\(res\)\)/);
 
 console.log('active V27 owner dashboard, captain vehicle, support, PWA, and Redis cache guardrails: PASS');

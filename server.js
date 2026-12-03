@@ -954,49 +954,41 @@ app.post("/api/public/special-bookings/:id/confirm", publicSpecialBookingLimiter
   void notifyOperations({ event: `special_booking.customer_confirmed.${id}`, title: "تأكيد العميل للحجز الخاص", lines: [`الطلب: ${next.request_code}`, `العميل: ${next.customer_name}`, "تم تأكيد السعر/المسار من العميل؛ ينتظر نشر المالك إلى قروب التشغيل."], ownersOnly: true }).catch(() => null);
   res.json({ success: true, request: specialBookingRequestResponse(next, req), message: "تم تأكيد طلبك بنجاح. سيكمل فريق وصلني الآن تجهيز الرحلة." });
 });
-app.get("/v27", v27PageLimiter, (req, res) => {
+// V26 is the adopted primary dashboard for this project. Every older or parallel
+// dashboard entry point redirects to it, so operators always land on the same panel.
+// Role portals (staff, captain, customer booking) are not dashboards and stay as-is.
+const PRIMARY_PANEL_FILE = path.join(__dirname, "public", "admin-v26.html");
+const SUPERSEDED_PANEL_PATHS = new Set([
+  "/", "/index", "/index.html", "/admin", "/admin.html", "/admin-v24.html",
+  "/admin-v27.html", "/admin-merged-readonly.html", "/v27", "/v27.html",
+  "/waslni-now", "/waslni-v27",
+]);
+function sendPrimaryPanel(res, options) {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "admin-v27.html"));
-});
-app.get("/v27.html", v27PageLimiter, (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "admin-v27.html"));
-});
-app.get("/admin", (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.sendFile(path.join(__dirname, "admin.html"));
-});
-app.get("/admin.html", (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.sendFile(path.join(__dirname, "admin.html"));
-});
+  res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
+  if (options && options.serve) return res.sendFile(PRIMARY_PANEL_FILE);
+  return res.redirect(302, "/admin-v26.html");
+}
+app.get(["/", "/index", "/index.html"], (req, res) => sendPrimaryPanel(res, { serve: true }));
 app.get("/admin-v26.html", (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.sendFile(path.join(__dirname, "public", "admin-v26.html"));
 });
-app.get("/admin-v27.html", (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.sendFile(path.join(__dirname, "public", "admin-v27.html"));
-});
+app.get("/v27", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
+app.get("/v27.html", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
+app.get("/admin", (req, res) => sendPrimaryPanel(res));
+app.get("/admin.html", (req, res) => sendPrimaryPanel(res));
+app.get("/admin-v27.html", (req, res) => sendPrimaryPanel(res));
 // Stable alternate entry points for the same dashboards. These aliases do not
 // create a second service, database, WhatsApp session, or group configuration.
-app.get("/waslni-now", (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "admin.html"));
-});
+app.get("/waslni-now", (req, res) => sendPrimaryPanel(res));
 app.get("/waslni-v26", (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
   res.sendFile(path.join(__dirname, "public", "admin-v26.html"));
 });
-app.get("/waslni-v27", (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "admin-v27.html"));
-});
+app.get("/waslni-v27", (req, res) => sendPrimaryPanel(res));
 app.get("/v27/special-booking", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
@@ -1059,6 +1051,14 @@ function applyStaticCacheHeaders(res, filePath) {
     res.setHeader("Cache-Control", "no-cache");
   }
 }
+// Any superseded dashboard file (for example /admin-v24.html or
+// /admin-merged-readonly.html) is answered with the adopted primary panel.
+app.use((req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return next();
+  const normalized = (req.path || "/").replace(/\/+$/, "") || "/";
+  if (!SUPERSEDED_PANEL_PATHS.has(normalized)) return next();
+  return sendPrimaryPanel(res);
+});
 app.use(
   express.static(PUBLIC_STATIC_DIR, {
     extensions: ["html"],
