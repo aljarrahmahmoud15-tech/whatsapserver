@@ -23313,6 +23313,7 @@ app.post("/api/admin/backups/verify", requireAdmin, async (req, res) => {
       backupState.verification = { status: "failed", file: name, error: error.message, finishedAt: new Date().toISOString() };
     } finally {
       try { fs.rmSync(tempFile, { force: true }); } catch (_) { /* ignore */ }
+      cleanupTransientBackupFiles();
     }
   })();
 });
