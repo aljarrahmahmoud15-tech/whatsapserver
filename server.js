@@ -23227,8 +23227,12 @@ app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
       const stat = fs.statSync(path.join(BACKUP_DIR, entry.name));
       if (!newest.has(key) || stat.mtimeMs > newest.get(key).mtimeMs) newest.set(key, { name: entry.name, mtime: stat.mtimeMs });
     }
+    const forcePatterns = Array.isArray(req.body && req.body.deletePatterns)
+      ? req.body.deletePatterns.map((value) => String(value)).filter((value) => value && value.length <= 40)
+      : [];
     for (const item of candidates) {
-      if ([...newest.values()].some((entry) => entry.name === item.name)) continue;
+      const forced = forcePatterns.some((pattern) => item.name.startsWith(pattern));
+      if (!forced && [...newest.values()].some((entry) => entry.name === item.name)) continue;
       fs.rmSync(item.full, { force: true });
       removed += 1;
       freedBytes += item.size;
