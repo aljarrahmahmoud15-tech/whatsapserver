@@ -8,10 +8,15 @@ const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
 // Daily backups of the authoritative database and the WhatsApp session folder.
 assert.ok(server.includes('const BACKUP_AUTOMATION_ENABLED = String(process.env.BACKUP_AUTOMATION_ENABLED ?? "true")'), 'backups run by default');
 assert.match(server, /async function runDatabaseBackup\(/, 'database snapshot function exists');
-assert.ok(server.includes('await db.backup(file)'), 'snapshot uses the SQLite backup API, not a raw file copy');
+assert.ok(server.includes('await db.backup(rawFile)'), 'snapshot uses the SQLite backup API, not a raw file copy');
+assert.ok(server.includes('zlib.createGzip'), 'snapshots are gzip-compressed to fit the Render disk');
+assert.ok(server.includes('ensureBackupSpace('), 'free space is checked and old snapshots are pruned before writing');
+assert.ok(server.includes('insufficient_free_space'), 'a full disk is reported instead of writing a corrupt snapshot');
+assert.ok(server.includes('storage: storageSnapshot()'), 'owner status reports disk capacity and folder sizes');
 assert.match(server, /function runAuthBackup\(/, 'session folder snapshot function exists');
 assert.ok(server.includes('fs.cpSync(profile, target'), 'session folder is copied recursively');
 assert.ok(server.includes('pruneBackupEntries("aljarah-", BACKUP_DB_RETENTION)'), 'database retention is enforced');
+assert.ok(server.includes('BACKUP_DB_RETENTION || 2'), 'default database retention fits a small Render disk');
 assert.ok(server.includes('pruneBackupEntries("auth-", BACKUP_AUTH_RETENTION)'), 'session retention is enforced');
 assert.ok(server.includes('startBackupScheduler();'), 'scheduler starts with the server');
 assert.ok(server.includes('lastBackupAt: backupState.lastDatabaseBackup'), 'liveness exposes the last backup time');
@@ -20,7 +25,7 @@ assert.ok(server.includes('lastBackupAt: backupState.lastDatabaseBackup'), 'live
 for (const route of ['app.get("/api/admin/backups/status", requireAdmin', 'app.post("/api/admin/backups/run", requireAdmin', 'app.get("/api/admin/backups/download", requireAdmin']) {
   assert.ok(server.includes(route), `guarded route: ${route}`);
 }
-assert.ok(server.includes('/^aljarah-[0-9A-Za-z-]+\\.sqlite$/'), 'download only accepts generated snapshot names');
+assert.ok(server.includes('/^aljarah-[0-9A-Za-z-]+\\.sqlite(\\.gz)?$/'), 'download only accepts generated snapshot names');
 assert.ok(server.includes('path.basename(String(req.query.file || ""))'), 'download path is basename-sanitised');
 
 // Readiness alerts reach the owner, not just the logs.

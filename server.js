@@ -101,6 +101,8 @@ if (process.env.RENDER && !WHATSAPP_GROUP_ID) throw new Error("WHATSAPP_GROUP_ID
 const WHATSAPP_IDENTITY_SCOPE = String(
   process.env.WHATSAPP_IDENTITY_SCOPE || `${BOT_PHONE_INTL || BOT_PHONE}:${[...WHATSAPP_GROUPS_BY_ID.keys()].sort().join(",") || WHATSAPP_GROUP_ID || "unconfigured"}`,
 ).trim().replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 80) || "isolated";
+const zlib = require("zlib");
+const { pipeline } = require("stream/promises");
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const AUTH_PATH = process.env.AUTH_PATH || path.join(DATA_DIR, ".wwebjs_auth");
 const BAILEYS_AUTH_PATH = process.env.BAILEYS_AUTH_PATH || path.join(DATA_DIR, ".baileys_auth");
@@ -23033,7 +23035,7 @@ function reconcileConfiguredGroupFromEnvironment() {
 const BACKUP_AUTOMATION_ENABLED = String(process.env.BACKUP_AUTOMATION_ENABLED ?? "true").trim().toLowerCase() !== "false";
 const BACKUP_DIR = path.join(DATA_DIR, "backups");
 const BACKUP_INTERVAL_MS = Math.max(1, Number(process.env.BACKUP_INTERVAL_HOURS || 24)) * 60 * 60 * 1000;
-const BACKUP_DB_RETENTION = Math.max(1, Number(process.env.BACKUP_DB_RETENTION || 7));
+const BACKUP_DB_RETENTION = Math.max(1, Number(process.env.BACKUP_DB_RETENTION || 2));
 const BACKUP_AUTH_RETENTION = Math.max(1, Number(process.env.BACKUP_AUTH_RETENTION || 3));
 let backupRunning = false;
 const backupState = { enabled: BACKUP_AUTOMATION_ENABLED, running: false, lastDatabaseBackup: null, lastAuthBackup: null, lastError: null, lastAttemptAt: null };
@@ -23046,19 +23048,83 @@ function pruneBackupEntries(prefix, keep) {
     }
   } catch (error) { console.error("[Backup] prune failed:", error.message); }
 }
+function storageSnapshot() {
+  const result = { directory: DATA_DIR, totalBytes: null, freeBytes: null, databaseBytes: null, backupBytes: null, sessionBytes: null };
+  try {
+    const stats = fs.statfsSync(DATA_DIR);
+    result.totalBytes = Number(stats.blocks) * Number(stats.bsize);
+    result.freeBytes = Number(stats.bavail) * Number(stats.bsize);
+  } catch (error) { result.statfsError = error.message; }
+  const sizeOf = (target) => {
+    try {
+      const stat = fs.statSync(target);
+      if (stat.isFile()) return stat.size;
+      let total = 0;
+      let seen = 0;
+      const stack = [target];
+      while (stack.length && seen < 60000) {
+        const current = stack.pop();
+        let entries = [];
+        try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch (_) { continue; }
+        for (const entry of entries) {
+          seen += 1;
+          const full = path.join(current, entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else { try { total += fs.statSync(full).size; } catch (_) { /* ignore unreadable entries */ } }
+        }
+      }
+      return total;
+    } catch (_) { return null; }
+  };
+  result.databaseBytes = sizeOf(path.join(DATA_DIR, "aljarah.sqlite"));
+  result.backupBytes = sizeOf(BACKUP_DIR);
+  result.sessionBytes = sizeOf(AUTH_PATH);
+  return result;
+}
+function freeSpaceBytes() {
+  try {
+    const stats = fs.statfsSync(DATA_DIR);
+    return Number(stats.bavail) * Number(stats.bsize);
+  } catch (_) { return null; }
+}
+function ensureBackupSpace(requiredBytes) {
+  const free = freeSpaceBytes();
+  if (free === null || free >= requiredBytes) return { ok: true, free };
+  const snapshots = (() => { try { return fs.readdirSync(BACKUP_DIR).filter((n) => /^aljarah-.*\.sqlite(\.gz)?$/.test(n)).sort(); } catch (_) { return []; } })();
+  for (const name of snapshots) {
+    fs.rmSync(path.join(BACKUP_DIR, name), { force: true });
+    if ((freeSpaceBytes() || 0) >= requiredBytes) break;
+  }
+  const after = freeSpaceBytes();
+  return { ok: after === null || after >= requiredBytes, free: after, pruned: snapshots.length };
+}
 async function runDatabaseBackup(reason = "scheduled") {
   if (backupRunning) return { skipped: true, reason: "backup_in_progress" };
   backupRunning = true;
   backupState.running = true;
   backupState.lastAttemptAt = new Date().toISOString();
+  let rawFile = null;
   try {
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
-    const name = `aljarah-${backupStamp()}.sqlite`;
-    const file = path.join(BACKUP_DIR, name);
-    await db.backup(file);
-    const sizeBytes = fs.statSync(file).size;
+    let databaseBytes = 0;
+    try { databaseBytes = fs.statSync(path.join(DATA_DIR, "aljarah.sqlite")).size; } catch (_) { /* first run */ }
+    const space = ensureBackupSpace(Math.round(databaseBytes * 1.4) + 32 * 1024 * 1024);
+    if (!space.ok) {
+      backupState.lastError = "insufficient_free_space";
+      audit("backup.database.skipped", "system", "backup", { reason: "insufficient_free_space", freeBytes: space.free, financialMutation: false });
+      return { skipped: true, reason: "insufficient_free_space", freeBytes: space.free };
+    }
+    const stamp = backupStamp();
+    rawFile = path.join(BACKUP_DIR, `tmp-${stamp}.sqlite`);
+    await db.backup(rawFile);
+    const rawBytes = fs.statSync(rawFile).size;
+    const name = `aljarah-${stamp}.sqlite.gz`;
+    await pipeline(fs.createReadStream(rawFile), zlib.createGzip({ level: 6 }), fs.createWriteStream(path.join(BACKUP_DIR, name)));
+    fs.rmSync(rawFile, { force: true });
+    rawFile = null;
+    const sizeBytes = fs.statSync(path.join(BACKUP_DIR, name)).size;
     pruneBackupEntries("aljarah-", BACKUP_DB_RETENTION);
-    backupState.lastDatabaseBackup = { name, sizeBytes, at: new Date().toISOString(), reason };
+    backupState.lastDatabaseBackup = { name, sizeBytes, rawBytes, at: new Date().toISOString(), reason };
     backupState.lastError = null;
     audit("backup.database.created", "system", "backup", { name, sizeBytes, reason, financialMutation: false });
     console.log(`[Backup] database snapshot ${name} (${sizeBytes} bytes) reason=${reason}`);
@@ -23069,6 +23135,7 @@ async function runDatabaseBackup(reason = "scheduled") {
     console.error("[Backup] database snapshot failed:", error.message);
     return null;
   } finally {
+    if (rawFile) { try { fs.rmSync(rawFile, { force: true }); } catch (_) { /* ignore */ } }
     backupRunning = false;
     backupState.running = false;
   }
@@ -23113,7 +23180,7 @@ function startBackupScheduler() {
 }
 app.get("/api/admin/backups/status", requireAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  res.json({ success: true, ...backupState, intervalHours: Math.round(BACKUP_INTERVAL_MS / 3600000), retention: { database: BACKUP_DB_RETENTION, session: BACKUP_AUTH_RETENTION } });
+  res.json({ success: true, ...backupState, intervalHours: Math.round(BACKUP_INTERVAL_MS / 3600000), retention: { database: BACKUP_DB_RETENTION, session: BACKUP_AUTH_RETENTION }, storage: storageSnapshot() });
 });
 app.post("/api/admin/backups/run", requireAdmin, async (req, res) => {
   const database = await runDatabaseBackup("owner_request");
@@ -23122,7 +23189,7 @@ app.post("/api/admin/backups/run", requireAdmin, async (req, res) => {
 });
 app.get("/api/admin/backups/download", requireAdmin, (req, res) => {
   const name = path.basename(String(req.query.file || ""));
-  if (!/^aljarah-[0-9A-Za-z-]+\.sqlite$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
+  if (!/^aljarah-[0-9A-Za-z-]+\.sqlite(\.gz)?$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
   const file = path.join(BACKUP_DIR, name);
   if (!fs.existsSync(file)) return res.status(404).json({ success: false, error: "النسخة غير موجودة" });
   res.setHeader("Cache-Control", "no-store");
