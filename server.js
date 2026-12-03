@@ -23,6 +23,7 @@ sharp.cache({ memory: 8, files: 0, items: 4 });
 const { calculateSettlement, settlementLedgerNotes } = require("./finance");
 const { calculateFare, farePolicyResponse } = require("./pricing");
 const { CAPTAIN_WALLET_RESERVE_CENTS, captainWalletSpendability, evaluateBalance } = require("./insufficient-balance-cleanup");
+const { rejectAcceptanceForBalance, insufficientAcceptanceNotice } = require("./acceptance-balance-policy");
 const { calculateSpecialTripFare, specialTripTariffResponse } = require("./special-trip-pricing");
 const { ensureDirectRideSchema, createDirectRideService } = require("./direct-ride-service");
 const { createDirectRideNotificationHub } = require("./direct-ride-notifications");
@@ -2565,16 +2566,15 @@ async function sendWhatsAppAtMostOnce(to, content, options = undefined, timeoutM
     return { status: "failed", message: null, error: String(error?.message || error).slice(0, 240), errorCode: String(error?.code || "").slice(0, 120) || null };
   }
 }
-async function notifyCaptainInsufficientAcceptanceBalance({ captain, balanceCents, requiredCents, sourceMessageId, publicTripNo }) {
+const insufficientBalanceCaptainNotificationInFlight = new Set();
+async function notifyCaptainInsufficientAcceptanceBalance({ captain, balanceCents, requiredCents, sourceMessageId, publicTripNo, minimumBalanceCents = captainWalletMinimumBalanceCents(), deletionStatus = "failed" }) {
   const phone = phoneWithCountry(captain?.phone);
   const sourceKey = String(sourceMessageId || "").trim();
   if (!captain?.id || !isValidJordanPhone(phone) || !sourceKey) return { status: "invalid" };
-  const idempotencyKey = `CAPTAIN-ACCEPTANCE-BALANCE-${sourceKey}`;
-  const title = "إلغاء الرحلة لعدم كفاية الرصيد";
-  const message = [
-    "تم حذف رسالة «تم» من الكابتن لعدم كفاية الرصيد.",
-    `تم إلغاء الرحلة رقم ${String(publicTripNo || "غير محدد")} فقط.`,
-  ].join("\n");
+  const idempotencyKey = `CAPTAIN-ACCEPTANCE-BALANCE-${captain.id}-${messageIdCore(sourceKey) || sourceKey}`;
+  if (insufficientBalanceCaptainNotificationInFlight.has(idempotencyKey)) return { status: "already_in_flight" };
+  const title = "رفض قبول الطلب لعدم كفاية الرصيد";
+  const message = insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCents, minimumBalanceCents, deletionStatus });
   const existing = db.prepare("SELECT id,delivery_status,message_id FROM notifications WHERE idempotency_key=? LIMIT 1").get(idempotencyKey);
   if (existing?.delivery_status === "sent" || existing?.delivery_status === "uncertain") return { status: "already_sent", notificationId: existing.id, messageId: existing.message_id || null };
   const row = existing
@@ -2582,20 +2582,24 @@ async function notifyCaptainInsufficientAcceptanceBalance({ captain, balanceCent
     : db.prepare("INSERT OR IGNORE INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key,created_at) VALUES(?,'captain','captain.acceptance.insufficient_balance',?,?, 'pending',?,?,?)").run(phone, title, message, sourceKey, idempotencyKey, now());
   const notificationId = row.lastInsertRowid || existing?.id;
   if (!notificationId) return { status: "duplicate" };
+  insufficientBalanceCaptainNotificationInFlight.add(idempotencyKey);
   try {
     const recipient = await resolveWhatsAppRecipientId(phone);
     const result = recipient ? await sendWhatsAppAtMostOnce(recipient, message, undefined, 30000) : { status: "failed" };
     const deliveryStatus = result.status === "sent" ? "sent" : result.status === "uncertain" ? "uncertain" : "failed";
     const messageId = result.message?.id?._serialized || null;
-    db.prepare("UPDATE notifications SET delivery_status=?,message_id=? WHERE id=?").run(deliveryStatus, messageId, notificationId);
-    audit("captain.acceptance.insufficient_balance_notified", "user", captain.id, { sourceMessageId: sourceKey, balanceCents, requiredCents, deliveryStatus, idempotencyKey });
+    db.prepare("UPDATE notifications SET delivery_status=?,message_id=?,message=? WHERE id=?").run(deliveryStatus, messageId, message, notificationId);
+    audit("captain.acceptance.insufficient_balance_notified", "user", captain.id, { sourceMessageId: sourceKey, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, deliveryStatus, idempotencyKey, financialMutation: false, groupNotification: false });
     return { status: deliveryStatus, notificationId, messageId };
   } catch (error) {
     db.prepare("UPDATE notifications SET delivery_status='failed' WHERE id=?").run(notificationId);
-    audit("captain.acceptance.insufficient_balance_notification_failed", "user", captain.id, { sourceMessageId: sourceKey, error: String(error?.message || error).slice(0, 180), idempotencyKey });
+    audit("captain.acceptance.insufficient_balance_notification_failed", "user", captain.id, { sourceMessageId: sourceKey, error: String(error?.message || error).slice(0, 180), idempotencyKey, financialMutation: false });
     return { status: "failed", notificationId };
+  } finally {
+    insufficientBalanceCaptainNotificationInFlight.delete(idempotencyKey);
   }
 }
+
 const insufficientBalanceGroupNotificationInFlight = new Set();
 async function notifyOfficialGroupInsufficientAcceptanceBalance({ groupId, sourceMessageId, messageId, deletionStatus, deletionResult, publicTripNo, captainName, captainBalanceAmount, tripRequiredAmount }) {
   const targetGroupId = String(groupId || "").trim();
@@ -2762,6 +2766,17 @@ async function notifyPendingOrderCancellationCaptain({ candidate, acceptance, re
   };
   return notifyOrderCancellationCaptain({ order: candidateNotice, captain, reason, settlementReversed: false, recordType: "candidate" });
 }
+function isRejectedAcceptanceMessage(groupId, messageId, captainId) {
+  if (!groupId || !messageId || !captainId) return false;
+  const rows = db.prepare("SELECT a.acceptance_message_id FROM order_candidate_acceptances a JOIN order_candidates c ON c.id=a.candidate_id WHERE c.group_id=? AND a.captain_user_id=? AND a.status='rejected'").all(groupId, captainId);
+  return rows.some((row) => sourceMessageIdsEqual(row.acceptance_message_id, messageId));
+}
+function rejectInsufficientBalanceAcceptance({ candidate, messageId, captain, balanceCents, requiredCents, minimumBalanceCents, acceptanceMode = "quoted" }) {
+  const groupId = String(candidate?.group_id || "").trim();
+  if (!groupId || groupId !== configuredRuntimeGroupId() || !isConfiguredGroup(groupId)) return { state: "group_not_allowed", financialMutation: false };
+  return rejectAcceptanceForBalance(db, { groupId, candidateId: Number(candidate?.id), captainId: Number(captain?.id), messageId,
+    balanceCents, requiredCents, minimumBalanceCents, acceptanceMode, stamp: now(), idsEqual: sourceMessageIdsEqual });
+}
 async function deleteAcceptanceMessagesForInsufficientBalance({ groupId, messageId, message, providedMessageIdCandidates, reason, candidateId, captainId, candidateSourceMessageId, balanceCents, requiredCents }) {
   const targetGroupId = String(groupId || "").trim();
   const candidateKey = Number(candidateId || 0);
@@ -2769,55 +2784,26 @@ async function deleteAcceptanceMessagesForInsufficientBalance({ groupId, message
   if (!insufficientBalanceAcceptanceDeletionEnabled()) {
     const deletionResult = { ok: false, requested: false, revoked: false, paused: true, deletedCount: 0, reason: "insufficient_balance_acceptance_deletion_paused" };
     audit("order.acceptance.message_deletion_paused_insufficient_balance", "message", String(messageId || ""), {
-      groupId: targetGroupId,
-      candidateId: candidateKey || null,
-      captainId: captainKey || null,
-      balanceCents: Number.isFinite(balanceCents) ? balanceCents : null,
-      requiredCents: Number.isFinite(requiredCents) ? requiredCents : null,
-      deletionStatus: "paused",
-      financialMutation: false,
-      groupNotification: false,
+      groupId: targetGroupId, candidateId: candidateKey || null, captainId: captainKey || null,
+      balanceCents, requiredCents, deletionStatus: "paused", financialMutation: false, groupNotification: false,
     });
     return { deletionStatus: "paused", deletionResult };
   }
-  const rows = candidateKey && captainKey
-    ? db.prepare("SELECT a.acceptance_message_id FROM order_candidate_acceptances a JOIN order_candidates c ON c.id=a.candidate_id WHERE a.candidate_id=? AND a.captain_user_id=? AND c.group_id=? AND a.acceptance_message_id IS NOT NULL ORDER BY a.id ASC").all(candidateKey, captainKey, targetGroupId)
-    : [];
-  const ids = new Set([messageId, ...rows.map((row) => row.acceptance_message_id)].map((value) => String(value || "").trim()).filter(Boolean));
-  const sourceId = String(candidateSourceMessageId || "").trim();
-  if (candidateKey && captainKey && sourceId) {
-    const seenMessages = new Set();
-    for (const entry of recentWhatsAppMessages.values()) {
-      const candidateMessage = entry?.message;
-      const candidateMessageId = serializedMessageId(candidateMessage);
-      if (!candidateMessage || !candidateMessageId || seenMessages.has(candidateMessageId)) continue;
-      seenMessages.add(candidateMessageId);
-      if (resolveGroupChatId(candidateMessage) !== targetGroupId || !isCaptainAcceptance(candidateMessage.body)) continue;
-      const senderPhone = await resolveMessageSenderPhone(candidateMessage).catch(() => null);
-      const sender = senderPhone ? db.prepare("SELECT id FROM users WHERE phone=? LIMIT 1").get(senderPhone) : null;
-      if (!sender || Number(sender.id) !== captainKey) continue;
-      const quotedId = String(candidateMessage.__quotedMessageId || candidateMessage.quotedStanzaID || candidateMessage.quotedMessageId || candidateMessage._data?.quotedStanzaID || candidateMessage._data?.quotedMessageId || candidateMessage._data?.quotedMsgId || serializedMessageId(candidateMessage.__quoted || candidateMessage.quotedMsg || candidateMessage._data?.quotedMsg) || "").trim();
-      const unquotedMatch = !quotedId && findUnquotedAcceptanceCandidate(targetGroupId, senderPhone, Number(candidateMessage.timestamp || 0) * 1000 || Date.now(), UNQUOTED_ACCEPTANCE_WINDOW_MS)?.candidate?.id === candidateKey;
-      if (sourceMessageIdsEqual(quotedId, sourceId) || unquotedMatch) ids.add(candidateMessageId);
-    }
-  }
+  // Delete this exact rejected acceptance only, never its source or a different 'تم'.
+  const ids = new Set([messageId].map((value) => String(value || "").trim()).filter((value) => value && !sourceMessageIdsEqual(value, candidateSourceMessageId)));
   const messageIds = [...ids];
   const results = [];
   for (const acceptanceId of messageIds) {
-    let acceptanceMessage = sourceMessageIdsEqual(acceptanceId, messageId) ? message : null;
+    let acceptanceMessage = message && sourceMessageIdsEqual(serializedMessageId(message), acceptanceId) ? message : null;
     if (!acceptanceMessage) acceptanceMessage = await getWhatsAppMessageByIdVariants(acceptanceId, 5000).catch(() => null);
+    const variants = acceptanceMessage ? messageIdCandidates(acceptanceMessage) : (providedMessageIdCandidates || [acceptanceId]);
     try {
       const result = await deleteWhatsAppMessageForEveryone(acceptanceId, {
         message: acceptanceMessage,
-        messageIdCandidates: acceptanceMessage ? messageIdCandidates(acceptanceMessage) : (Array.isArray(providedMessageIdCandidates) && providedMessageIdCandidates.length ? providedMessageIdCandidates : [acceptanceId]),
-        reason,
-        groupId: targetGroupId,
-        [LOW_BALANCE_ACCEPTANCE_DELETE_PERMIT]: true,
-        policyAction: "low_balance_acceptance",
-        candidateId: candidateKey || null,
-        captainId: captainKey || null,
-        balanceCents,
-        requiredCents,
+        messageIdCandidates: variants.filter((value) => sourceMessageIdsEqual(value, acceptanceId)),
+        reason, groupId: targetGroupId, [LOW_BALANCE_ACCEPTANCE_DELETE_PERMIT]: true,
+        policyAction: "low_balance_acceptance", exactAcceptanceOnly: true,
+        candidateId: candidateKey || null, captainId: captainKey || null, balanceCents, requiredCents,
       });
       results.push({ messageId: acceptanceId, ok: Boolean(result?.ok), result });
     } catch (error) {
@@ -2827,20 +2813,18 @@ async function deleteAcceptanceMessagesForInsufficientBalance({ groupId, message
   const deletedCount = results.filter((entry) => entry.ok).length;
   const deletionResult = { ok: messageIds.length > 0 && deletedCount === messageIds.length, requested: messageIds.length > 0, revoked: deletedCount > 0, paused: false, deletedCount, attemptedCount: messageIds.length, results };
   audit("order.acceptance.messages_deleted_insufficient_balance", "order_candidate", candidateKey, {
-    groupId: targetGroupId,
-    captainId: captainKey || null,
-    messageIds,
-    deletedCount,
-    attemptedCount: messageIds.length,
-    financialMutation: false,
-    groupNotification: false,
+    groupId: targetGroupId, captainId: captainKey || null, messageIds, deletedCount,
+    attemptedCount: messageIds.length, financialMutation: false, groupNotification: false,
   });
-  return { deletionStatus: deletionResult.ok ? "deleted" : deletedCount > 0 ? "partial" : "failed", deletionResult };
+  return { deletionStatus: deletionResult.ok ? "deleted" : "failed", deletionResult };
 }
+
 async function reopenOrderAfterInsufficientBalance({ candidate, requiredCents, deletionStatus, groupNotificationStatus = "not_sent" }) {
   const candidateId = Number(candidate?.id || 0);
-  if (!candidateId || !["deleted", "paused", "partial"].includes(deletionStatus)) {
-    return { status: "not_reopened", reason: "acceptance_message_not_confirmed_deleted", candidateId };
+  if (!candidateId) return { status: "not_reopened", reason: "candidate_missing", candidateId };
+  const current = db.prepare("SELECT * FROM order_candidates WHERE id=?").get(candidateId);
+  if (!current || current.status !== "candidate" || current.pending_message_id || current.final_order_id) {
+    return { status: "not_reopened", reason: "candidate_has_other_acceptance_or_is_final", candidateId };
   }
   const groupNotificationSent = ["sent", "already_sent", "uncertain"].includes(String(groupNotificationStatus || ""));
   updateOrderCandidateLifecycle(candidateId, "candidate_reopened", "insufficient_balance", {
@@ -3863,7 +3847,9 @@ function insufficientBalanceAcceptanceDeletionEnabled() {
 }
 function insufficientBalanceAcceptanceDeletionResponse() {
   const enabled = insufficientBalanceAcceptanceDeletionEnabled();
-  return { enabled, paused: !enabled, ownerOnly: true, financialMutation: false };
+  return { enabled, paused: !enabled, ownerOnly: true, financialMutation: false,
+    scope: "exact_rejected_acceptance_only", notificationMode: "captain_private_only",
+    requireSufficientBalance: true, recheckBeforeFinalConfirmation: true, rejectedAcceptanceReplay: "blocked" };
 }
 const SPECIAL_BOOKING_POLICY_SETTING_KEY = "special_booking_policy_v1";
 function currentSpecialBookingPolicy() {
@@ -7840,8 +7826,15 @@ function registerAcceptance({ groupId, messageId, senderPhone, senderName, candi
   for (const identityValue of [candidate.acceptance_author, candidate.acceptance_author_lid]) {
     if (/@lid$/i.test(serializedWhatsappUserId(identityValue))) persistWhatsappIdentity(identityValue, senderPhone, "accepted_message_sender");
   }
+  const rejected = db.prepare("SELECT acceptance_message_id FROM order_candidate_acceptances WHERE candidate_id=? AND captain_user_id=? AND status='rejected'").all(candidate.id, captain.id);
+  if (rejected.some((row) => sourceMessageIdsEqual(row.acceptance_message_id, messageId))) return { state: "acceptance_rejected", captain, producer };
   const balanceGuard = acceptanceBalanceGuard(candidate, captain);
-  if (!balanceGuard.allowed) return { ...balanceGuard, captain, producer };
+  if (!balanceGuard.allowed) {
+    const rejection = rejectInsufficientBalanceAcceptance({ candidate, messageId, captain, acceptanceMode,
+      balanceCents: balanceGuard.balanceCents, requiredCents: balanceGuard.requiredCents,
+      minimumBalanceCents: walletMinimumBalanceCents(balanceGuard.walletOwner) });
+    return { ...balanceGuard, captain, producer, rejection };
+  }
   const recorded = db.transaction(() => {
     const stamp = now();
     const inserted = db.prepare("INSERT OR IGNORE INTO order_candidate_acceptances(candidate_id,captain_user_id,acceptance_message_id,acceptance_mode,status,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)").run(candidate.id, captain.id, messageId, normalizedAcceptanceMode, stamp, stamp);
@@ -9778,27 +9771,18 @@ async function recoverPendingAcceptanceMessages(groupId) {
       });
       const deletionStatus = guardedDeletion.deletionStatus;
       const deletionResult = guardedDeletion.deletionResult;
-      const correction = await notifyOfficialGroupInsufficientAcceptanceBalance({
-        groupId,
-        sourceMessageId: rowMessageId,
-        messageId: rowMessageId,
-        deletionResult,
-        publicTripNo: unquoted.candidate.public_trip_no,
-        captainName: unquotedResult.captain?.name,
-        captainBalanceAmount: unquotedResult.balanceCents,
-        tripRequiredAmount: unquotedResult.requiredCents,
-        deletionStatus,
+      const correction = await notifyCaptainInsufficientAcceptanceBalance({
+        captain: unquotedResult.captain, sourceMessageId: rowMessageId, publicTripNo: unquoted.candidate.public_trip_no,
+        balanceCents: unquotedResult.balanceCents, requiredCents: unquotedResult.requiredCents,
+        minimumBalanceCents: walletMinimumBalanceCents(unquotedResult.walletOwner), deletionStatus,
       });
-      if (!["sent", "already_sent", "uncertain", "already_in_flight", "pending", "not_confirmed"].includes(correction.status)) {
-        console.warn(`[Order] official-group insufficient-balance notification ${correction.status} message=${orderTraceKey(rowMessageId)}`);
-      }
       const reopened = await reopenOrderAfterInsufficientBalance({
         groupId,
         candidate: unquoted.candidate,
         requiredCents: unquotedResult.requiredCents,
         rejectedCaptainName: unquotedResult.captain?.name,
         deletionStatus,
-        groupNotificationStatus: correction.status,
+        groupNotificationStatus: "not_sent",
       });
       if (reopened.status !== "reopened") {
         console.warn(`[Order] recovery insufficient-balance order reopen ${reopened.status} candidate=${unquoted.candidate.id}`);
@@ -9820,7 +9804,7 @@ async function recoverPendingAcceptanceMessages(groupId) {
       });
       continue;
     }
-    if (!unquotedResult || ["captain_ineligible", "producer_missing_or_same_captain", "not_recorded", "transition_failed"].includes(unquotedResult.state)) {
+    if (!unquotedResult || ["acceptance_rejected", "captain_ineligible", "producer_missing_or_same_captain", "not_recorded", "transition_failed"].includes(unquotedResult.state)) {
       lastAcceptanceRecovery.lastError = `unquoted_${unquotedResult?.state || "no_result"}`;
       continue;
     }
@@ -11270,10 +11254,37 @@ async function reactToCaptainAcceptance(message, messageId, emoji = "👍") {
   return false;
 }
 
+async function rejectPendingAcceptanceAfterBalanceFailure({ candidateId, messageId, result, message = null }) {
+  if (result?.state !== "insufficient_balance") return { state: "not_required" };
+  const candidate = db.prepare("SELECT * FROM order_candidates WHERE id=?").get(candidateId);
+  if (!candidate) return { state: "stale" };
+  const rejection = rejectInsufficientBalanceAcceptance({ candidate, messageId, captain: result.captain,
+    balanceCents: result.balanceCents, requiredCents: result.requiredCents,
+    minimumBalanceCents: result.minimumBalanceCents });
+  if (rejection.state !== "rejected") return rejection;
+  audit("order.acceptance_rejected_insufficient_balance", "order_candidate", candidateId, {
+    acceptanceMessageId: messageId, captainId: result.captain?.id, balanceCents: result.balanceCents,
+    requiredCents: result.requiredCents, projectedBalanceCents: result.projectedBalanceCents,
+    phase: "final_confirmation", messageDeletionRequested: true, financialMutation: false,
+  });
+  const guardedDeletion = await deleteAcceptanceMessagesForInsufficientBalance({ groupId: candidate.group_id,
+    messageId, message, reason: "insufficient_balance_acceptance", candidateId,
+    captainId: result.captain?.id, candidateSourceMessageId: candidate.source_message_id,
+    balanceCents: result.balanceCents, requiredCents: result.requiredCents });
+  const notice = await notifyCaptainInsufficientAcceptanceBalance({ captain: result.captain,
+    sourceMessageId: messageId, publicTripNo: candidate.public_trip_no,
+    balanceCents: result.balanceCents, requiredCents: result.requiredCents,
+    minimumBalanceCents: result.minimumBalanceCents, deletionStatus: guardedDeletion.deletionStatus });
+  await reopenOrderAfterInsufficientBalance({ candidate, requiredCents: result.requiredCents,
+    deletionStatus: guardedDeletion.deletionStatus, groupNotificationStatus: "not_sent" });
+  return { state: "rejected", deletionStatus: guardedDeletion.deletionStatus, notificationStatus: notice.status, financialMutation: false };
+}
+
 async function approveBotOwnedAcceptance({ groupId, message, candidateId, acceptanceMessageId }) {
   // A booking published by the bot is approved by the bot itself. The app/dashboard
   // is only an observer here; settlement remains atomic and idempotent in the DB.
   const result = settlePendingOrder(candidateId, acceptanceMessageId, connectedBotPhone());
+  if (result.state === "insufficient_balance") await rejectPendingAcceptanceAfterBalanceFailure({ candidateId, messageId: acceptanceMessageId, result, message });
   if (result.state === "accepted") {
     const confirmationDetails = {
       orderNo: result.order?.order_no, orderId: result.order?.id, executorName: result.captain?.name, downloaderName: result.producer?.name, priceCents: result.order?.price_cents, origin: result.order?.origin, destination: result.order?.destination, tripTime: result.order?.trip_time,
@@ -11656,27 +11667,18 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
     });
     const deletionStatus = guardedDeletion.deletionStatus;
     const deletionResult = guardedDeletion.deletionResult;
-    const correction = await notifyOfficialGroupInsufficientAcceptanceBalance({
-      groupId,
-      sourceMessageId: messageId,
-      messageId,
-      deletionResult,
-      publicTripNo: candidate.public_trip_no,
-      captainName: acceptanceResult.captain?.name,
-      captainBalanceAmount: acceptanceResult.balanceCents,
-      tripRequiredAmount: acceptanceResult.requiredCents,
-      deletionStatus,
+    const correction = await notifyCaptainInsufficientAcceptanceBalance({
+      captain: acceptanceResult.captain, sourceMessageId: messageId, publicTripNo: candidate.public_trip_no,
+      balanceCents: acceptanceResult.balanceCents, requiredCents: acceptanceResult.requiredCents,
+      minimumBalanceCents: walletMinimumBalanceCents(acceptanceResult.walletOwner), deletionStatus,
     });
-    if (!["sent", "already_sent", "uncertain", "already_in_flight", "pending", "not_confirmed"].includes(correction.status)) {
-      console.warn(`[Order] official-group insufficient-balance notification ${correction.status} message=${orderTraceKey(messageId)}`);
-    }
     const reopened = await reopenOrderAfterInsufficientBalance({
       groupId,
       candidate,
       requiredCents: acceptanceResult.requiredCents,
       rejectedCaptainName: acceptanceResult.captain?.name,
       deletionStatus,
-      groupNotificationStatus: correction.status,
+      groupNotificationStatus: "not_sent",
     });
     if (reopened.status !== "reopened") {
       console.warn(`[Order] insufficient-balance order reopen ${reopened.status} candidate=${candidate.id}`);
@@ -11706,7 +11708,7 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
       senderKey: orderTraceKey(senderPhone),
     });
   }
-  if (["captain_ineligible", "producer_missing_or_same_captain", "not_recorded", "transition_failed"].includes(acceptanceResult.state)) {
+  if (["acceptance_rejected", "captain_ineligible", "producer_missing_or_same_captain", "not_recorded", "transition_failed"].includes(acceptanceResult.state)) {
     logOrderTrace(`acceptance_${acceptanceResult.state}`, {
       groupKey: orderTraceKey(groupId),
       acceptanceKey: orderTraceKey(messageId),
@@ -12389,6 +12391,7 @@ function settleHistoricalConfirmedOrder({ orderId, captainId, acceptedMessageId,
     const current = db.prepare("SELECT * FROM orders WHERE id=?").get(orderId);
     const captain = db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND account_status='active' AND (role='captain' OR is_bot=1)").get(captainId);
     if (!current || !captain) return { state: "unlinked" };
+    if (isRejectedAcceptanceMessage(current.group_id, acceptedMessageId, captain.id)) return { state: "acceptance_rejected", order: current, captain, financialMutation: false };
     if (current.archive_state === "archived" && !allowArchivedRestore) return { state: "archived", order: current, captain };
     const existingSettlement = db.prepare("SELECT id,status FROM order_settlements WHERE order_id=? LIMIT 1").get(orderId);
     if (existingSettlement && existingSettlement.status === "applied") return { state: "already_settled", order: current, captain };
@@ -12735,10 +12738,11 @@ async function inspectConfirmedRecoveryMessage(acceptance, messages, groupId) {
     : Boolean(producer && isValidJordanPhone(producerPhone) && recoveryPhoneMatches(producer.phone, producerPhone));
   const captainIdentityResolved = Boolean(captain && isValidJordanPhone(captainPhone) && recoveryPhoneMatches(captain.phone, captainPhone));
   const phoneIdentityResolved = Boolean(producerIdentityResolved && captainIdentityResolved);
-  const match = Boolean(phoneIdentityResolved && authorizedThumb);
+  const rejectedAcceptance = captain && isRejectedAcceptanceMessage(groupId, acceptanceMessageId, captain.id);
+  const match = Boolean(phoneIdentityResolved && authorizedThumb && !rejectedAcceptance);
   return {
     match,
-    reason: match ? "confirmed" : (!phoneIdentityResolved ? "phone_identity_unresolved" : !authorizedThumb ? "missing_authorized_thumb_reaction" : "identity_unresolved"),
+    reason: rejectedAcceptance ? "acceptance_rejected" : match ? "confirmed" : (!phoneIdentityResolved ? "phone_identity_unresolved" : !authorizedThumb ? "missing_authorized_thumb_reaction" : "identity_unresolved"),
     acceptanceMessageId,
     orderMessageId,
     acceptedAt: new Date(acceptanceTimestamp * 1000 || Date.now()).toISOString(),
@@ -13183,6 +13187,10 @@ async function handleMessageReactionUnlocked(reaction) {
   }
   const settlementConfirmerPhone = voiceBooking ? phoneWithCountry(producer.phone) : phoneWithCountry(acceptanceCaptain.phone);
   const result = settlePendingOrder(pending.candidate_id, pending.acceptance_message_id, settlementConfirmerPhone, { approvalReactionUserId: voiceBooking ? approvingProducer.id : approvingCaptain.id });
+  if (result.state === "insufficient_balance") {
+    await rejectPendingAcceptanceAfterBalanceFailure({ candidateId: pending.candidate_id, messageId: pending.acceptance_message_id, result });
+    return;
+  }
   if (result.state !== "accepted") {
     const blockedStage = result.state === "debt_limit" ? "debt_limit" : result.state === "archived" ? "archived" : "awaiting_authorized_thumb";
     updateOrderCandidateLifecycle(pending.candidate_id, blockedStage, result.state, { acceptanceMessageId: pending.acceptance_message_id });
@@ -19669,7 +19677,9 @@ function lowBalanceAcceptanceDeletePermitValid(context, groupId) {
     && Number.isSafeInteger(captainId) && captainId > 0
     && typeof balanceCents === "number" && Number.isFinite(balanceCents)
     && typeof requiredCents === "number" && Number.isFinite(requiredCents)
-    && requiredCents > balanceCents;
+    && Number.isSafeInteger(balanceCents) && Number.isSafeInteger(requiredCents)
+    && requiredCents > 0
+    && requiredCents > Math.max(0, balanceCents - captainWalletMinimumBalanceCents());
 }
 function generalUnapprovedMessageDeletePermitValid(context, groupId) {
   const configuredGroupId = String(configuredRuntimeGroupId() || "").trim();
@@ -19733,7 +19743,9 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
   let deleteAttempted = false;
   let deleteStartedAtMs = 0;
   const persistedReceipt = getPersistedWhatsAppMessageReceipt(messageId);
+  const exactAcceptanceOnly = context.exactAcceptanceOnly === true || context.policyAction === "low_balance_acceptance";
   let originalMessage = context.message || getCachedIncomingWhatsAppMessage(messageId);
+  if (exactAcceptanceOnly && originalMessage && !sourceMessageIdsEqual(serializedMessageId(originalMessage), messageId)) originalMessage = null;
   // Incoming LID events can carry a stale/plain wrapper whose delete() method
   // does not address the canonical WhatsApp message. Refresh by all known ID
   // variants first so the direct revoke path operates on the live WWebJS object.
@@ -19743,7 +19755,7 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
   ].flatMap((value) => messageIdLookupVariants(value)))];
   for (const refreshId of refreshIds) {
     const refreshedMessage = await getWhatsAppMessageByIdVariants(refreshId, 5000);
-    if (refreshedMessage) {
+    if (refreshedMessage && (!exactAcceptanceOnly || sourceMessageIdsEqual(serializedMessageId(refreshedMessage), messageId))) {
       originalMessage = refreshedMessage;
       console.log(`[WhatsApp][MessageDelete] canonical_message_refreshed message=${deletionKey} lookup=${orderTraceKey(refreshId)}`);
       break;
@@ -19814,7 +19826,7 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
         return candidate && candidateId && sourceMessageIdsEqual(candidateId, messageId);
       });
       let liveCandidates = exactCandidates;
-      if (!liveCandidates.length && String(originalMessage.body || originalMessage.text || "").trim() === "تم") {
+      if (!exactAcceptanceOnly && !liveCandidates.length && String(originalMessage.body || originalMessage.text || "").trim() === "تم") {
         const originalTimestamp = Number(originalMessage.timestamp || originalMessage.t || 0);
         const fallbackCandidates = historyMessages.filter((candidate) => {
           const body = String(candidate?.body || candidate?.text || "").trim();
@@ -19882,7 +19894,7 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
         const sameSender = resolvedSearchSender && resolvedCandidateSender
           ? phoneWithCountry(resolvedSearchSender) === phoneWithCountry(resolvedCandidateSender)
           : !searchSender || !candidateSender || searchSender === candidateSender;
-        if (sameSender) searchCandidates.push(candidate);
+        if (sameSender && (!exactAcceptanceOnly || sourceMessageIdsEqual(serializedMessageId(candidate), messageId))) searchCandidates.push(candidate);
       }
       console.log(`[WhatsApp][MessageDelete] search_sender_normalized message=${deletionKey} sourceResolved=${Boolean(resolvedSearchSender)} candidates=${searchCandidates.length}`);
       if (searchCandidates.length === 1) {
@@ -19926,7 +19938,8 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
     let liveMessage = null;
     for (const requestedMessageId of requestedMessageIds) {
       liveMessage = await getWhatsAppMessageByIdVariants(requestedMessageId, 5000);
-      if (liveMessage) break;
+      if (liveMessage && (!exactAcceptanceOnly || sourceMessageIdsEqual(serializedMessageId(liveMessage), messageId))) break;
+      liveMessage = null;
     }
     const liveMessageId = serializedMessageId(liveMessage);
     const lookupIds = [...new Set([
@@ -22097,9 +22110,10 @@ app.post("/api/admin/unconfirmed-bookings/candidate/:id/confirm", requireAdmin, 
       ? { adminApproval: true }
       : { approvalReactionUserId: botCompanyProducer ? null : producer.id };
     const result = settlePendingOrder(candidate.id, acceptance.acceptance_message_id, confirmerPhone, settlementApproval);
+    if (result.state === "insufficient_balance") await rejectPendingAcceptanceAfterBalanceFailure({ candidateId: candidate.id, messageId: acceptance.acceptance_message_id, result, message: acceptanceMessage });
     if (result.state !== "accepted") {
       const status = result.state === "unauthorized" ? 403 : ["insufficient_balance", "stale", "already_registered", "already_settled"].includes(result.state) ? 409 : 422;
-      return res.status(status).json({ success: false, state: result.state, mutation: "none", financialMutation: false, evidence: { candidateId, sourceMessageId: candidate.source_message_id, acceptanceMessageId: acceptance.acceptance_message_id } });
+      return res.status(status).json({ success: false, state: result.state, mutation: result.state === "insufficient_balance" ? "acceptance_rejected" : "none", financialMutation: false, evidence: { candidateId, sourceMessageId: candidate.source_message_id, acceptanceMessageId: acceptance.acceptance_message_id } });
     }
     const confirmationDetails = {
       orderId: result.order?.id,

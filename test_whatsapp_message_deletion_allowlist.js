@@ -26,6 +26,7 @@ const permitSource = server.slice(permitStart, permitEnd);
 const permitSymbol = Symbol("test_low_balance_permit");
 const sandbox = {
   LOW_BALANCE_ACCEPTANCE_DELETE_PERMIT: permitSymbol,
+  captainWalletMinimumBalanceCents: () => 100,
   configuredRuntimeGroupId: () => "official-test@g.us",
   isConfiguredGroup: (groupId) => groupId === "official-test@g.us",
 };
@@ -44,8 +45,8 @@ assert.equal(sandbox.validatePermit({ ...valid, [permitSymbol]: false }, "offici
 assert.equal(sandbox.validatePermit({ ...valid, reason: "unapproved_general_message" }, "official-test@g.us"), false);
 assert.equal(sandbox.validatePermit({ ...valid, candidateId: 0 }, "official-test@g.us"), false);
 assert.equal(sandbox.validatePermit({ ...valid, captainId: 0 }, "official-test@g.us"), false);
-assert.equal(sandbox.validatePermit({ ...valid, balanceCents: 160 }, "official-test@g.us"), false);
-assert.equal(sandbox.validatePermit({ ...valid, requiredCents: 100 }, "official-test@g.us"), false);
+assert.equal(sandbox.validatePermit({ ...valid, balanceCents: 260 }, "official-test@g.us"), false);
+assert.equal(sandbox.validatePermit({ ...valid, balanceCents: 200, requiredCents: 100 }, "official-test@g.us"), false);
 assert.equal(sandbox.validatePermit(valid, "other-group@g.us"), false);
 
 const deletionStart = server.indexOf("async function deleteWhatsAppMessageForEveryone(messageId, context = {})");

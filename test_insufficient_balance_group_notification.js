@@ -46,11 +46,12 @@ assert.ok(recoveryStart >= 0 && recoveryEnd > recoveryStart, "recovery branch ex
 assert.ok(incomingStart >= 0 && incomingEnd > incomingStart, "incoming branch exists");
 for (const [label, branch] of [["recovery", server.slice(recoveryStart, recoveryEnd)], ["incoming", server.slice(incomingStart, incomingEnd)]]) {
   assert.match(branch, /await deleteAcceptanceMessagesForInsufficientBalance\(/, `${label} keeps bounded deletion`);
-  assert.match(branch, /await notifyOfficialGroupInsufficientAcceptanceBalance\(/, `${label} uses group helper`);
+  assert.match(branch, /await notifyCaptainInsufficientAcceptanceBalance\(/, `${label} uses the required private notice`);
+  assert.match(branch, /minimumBalanceCents/, `${label} passes the current reserve floor`);
+  assert.doesNotMatch(branch, /notifyOfficialGroupInsufficientAcceptanceBalance/, `${label} does not send a group notice`);
   assert.match(branch, /await reopenOrderAfterInsufficientBalance\(/, `${label} keeps reopen`);
-  assert.doesNotMatch(branch, /notifyCaptainInsufficientAcceptanceBalance|notificationStatus|captain notification/, `${label} has no private notice call or log`);
 }
-assert.equal((server.match(/notifyCaptainInsufficientAcceptanceBalance/g) || []).length, 1, "private helper definition remains but has no callsites");
+assert.ok((server.match(/notifyCaptainInsufficientAcceptanceBalance/g) || []).length >= 3, "private helper is defined and used by live/recovery paths");
 const retryStart = server.indexOf("async function retryCaptainStatusNotifications");
 const retryEnd = server.indexOf("function startCaptainStatusNotificationRetryScheduler", retryStart);
 assert.ok(retryStart >= 0 && retryEnd > retryStart, "existing generic retry helper exists");
@@ -262,4 +263,4 @@ test("uncertain timeout remains uncertain and persisted attempted rows never ret
   }
 });
 
-console.log("insufficient-balance group notice: strict evidence, group-only target, atomic receipt, and no private callsites verified");
+console.log("insufficient-balance group helper: strict evidence, group-only target, atomic receipt, and isolated legacy coverage verified");

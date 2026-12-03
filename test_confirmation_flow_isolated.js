@@ -133,6 +133,7 @@ const context = {
   isConfiguredGroup: (groupId) => groupId === "test-group@g.us",
   isBlockedPhone: () => false,
   isProtectedOwnerIdentity: (phone) => String(phone) === "962771111111",
+  persistWhatsappIdentity: () => {},
   phoneWithCountry: (value) => String(value),
   isBotReactionSender,
   serializedWhatsappUserId: (value) => {
@@ -169,6 +170,7 @@ const context = {
   walletMinimumBalanceCents: (owner) => owner?.role === "captain" && Number(owner.is_bot) !== 1 ? Math.max(CAPTAIN_WALLET_RESERVE_CENTS, -300) : -300,
   isBotPhone: () => false,
   ensureCaptainUser: () => users[3],
+  rejectInsufficientBalanceAcceptance: () => ({ state: "rejected", financialMutation: false }),
   findEquivalentOrder: () => null,
   notifyPendingBookingApproval: () => {},
   evaluateBalance,

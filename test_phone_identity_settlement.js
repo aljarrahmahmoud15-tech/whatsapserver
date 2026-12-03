@@ -13,7 +13,8 @@ assert.match(flow, /recoveryPhoneMatches\(producer\.phone, producerPhone\)/, 'ي
 assert.match(flow, /recoveryPhoneMatches\(captain\.phone, captainPhone\)/, 'يطابق المنفذ بالهاتف');
 assert.match(flow, /const producerIdentityResolved = botProducer/, 'يعالج حساب الشركة عند كون رسالة السعر من البوت');
 assert.match(flow, /recoveryPhoneMatches\(producerPhone, botPhone\)/, 'يثبت هوية رسالة البوت عبر رقم الاتصال التشغيلي');
-assert.match(flow, /const match = Boolean\(phoneIdentityResolved && authorizedThumb\)/, 'التثبيت يتطلب هوية هاتفية وتفاعلًا مصرحًا');
+assert.match(flow, /const match = Boolean\(phoneIdentityResolved && authorizedThumb && !rejectedAcceptance\)/, 'التثبيت يتطلب هوية هاتفية وتفاعلًا مصرحًا وقبولًا غير مرفوض');
+assert.match(flow, /const rejectedAcceptance = captain && isRejectedAcceptanceMessage\(groupId, acceptanceMessageId, captain\.id\)/, 'القبول المرفوض يبقى محميًا من إعادة التثبيت');
 assert.doesNotMatch(flow, /producer\.name\s*===|captain\.name\s*===|producerName.*captainName/, 'لا يعتمد على الاسم للمطابقة');
 
 console.log('phone-only order settlement identity guard verified');

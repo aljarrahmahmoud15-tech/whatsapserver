@@ -55,9 +55,10 @@ assert.match(server, /existingSettlement\?\.status === "applied"/);
 assert.match(server, /void sendFinalBookingConfirmation\(groupId, confirmationDetails, \{ deliveryMode: "direct" \}\)/);
 
 const previewStart = server.indexOf('app.post("/api/admin/group/confirmed-preview"');
-const previewEnd = server.indexOf('\napp.post(', previewStart + 1);
+const previewEnd = server.indexOf('\n});', previewStart + 1) + '\n});'.length;
 const previewRoute = server.slice(previewStart, previewEnd);
 assert.ok(previewStart >= 0 && previewEnd > previewStart);
+assert.ok(previewRoute.endsWith('\n});'), 'preview slice ends at its own route boundary');
 assert.doesNotMatch(previewRoute, /settlePendingOrder|sendFinalBookingConfirmation|wallet/i, 'preview remains strictly read-only');
 assert.match(previewRoute, /mutation: "none"/);
 
