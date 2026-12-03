@@ -49,4 +49,6 @@ assert.ok(server.includes('app.post("/api/admin/storage/prune", requireAdmin'), 
 assert.ok(server.includes('PRUNE_OLD_BACKUPS'), 'pruning requires an explicit confirmation token');
 assert.ok(server.includes('app.get("/api/admin/backups/verify", requireAdmin'), 'a snapshot can be verified without downloading gigabytes');
 assert.ok(!server.includes('prepare("PRAGMA quick_check")'), 'verification never blocks the event loop with a full scan');
+assert.ok(server.includes('function cleanupTransientBackupFiles()'), 'stale temporary snapshots are cleaned on start');
+assert.ok(server.includes('const forced = forcePatterns.some((pattern) => entry.name.startsWith(pattern));'), 'explicit prune patterns ignore file age');
 console.log('Backup automation, readiness alerts and patched dependencies: PASS');

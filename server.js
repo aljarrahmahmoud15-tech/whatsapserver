@@ -23161,7 +23161,24 @@ function runAuthBackup(reason = "scheduled") {
     return null;
   }
 }
+function cleanupTransientBackupFiles() {
+  try {
+    if (!fs.existsSync(BACKUP_DIR)) return 0;
+    let removed = 0;
+    for (const entry of fs.readdirSync(BACKUP_DIR, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^(tmp|verify)-.*\.sqlite(-journal|-shm|-wal)?$/.test(entry.name)) continue;
+      fs.rmSync(path.join(BACKUP_DIR, entry.name), { force: true });
+      removed += 1;
+    }
+    if (removed) console.log(`[Backup] removed ${removed} stale temporary snapshot files`);
+    return removed;
+  } catch (error) {
+    console.error("[Backup] transient cleanup failed:", error.message);
+    return 0;
+  }
+}
 function startBackupScheduler() {
+  cleanupTransientBackupFiles();
   if (!BACKUP_AUTOMATION_ENABLED) {
     console.log("[Backup] automation disabled by BACKUP_AUTOMATION_ENABLED=false");
     return;
@@ -23209,6 +23226,9 @@ app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
   if (confirmation !== "PRUNE_OLD_BACKUPS") return res.status(400).json({ success: false, error: "يلزم تأكيد PRUNE_OLD_BACKUPS" });
   const keepDays = Math.max(1, Number(req.body && req.body.keepDays || 3));
   const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000;
+  const forcePatterns = Array.isArray(req.body && req.body.deletePatterns)
+    ? req.body.deletePatterns.map((value) => String(value)).filter((value) => value && value.length <= 40)
+    : [];
   const before = storageSnapshot();
   let removed = 0;
   let freedBytes = 0;
@@ -23220,7 +23240,8 @@ app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
       if (!entry.isFile()) continue;
       const full = path.join(BACKUP_DIR, entry.name);
       const stat = fs.statSync(full);
-      if (stat.mtimeMs < cutoff) candidates.push({ name: entry.name, full, size: stat.size, mtime: stat.mtimeMs });
+      const forced = forcePatterns.some((pattern) => entry.name.startsWith(pattern));
+      if (forced || stat.mtimeMs < cutoff) candidates.push({ name: entry.name, full, size: stat.size, mtime: stat.mtimeMs });
     }
     const newest = new Map();
     for (const entry of entries) {
@@ -23229,9 +23250,6 @@ app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
       const stat = fs.statSync(path.join(BACKUP_DIR, entry.name));
       if (!newest.has(key) || stat.mtimeMs > newest.get(key).mtimeMs) newest.set(key, { name: entry.name, mtime: stat.mtimeMs });
     }
-    const forcePatterns = Array.isArray(req.body && req.body.deletePatterns)
-      ? req.body.deletePatterns.map((value) => String(value)).filter((value) => value && value.length <= 40)
-      : [];
     for (const item of candidates) {
       const forced = forcePatterns.some((pattern) => item.name.startsWith(pattern));
       if (!forced && [...newest.values()].some((entry) => entry.name === item.name)) continue;
