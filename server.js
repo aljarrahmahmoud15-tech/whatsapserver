@@ -15639,6 +15639,7 @@ app.get("/api/admin/group/link-state", requireAdmin, async (req, res) => {
   const ready = Boolean(client && isReady);
   let groupName = storedName || null;
   let inviteCode = null;
+  let inviteUrl = null;
   let liveNameRead = false;
   if (ready) {
     try {
@@ -15646,6 +15647,13 @@ app.get("/api/admin/group/link-state", requireAdmin, async (req, res) => {
       if (chat?.name && String(chat.name).trim()) { groupName = String(chat.name).trim(); liveNameRead = true; }
       if (chat && typeof chat.getInviteCode === "function") inviteCode = await withTimeout(chat.getInviteCode(), 20000, null);
     } catch (_) { /* read-only best effort; configuration is never touched here */ }
+  }
+  if (!inviteCode) {
+    const storedInviteUrl = normalizeOfficialGroupInviteUrl(getSetting(OFFICIAL_GROUP_INVITE_SETTING_KEY, ""));
+    if (storedInviteUrl) {
+      inviteUrl = storedInviteUrl;
+      inviteCode = storedInviteUrl.split("/").pop();
+    }
   }
   res.setHeader("Cache-Control", "no-store, max-age=0");
   return res.json({
@@ -15657,7 +15665,7 @@ app.get("/api/admin/group/link-state", requireAdmin, async (req, res) => {
     groupName,
     liveNameRead,
     inviteCode: inviteCode ? String(inviteCode).trim() : null,
-    inviteUrl: inviteCode ? `https://chat.whatsapp.com/${String(inviteCode).trim()}` : null,
+    inviteUrl: inviteUrl || (inviteCode ? `https://chat.whatsapp.com/${String(inviteCode).trim()}` : null),
     ready,
     generatedAt: now(),
   });
