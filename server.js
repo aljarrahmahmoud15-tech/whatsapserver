@@ -7248,6 +7248,56 @@ function applyManualWeeklyCaptainCharges(stamp = now(), { scheduled = false, sch
     appliedSilentCount: applied.filter((row) => row.tier === "silent").length,
     totalCents: applied.reduce((sum, row) => sum + Number(row.amountCents || 0), 0) };
 }
+function ownerFlatChargeEligibleCaptains() {
+  return db.prepare(`SELECT id,phone,name,wallet_cents,active,account_status,created_at
+    FROM users
+    WHERE role='captain' AND is_bot=0 AND active=1 AND account_status='active'
+      AND archived_at IS NULL AND wallet_cents>=?
+    ORDER BY id`).all(CAPTAIN_SUBSCRIPTION_CENTS)
+    .filter((captain) => !isOfficialGroupAdminPhone(captain.phone));
+}
+function applyOwnerFlatWeeklyCaptainCharges(stamp = now()) {
+  const period = currentCaptainSubscriptionPeriod(stamp);
+  if (!period) return { status: "before_start", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
+  if (typeof WHATSAPP_GROUP_ID !== "undefined" && WHATSAPP_GROUP_ID && !officialGroupAdminSnapshotReady()) {
+    return { status: "deferred_group_admin_snapshot", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
+  }
+  const candidates = ownerFlatChargeEligibleCaptains();
+  const applied = [];
+  const skipped = [];
+  for (const captain of candidates) {
+    const reference = `FLAT1-${period.start.slice(0, 10)}-${captain.id}`;
+    try {
+      const result = db.transaction(() => {
+        const existing = db.prepare("SELECT id,status,amount_cents FROM captain_subscription_charges WHERE user_id=? AND period_start=? LIMIT 1").get(captain.id, period.start);
+        if (existing) return { state: "already_recorded", chargeId: existing.id, status: existing.status };
+        const current = db.prepare("SELECT id,phone,name,wallet_cents FROM users WHERE id=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active' AND archived_at IS NULL").get(captain.id);
+        if (!current) return { state: "ineligible" };
+        if (isOfficialGroupAdminPhone(current.phone)) return { state: "admin_excluded" };
+        const balance = Number(current.wallet_cents) || 0;
+        if (balance < CAPTAIN_SUBSCRIPTION_CENTS) return { state: "insufficient_balance", balanceCents: balance };
+        const nextBalance = balance - CAPTAIN_SUBSCRIPTION_CENTS;
+        const updated = db.prepare("UPDATE users SET wallet_cents=?,updated_at=? WHERE id=? AND role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND wallet_cents=?").run(nextBalance, stamp, captain.id, balance);
+        if (!updated.changes) throw new Error("تغيّر رصيد الكابتن أثناء الخصم");
+        const details = { periodStart: period.start, periodEnd: period.end, amountCents: CAPTAIN_SUBSCRIPTION_CENTS, ownerFlatCharge: true, scope: "all_system_captains", manual: true, adminsExcluded: true };
+        const ledger = db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)")
+          .run(captain.id, "subscription_fee", -CAPTAIN_SUBSCRIPTION_CENTS, nextBalance, reference, "خصم أسبوعي موحد بقرار المالك — 1.00 د.أ لكل كابتن لديه رصيد", stamp, JSON.stringify(details), reference);
+        const charge = db.prepare("INSERT INTO captain_subscription_charges(user_id,period_start,period_end,amount_cents,status,ledger_id,reference,created_at,applied_at,details_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
+          .run(captain.id, period.start, period.end, CAPTAIN_SUBSCRIPTION_CENTS, "applied", ledger.lastInsertRowid, reference, stamp, stamp, JSON.stringify(details));
+        audit("captain.subscription.flat_owner_charged", "user", captain.id, { phone: current.phone, amountCents: CAPTAIN_SUBSCRIPTION_CENTS, balanceBeforeCents: balance, balanceAfterCents: nextBalance, periodStart: period.start, periodEnd: period.end, reference, ownerFlatCharge: true, scope: "all_system_captains", adminsExcluded: true }, null);
+        return { state: "applied", chargeId: charge.lastInsertRowid, ledgerId: ledger.lastInsertRowid, amountCents: CAPTAIN_SUBSCRIPTION_CENTS, balanceBeforeCents: balance, balanceAfterCents: nextBalance };
+      })();
+      if (result.state === "applied") applied.push({ ...captain, ...result, reference });
+      else skipped.push({ ...captain, ...result, reference });
+    } catch (error) {
+      console.error(`[Subscription] owner flat charge failed for captain ${captain.id}:`, error.message);
+      skipped.push({ ...captain, state: "error", reference, error: error.message });
+    }
+  }
+  return { status: "completed", period, chargeDate: ammanDateKey(stamp), amountCents: CAPTAIN_SUBSCRIPTION_CENTS,
+    scope: "all_system_captains", adminsExcluded: true, applied, skipped, eligibleCount: applied.length,
+    totalCents: applied.reduce((sum, row) => sum + Number(row.amountCents || 0), 0) };
+}
 function collectPendingWeeklyCaptainCharges(stamp = now()) {
   const period = currentCaptainSubscriptionPeriod(stamp);
   if (!period) return { status: "before_start", applied: [], skipped: [], eligibleCount: 0, totalCents: 0 };
@@ -22690,6 +22740,36 @@ app.post("/api/admin/captain-subscriptions/execute", requireBotWalletOwner, asyn
   const result = applyManualWeeklyCaptainCharges(stamp);
   audit("captain.subscription.manual_run", "system", "captains", { period: result.period || null, appliedCount: result.applied?.length || 0, appliedActiveCount: result.appliedActiveCount || 0, appliedSilentCount: result.appliedSilentCount || 0, totalCents: result.totalCents || 0, skippedCount: result.skipped?.length || 0, manualOnly: true });
   res.json({ success: true, manualOnly: true, automaticDeductions: weeklySubscriptionScheduler.config().enabled, ...result, appliedCount: result.applied?.length || 0, skippedCount: result.skipped?.length || 0 });
+});
+app.get("/api/admin/captain-subscriptions/flat-preview", requireBotWalletOwner, adminReadLimiter, (req, res) => {
+  const stamp = now();
+  const period = currentCaptainSubscriptionPeriod(stamp);
+  if (!period) return res.json({ success: true, mutation: "none", period: null, amountCents: CAPTAIN_SUBSCRIPTION_CENTS, eligibleCount: 0, totalCents: 0, captains: [] });
+  const candidates = ownerFlatChargeEligibleCaptains();
+  const existing = db.prepare("SELECT user_id,status,amount_cents FROM captain_subscription_charges WHERE period_start=?").all(period.start);
+  const charged = new Set(existing.map((row) => Number(row.user_id)));
+  const pending = candidates.filter((captain) => !charged.has(Number(captain.id)));
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, mutation: "none", period, amountCents: CAPTAIN_SUBSCRIPTION_CENTS,
+    scope: "all_system_captains", adminsExcluded: true, adminsSnapshotReady: officialGroupAdminSnapshotReady(),
+    eligibleCount: pending.length, alreadyChargedCount: candidates.length - pending.length,
+    totalCents: pending.length * CAPTAIN_SUBSCRIPTION_CENTS,
+    captains: pending.map((captain) => ({ id: captain.id, name: captainDisplayName(captain.name || captain.registration_name), phone: captain.phone,
+      balance: money(captain.wallet_cents), balanceCents: captain.wallet_cents,
+      balanceAfterCharge: money(Number(captain.wallet_cents) - CAPTAIN_SUBSCRIPTION_CENTS) })) });
+});
+app.post("/api/admin/captain-subscriptions/flat-execute", requireBotWalletOwner, async (req, res) => {
+  if (String(req.body?.confirmation || "") !== "APPLY_FLAT_ONE_DINAR_TO_ALL_CAPTAINS") return res.status(400).json({ error: "التأكيد APPLY_FLAT_ONE_DINAR_TO_ALL_CAPTAINS مطلوب" });
+  try {
+    if (client && isReady && WHATSAPP_GROUP_ID) {
+      const snapshot = await readGroupSnapshot(WHATSAPP_GROUP_ID);
+      if (snapshot) updateOfficialGroupAdminSnapshot(WHATSAPP_GROUP_ID, snapshot);
+    }
+  } catch (_) {}
+  if (!officialGroupAdminSnapshotReady()) return res.status(503).json({ success: false, financialMutation: false, status: "deferred_group_admin_snapshot" });
+  const result = applyOwnerFlatWeeklyCaptainCharges(now());
+  audit("captain.subscription.flat_owner_run", "system", "captains", { period: result.period || null, appliedCount: result.applied?.length || 0, totalCents: result.totalCents || 0, skippedCount: result.skipped?.length || 0, scope: "all_system_captains", adminsExcluded: true, manualOnly: true });
+  res.json({ success: true, manualOnly: true, automaticDeductions: false, ...result, appliedCount: result.applied?.length || 0, skippedCount: result.skipped?.length || 0 });
 });
 app.get("/api/admin/captain-subscriptions/pending-preview", requireBotWalletOwner, adminReadLimiter, (req, res) => {
   const period = currentCaptainSubscriptionPeriod();
