@@ -1040,7 +1040,7 @@ function applyStaticCacheHeaders(res, filePath) {
 }
 app.get("/staff.html", (req, res, next) => {
   try {
-    const staffAccounts = db.prepare("SELECT COUNT(*) AS count FROM users WHERE role='staff'").get();
+    const staffAccounts = db.prepare("SELECT COUNT(*) AS count FROM staff_accounts WHERE active=1").get();
     if (!staffAccounts || !staffAccounts.count) return sendPrimaryPanel(res);
   } catch (error) {
     return next();

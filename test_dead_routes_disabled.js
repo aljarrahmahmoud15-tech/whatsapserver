@@ -22,7 +22,7 @@ assert.ok(!server.includes('sendFile(path.join(__dirname, "public", "special-boo
 
 // The staff portal only exists while staff accounts exist.
 assert.ok(server.includes('app.get("/staff.html"'), 'staff portal route exists');
-assert.match(server, /SELECT COUNT\(\*\) AS count FROM users WHERE role='staff'/);
+assert.match(server, /SELECT COUNT\(\*\) AS count FROM staff_accounts WHERE active=1/);
 assert.ok(server.indexOf('app.get("/staff.html"') > 0);
 
 // The pairing-code endpoint is no longer public.
