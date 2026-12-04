@@ -9,5 +9,5 @@ assert.match(server, /رمز البطاقة ومفتاح منع التكرار �
 assert.match(captain, /redeem-card/);
 assert.match(captain, /تفعيل البطاقة وإضافة الرصيد/);
 assert.doesNotMatch(captain, /لا توجد بطاقات شحن أو تفعيل ذاتي/);
-assert.match(captain, /إرسال إشعار الموافقة إلى الإدارة/);
+assert.match(captain, /إرسال طلب بطاقة الشحن إلى الإدارة/);
 console.log('owner-only top-up policy guardrails verified');
