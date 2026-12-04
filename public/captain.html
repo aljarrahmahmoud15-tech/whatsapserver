@@ -63,6 +63,42 @@
 .account-badge{margin-inline-start:.4rem;padding:.1rem .45rem;border-radius:999px;background:var(--orange);color:#0a1727;font-size:.7rem;font-weight:800}
 @media(max-width:620px){.trip-time-chip{font-size:.8rem}.head-actions{flex-wrap:wrap}}
   </style>
+  <style id="captain-minimal-style">
+    #app.captain-minimal > :not(.captain-minimal-keep){display:none!important}
+    #app.captain-minimal > .captain-minimal-keep.captain-account-item{display:block!important}
+    body.captain-minimal-page .bar{display:none!important}
+    body.captain-minimal-page:before,
+    body.captain-minimal-page:after{display:none!important}
+    #app.captain-minimal .head{align-items:center;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+    #app.captain-minimal .head .eyebrow,
+    #app.captain-minimal .head p,
+    #app.captain-minimal .head .availability,
+    #app.captain-minimal #captain-account-toggle{display:none!important}
+    #app.captain-minimal .head h1{font-size:clamp(1.15rem,4vw,1.55rem);margin:0}
+    #app.captain-minimal .head-actions{margin-inline-start:auto;gap:8px}
+    #app.captain-minimal .captain-minimal-balance{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:18px;border:1px solid rgba(72,217,209,.35);background:linear-gradient(135deg,rgba(72,217,209,.10),rgba(15,29,46,.96))}
+    #app.captain-minimal .minimal-balance-copy span{display:block;color:var(--muted);font-size:.8rem}
+    #app.captain-minimal .minimal-balance-copy strong{display:block;margin-top:2px;font-size:clamp(1.7rem,7vw,2.35rem);line-height:1.1}
+    #app.captain-minimal .minimal-balance-copy strong b{font-weight:800}
+    #app.captain-minimal .minimal-balance-copy small{color:var(--muted);font-size:.9rem;font-weight:600}
+    #app.captain-minimal .minimal-balance-meta{display:flex;flex-wrap:wrap;gap:.5rem 1rem;color:var(--muted);font-size:.78rem;line-height:1.8;text-align:left}
+    #app.captain-minimal .minimal-balance-meta b{color:var(--text)}
+    #app.captain-minimal .captain-executed-card{padding:14px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(135deg,rgba(20,40,62,.92),rgba(15,29,46,.92))}
+    #app.captain-minimal .captain-executed-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    #app.captain-minimal .captain-executed-top strong{font-size:.95rem}
+    #app.captain-minimal .captain-executed-badge{padding:3px 9px;border-radius:999px;background:rgba(101,223,160,.14);color:var(--green);font-size:.7rem;font-weight:800}
+    #app.captain-minimal .captain-executed-route{display:flex;align-items:center;gap:8px;margin-top:10px;font-weight:700;font-size:1rem}
+    #app.captain-minimal .captain-executed-arrow{color:var(--cyan)}
+    #app.captain-minimal .captain-executed-meta{display:flex;flex-wrap:wrap;gap:.35rem .9rem;margin-top:9px;color:var(--muted);font-size:.75rem}
+    #app.captain-minimal #withdrawal-request-list{max-height:220px;overflow:auto}
+    #app.captain-minimal .withdrawal-request-panel .topup-form{grid-template-columns:1fr}
+    #app.captain-minimal .withdrawal-request-panel .topup-form .wide{grid-column:auto}
+    @media(max-width:620px){
+      #app.captain-minimal .captain-minimal-balance{align-items:flex-start;flex-direction:column}
+      #app.captain-minimal .minimal-balance-meta{text-align:right}
+      #app.captain-minimal .captain-executed-route{flex-wrap:wrap}
+    }
+  </style>
 </head>
 <body>
   <div class="shell">
@@ -140,14 +176,22 @@
 
 
     <section id="app" class="hidden">
-      <div class="head">
+      <div class="head captain-minimal-keep">
         <div><div class="eyebrow">مساحة الكابتن</div><h1>أهلًا، <span id="captain-name">—</span></h1><p>هذه الصفحة تعرض الحساب الحقيقي المرتبط برقم الهاتف المسجل.</p></div>
-        <div class="head-actions"><span class="availability">● الحساب نشط</span><button class="ghost" id="captain-account-toggle" type="button" aria-expanded="false">حسابي<span class="account-badge hidden" id="captain-account-badge">0</span></button><button class="ghost" id="logout" type="button">تسجيل الخروج</button></div>
+        <div class="head-actions"><span class="availability">● الحساب نشط</span><button class="ghost" id="captain-account-toggle" type="button" aria-expanded="false">حسابي<span class="account-badge hidden" id="captain-account-badge">0</span></button><button class="ghost" id="captain-minimal-refresh" type="button">تحديث</button><button class="ghost" id="logout" type="button">تسجيل الخروج</button></div>
       </div>
       <div id="demo-banner" class="demo-banner hidden"><strong>وضع المعاينة التجريبية</strong>الأرقام والرحلات الظاهرة هنا أمثلة توضيحية فقط، وليست بيانات حقيقية ولا تؤثر على حسابات الكباتن.</div>
       <section class="metrics" aria-label="الملخص المالي">
         <div class="metric balance"><span>الرصيد الإجمالي</span><strong id="balance">—</strong><small>دينار أردني <span class="currency">JOD</span></small><div class="wallet-reserve-row" aria-label="الحد الثابت والرصيد المتاح"><span>الحد الثابت غير القابل للسحب <b id="wallet-fixed">5.00</b> JOD</span><span>المتاح للسحب <b id="wallet-withdrawable">—</b> JOD</span><span>المتاح للعمل <b id="wallet-spendable">—</b> JOD</span></div><div class="rail-meta" id="captain-rail-meta" role="status" aria-live="polite">—</div></div>
         <div class="metric fees"><span>عمولة الطلبات المخصومة من رصيدك</span><strong id="fees">—</strong><small>إجمالي العمولة المسجلة للطلبات المنفذة</small></div>
+      </section>
+      <section id="captain-minimal-balance" class="panel captain-minimal-keep captain-minimal-balance" aria-label="رصيد الكابتن">
+        <div class="minimal-balance-copy"><span>رصيد المحفظة</span><strong><b id="minimal-balance">—</b> <small>د.أ</small></strong></div>
+        <div class="minimal-balance-meta"><span>الحد الثابت <b id="minimal-wallet-fixed">5.00</b> د.أ</span><span>المتاح للسحب <b id="minimal-wallet-withdrawable">—</b> د.أ</span></div>
+      </section>
+      <section id="captain-executed-only" class="panel captain-minimal-keep" aria-label="الطلبات المنفّذة">
+        <div class="panel-head"><div><h2>طلباتي المنفّذة</h2><p>الطلبات التي نفّذتها فقط، بدون إظهار أي مبلغ خصم.</p></div><span id="captain-executed-count" class="count">0 طلب</span></div>
+        <div id="captain-executed-list" class="rows"><div class="loading">جاري تحميل الطلبات المنفّذة…</div></div>
       </section>
       <section id="captain-active-orders-panel" class="panel captain-active-orders" aria-label="الطلبات الجارية والمعلقة">
         <div class="panel-head"><div><h2>الطلبات الجارية أو المعلقة</h2><p>الطلبات الحالية تبقى ظاهرة الآن؛ بعد تنفيذ الأرشفة تبدأ قائمة جديدة وتظل الطلبات الأقدم المحفوظة في قسم مستقل.</p></div><span id="active-order-count" class="count">0 طلب</span></div>
@@ -184,7 +228,7 @@
 </section>
       <section class="topup-request topup-window panel captain-account-item hidden" aria-label="طلب شحن الرصيد"><div class="panel-head"><div><h2>نافذة شحن رصيد الكابتن</h2><p>حوّل المبلغ، ثم أرسل إشعار الموافقة إلى الإدارة للمراجعة.</p></div><span class="count">مثال: 5 JOD</span></div><div class="topup-policy"><strong>لماذا تشحن رصيدك؟</strong><span>يحذف النظام رسالة «تم» التي يرسلها الكابتن إذا لم يكفِ رصيده لعمولة الطلب نفسه، بعد مطابقة الطلب والتحقق من الحالة.</span></div><div class="payment-box" aria-label="طرق التحويل"><div class="payment-option"><strong>Orange Money</strong><span>الحساب المعتمد يُرسل من الإدارة داخل النظام<br><small>فادي الجراح</small></span></div><div class="payment-option"><strong>بنك الاتحاد</strong><span>اسم المستفيد: <b>فادي الجراح</b><br>رقم الحساب: <b dir="ltr">FADI137137</b></span></div></div><p class="payment-help">بعد التحويل، أدخل <b>رقم العملية أو آخر 4 أرقام</b>. لا تتم إضافة الرصيد إلا بعد مراجعة الإدارة وتأكيد التحويل.</p><div class="topup-form"><label class="label">قيمة الشحن (JOD)<input class="input" id="topup-request-value" type="number" min="1" max="1000" step="0.01" placeholder="مثال: 5" required></label><label class="label">طريقة التحويل<select class="input" id="topup-payment-method"><option value="Orange Money">Orange Money</option><option value="بنك الاتحاد">بنك الاتحاد — FADI137137 — فادي الجراح</option></select></label><label class="label wide">رقم العملية أو مرجع التحويل (اختياري)<input class="input" id="topup-transfer-reference" maxlength="80" placeholder="مثال: آخر 4 أرقام من العملية"></label><label class="label wide">إرفاق وصل الحوالة (اختياري)<input class="input" id="topup-receipt-file" type="file" accept="image/jpeg,image/png,image/webp"></label><small class="hint wide">ارفع صورة واضحة للوصل فقط. الحد الأقصى 5 ميغابايت.</small><label class="label wide">ملاحظة للإدارة (اختياري)<input class="input" id="topup-request-note" maxlength="500" placeholder="تم التحويل، أرجو مراجعة الطلب"></label><button class="primary" id="topup-request-btn" type="button">إرسال إشعار الموافقة إلى الإدارة</button></div><div id="topup-request-status" class="hint" role="status"></div></section>
       <section class="topup-cards panel captain-account-item" aria-label="بطاقات شحن الرصيد"><div class="panel-head"><div><h2>بطاقات شحن الرصيد</h2><p>بعد اعتماد طلبك وإرسال البطاقة عبر WhatsApp، أدخل الرمز هنا لإضافة القيمة إلى محفظتك مرة واحدة.</p></div><span class="count">شحن آمن</span></div><div id="topup-card-notifications"><div class="empty"><strong>لا توجد بطاقة جديدة</strong>ستظهر البطاقة هنا بعد إصدارها وإرسالها من الشركة.</div></div><form id="topup-redeem-form" class="redeem-form"><label class="label">رمز بطاقة الشحن<input class="input" id="topup-card-code" type="text" maxlength="80" autocomplete="one-time-code" placeholder="أدخل الرمز المرسل لك" required></label><button class="primary" type="submit">تفعيل البطاقة وإضافة الرصيد</button></form><div id="topup-redeem-status" class="hint" role="status" aria-live="polite"></div></section>
-      <section class="topup-request panel withdrawal-request-panel captain-account-item" aria-label="طلب سحب المستحقات"><div class="panel-head"><div><h2>طلب سحب المستحقات</h2><p>أنشئ طلبًا للمراجعة. لا يُخصم أي مبلغ من رصيدك إلا بعد موافقة المالك، ولا يُقبل الطلب إلا عندما يتجاوز رصيدك 5.00 JOD، وبحد أقصى هو الزائد فوق هذا الحد.</p></div><span class="count">OWNER APPROVAL</span></div><p class="wallet-withdrawal-note" id="withdrawal-available-note">لا يمكن طلب السحب إلا عندما يتجاوز رصيدك 5.00 JOD. الخمسة دنانير حد ثابت لا يُسحب، ويُستخدم فقط عند تثبيت الطلب.</p><div class="topup-form"><label class="label">المبلغ المطلوب (JOD)<input class="input" id="withdrawal-request-value" type="number" min="0.01" max="1000000" step="0.01" placeholder="مثال: 10.00" required></label><label class="label wide">ملاحظة للمالك (اختياري)<input class="input" id="withdrawal-request-note" maxlength="240" placeholder="سبب أو ملاحظة الطلب"></label><button class="primary" id="withdrawal-request-btn" type="button">إرسال طلب السحب</button></div><div id="withdrawal-request-status" class="hint" role="status" aria-live="polite"></div><div id="withdrawal-request-list" class="rows"></div></section>
+      <section class="topup-request panel withdrawal-request-panel captain-account-item captain-minimal-keep" aria-label="طلب سحب المستحقات"><div class="panel-head"><div><h2>سحب الرصيد</h2><p>اطلب سحب الزائد فوق الحد الثابت 5.00 د.أ. لا يُخصم أي مبلغ قبل موافقة المالك.</p></div></div><p class="wallet-withdrawal-note" id="withdrawal-available-note">لا يمكن طلب السحب إلا عندما يتجاوز رصيدك 5.00 JOD. الخمسة دنانير حد ثابت لا يُسحب، ويُستخدم فقط عند تثبيت الطلب.</p><div class="topup-form"><label class="label">المبلغ المطلوب (JOD)<input class="input" id="withdrawal-request-value" type="number" min="0.01" max="1000000" step="0.01" placeholder="مثال: 10.00" required></label><label class="label wide">ملاحظة للمالك (اختياري)<input class="input" id="withdrawal-request-note" maxlength="240" placeholder="سبب أو ملاحظة الطلب"></label><button class="primary" id="withdrawal-request-btn" type="button">إرسال طلب السحب</button></div><div id="withdrawal-request-status" class="hint" role="status" aria-live="polite"></div><div id="withdrawal-request-list" class="rows"></div></section>
       <section class="captain-tools panel captain-account-item" aria-label="أدوات V27 للكابتن"><div class="panel-head"><div><h2>مساحة V27 للكابتن</h2><p>خدمة العملاء والتثبيت من نفس التطبيق، بعد اعتماد الحساب.</p></div><span class="count">V27</span></div><div class="captain-tool-grid"><button class="primary" id="install-app-btn" type="button">تثبيت تطبيق V27 على الجهاز</button><button class="ghost" id="captain-support-open" type="button">فتح خدمة العملاء</button></div><div id="install-status" class="hint" role="status">التثبيت يظهر مباشرة عند جاهزية المتصفح.</div></section>
       <section id="captain-support-panel" class="panel hidden captain-account-item" aria-label="خدمة العملاء للكابتن"><div class="panel-head"><div><h2>خدمة العملاء</h2><p>أرسل البلاغ أو الاستفسار إلى مركز V27، وسيظهر للمالك في نافذة الدعم.</p></div><button class="ghost" id="captain-support-close" type="button">إغلاق</button></div><form id="captain-support-form" class="support-form"><label class="label">نوع الطلب<select class="input" id="captain-support-category"><option value="general">استفسار عام</option><option value="booking">طلب أو رحلة</option></select></label><label class="label">التفاصيل<textarea class="input" id="captain-support-message" maxlength="2000" required placeholder="اكتب التفاصيل بوضوح"></textarea></label><label class="label hidden" id="captain-support-value-label">قيمة الشحن المطلوبة (JOD)<input class="input" id="captain-support-value" type="number" min="1" max="1000" step="0.01"></label><button class="primary" id="captain-support-submit" type="submit">إرسال إلى خدمة العملاء</button><div id="captain-support-status" class="hint" role="status"></div></form></section>
       <div class="footer">كل الأرقام في هذه الصفحة تُقرأ مباشرة من قاعدة بيانات النظام ولا توجد قيم افتراضية للعرض.</div>
@@ -232,7 +276,8 @@
     function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char])); }
     function applyCaptainDesign() { document.body.dataset.captainDesign = 'compact'; }
     function statusLabel(value) { return ({open:'مفتوح',accepted:'مثبت',completed:'مكتمل',cancelled:'ملغى'})[value] || value || 'غير محدد'; }
-    function showSection(id) { ['entry','registration','pending','login','group-verification','group-lock','app'].forEach((name) => document.getElementById(name)?.classList.toggle('hidden', name !== id)); }
+    function formatCaptainExecutedAt(value) { if (!value) return '—'; const date = new Date(value); if (Number.isNaN(date.getTime())) return String(value); return date.toLocaleString('en-GB', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false }); }
+    function showSection(id) { ['entry','registration','pending','login','group-verification','group-lock','app'].forEach((name) => document.getElementById(name)?.classList.toggle('hidden', name !== id)); document.body.classList.toggle('captain-minimal-page', id === 'app' && Boolean(document.getElementById('app')?.classList.contains('captain-minimal'))); }
     function beginGroupVerification(result, phone = '') {
       pendingGroupAccessMethod = result?.authMethod || pendingGroupAccessMethod || 'pin';
       $('#group-verification-phone').value = String(phone || '');
@@ -271,6 +316,7 @@
     function renderWithdrawalRequests(rows) { const box=$('#withdrawal-request-list'); if(!box)return; const items=Array.isArray(rows)?rows:[]; box.innerHTML=items.length?items.map(r=>`<article class="row"><div class="row-top"><span class="row-title">${escapeHtml(withdrawalStatusLabel(r.status))}</span><span class="row-date">${escapeHtml(r.createdAt||'')}</span></div><div class="ledger-note">طلب ${escapeHtml(r.requestCode||'—')} · المبلغ ${escapeHtml(r.amount||'0.00')} JOD</div><div class="ledger-date">${escapeHtml(r.ownerNote||r.note||'بانتظار قرار المالك')}</div></article>`).join(''):'<div class="empty"><strong>لا توجد طلبات سحب</strong>يمكنك إنشاء طلب جديد ليظهر هنا.</div>'; }
     function render(data) {
       currentCaptain = data.user || currentCaptain;
+      document.getElementById('app')?.classList.add('captain-minimal');
       applyCaptainDesign();
       setText('captain-name', data.user?.name || 'كابتن');
       setText('balance', data.wallet?.balance || '0.00');
@@ -291,6 +337,14 @@
       setText('fees', data.earnings?.executedDebit || data.earnings?.fees || '0.00');
       const trips = Array.isArray(data.trips) ? data.trips : [];
       const entries = Array.isArray(data.entries) ? data.entries : [];
+      setText('minimal-balance', data.wallet?.balance || '0.00');
+      setText('minimal-wallet-fixed', data.wallet?.withdrawalFixedBalance || '5.00');
+      setText('minimal-wallet-withdrawable', data.wallet?.withdrawalWithdrawable || '0.00');
+      const captainId = data.user?.id || currentCaptain?.id;
+      const executedTrips = trips.filter((trip) => String(trip.captain_user_id) === String(captainId) && ['accepted', 'completed'].includes(String(trip.status)));
+      setText('captain-executed-count', `${executedTrips.length} طلب`);
+      const executedList = $('#captain-executed-list');
+      if (executedList) executedList.innerHTML = executedTrips.length ? executedTrips.map((trip) => `<article class="captain-executed-card"><div class="captain-executed-top"><strong>الطلب #${escapeHtml(trip.order_no || '—')}</strong><span class="captain-executed-badge">منفّذ</span></div><div class="captain-executed-route"><span>${escapeHtml(trip.origin || 'غير محدد')}</span><span class="captain-executed-arrow" aria-hidden="true">←</span><span>${escapeHtml(trip.destination || 'غير محدد')}</span></div><div class="captain-executed-meta"><span>أجرة الطلب: ${escapeHtml(trip.price || '0.00')} د.أ</span><span>تاريخ التنفيذ: ${escapeHtml(formatCaptainExecutedAt(trip.accepted_at || trip.settlement_applied_at || trip.updated_at || trip.created_at))}</span></div></article>`).join('') : '<div class="empty"><strong>لا توجد طلبات منفّذة حتى الآن</strong>ستظهر هنا الطلبات التي تنفّذها بعد التسوية.</div>';
       const activeOrders = Array.isArray(data.activeOrders) ? data.activeOrders : [];
       const preservedOrders = Array.isArray(data.preservedOrders) ? data.preservedOrders : [];
       setText('trip-count', `${trips.length} رحلة`); setText('ledger-count', `${entries.length} حركة`);
@@ -388,6 +442,7 @@
     window.addEventListener('appinstalled', () => { installPrompt=null; $('#install-status').textContent='تم تثبيت تطبيق V27 بنجاح.'; });
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/captain-sw.js',{scope:'/'}).catch(()=>{});
 
+    $('#captain-minimal-refresh')?.addEventListener('click', async (event) => { const button = event.currentTarget; button.disabled = true; const previous = button.textContent; button.textContent = 'جارٍ التحديث…'; try { await loadOverview(); } catch (error) { $('#withdrawal-request-status').textContent = error.message || 'تعذر تحديث البيانات.'; } finally { button.disabled = false; button.textContent = previous; } });
     $('#logout').addEventListener('click', async () => { if (captainAccessTimer) clearInterval(captainAccessTimer); captainAccessTimer=null; await api('/api/captain/logout', {method:'POST'}).catch(() => {}); showSection('entry'); });
     const demoMode = new URLSearchParams(location.search).get('demo') === '1';
     const demoData = {user:{name:'كابتن تجريبي',phone:'demo-captain'},wallet:{balance:'125.00',balanceCents:12500,reserve:'1.00',reserveCents:100,spendable:'124.00',spendableCents:12400},earnings:{net:'210.00',fees:'15.00'},trips:[{order_no:'DEMO-1024',trip_time:'اليوم 10:30',origin:'عمّان',destination:'العقبة',status:'completed',price:'300.00',grossEarnings:'45.00',netEarnings:'38.25',walletFee:'6.75'},{order_no:'DEMO-1023',trip_time:'أمس 18:15',origin:'الزرقاء',destination:'عمّان',status:'accepted',price:'180.00',grossEarnings:'27.00',netEarnings:'22.95',walletFee:'4.05'}],entries:[{note:'رصيد افتتاحي تجريبي',type:'demo_credit',reference:'DEMO-OPEN',amount_cents:12500,amount:'125.00',balanceAfter:'125.00',created_at:'بيانات توضيحية'},{note:'خصم رسوم رحلة تجريبية',type:'demo_fee',reference:'DEMO-1024',amount_cents:-675,amount:'-6.75',balanceAfter:'125.00',created_at:'بيانات توضيحية'}]};

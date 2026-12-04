@@ -21,7 +21,7 @@ const app = sectionBody();
 
 // 1) الترتيب المعتمد: الرصيد ثم الطلبات الجارية ثم سجل الطلبات، وكل عمليات الحساب بعدها.
 const ORDER = [
-  ['<div class="head">', 'رأس المساحة'],
+  ['<div class="head', 'رأس المساحة'],
   ['<div id="demo-banner"', 'شريط المعاينة'],
   ['<section class="metrics" aria-label="الملخص المالي"', 'الملخص المالي'],
   ['<section id="captain-active-orders-panel"', 'الطلبات الجارية'],
