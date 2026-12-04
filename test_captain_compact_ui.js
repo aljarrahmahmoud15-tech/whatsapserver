@@ -25,7 +25,7 @@ test('captain financial summary shows balance and debited commission but no prod
   assert.doesNotMatch(html, /setText\('net-earnings'|postedShare|earnings\?\.gross/);
   assert.match(html, /setText\('wallet-reserve', data\.wallet\?\.reserve/);
   assert.match(html, /setText\('wallet-spendable', data\.wallet\?\.spendable/);
-  assert.match(html, /withdrawalAmountInput\.max = \(Number\(data\.wallet\?\.spendableCents \|\| 0\) \/ 100\)\.toFixed\(2\)/);
+  assert.match(html, /withdrawalAmountInput\.max = withdrawalEligible \? \(Number\(data\.wallet\?\.spendableCents \|\| 0\) \/ 100\)\.toFixed\(2\) : '0\.00'/);
 });
 
 test('captain top-up request is hidden while withdrawal and other sections remain present', () => {

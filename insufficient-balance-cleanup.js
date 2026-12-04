@@ -5,6 +5,10 @@ const TOTAL_COMMISSION_BPS = 1_500; // 15% = 12% producer + 3% company
 const PRODUCER_COMMISSION_BPS = 1_200;
 const COMPANY_COMMISSION_BPS = 300;
 const CAPTAIN_WALLET_RESERVE_CENTS = 100;
+// No captain balance may be withdrawn or manually debited unless the balance
+// is strictly above 5.00 JOD. The threshold is intentionally a floor, not a
+// target balance: 5.00 is blocked and 5.01 is eligible.
+const CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS = 500;
 
 function captainWalletSpendability(balanceCents, minimumBalanceCents = CAPTAIN_WALLET_RESERVE_CENTS) {
   const balance = Number(balanceCents);
@@ -14,6 +18,16 @@ function captainWalletSpendability(balanceCents, minimumBalanceCents = CAPTAIN_W
   const reserveCents = Math.min(Math.max(balance, 0), CAPTAIN_WALLET_RESERVE_CENTS);
   const spendableCents = Math.max(0, balance - minimum);
   return { balanceCents: balance, reserveCents, spendableCents, minimumBalanceCents: minimum };
+}
+
+function captainWithdrawalEligibility(balanceCents) {
+  const balance = Number(balanceCents);
+  if (!Number.isSafeInteger(balance)) throw new TypeError("wallet balance values must be safe integers");
+  return {
+    balanceCents: balance,
+    minimumBalanceCents: CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS,
+    eligible: balance > CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS,
+  };
 }
 
 function requiredCommissionCents(fareCents, totalCommissionBps = TOTAL_COMMISSION_BPS) {
@@ -57,10 +71,12 @@ function buildIdempotencyKey({ orderId, captainId, sourceMessageId = "" }) {
 
 module.exports = {
   CAPTAIN_WALLET_RESERVE_CENTS,
+  CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS,
   COMPANY_COMMISSION_BPS,
   PRODUCER_COMMISSION_BPS,
   TOTAL_COMMISSION_BPS,
   buildIdempotencyKey,
+  captainWithdrawalEligibility,
   captainWalletSpendability,
   evaluateBalance,
   isDoneMessage,

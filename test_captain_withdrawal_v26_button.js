@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const Database = require('better-sqlite3');
 const { test } = require('node:test');
+const { captainWithdrawalEligibility } = require('./insufficient-balance-cleanup');
 
 const server = fs.readFileSync('./server.js', 'utf8');
 const v26 = fs.readFileSync('./public/admin-v26.html', 'utf8');
@@ -79,6 +80,7 @@ try {
   const context = {
     db: { prepare(sql) { queries.push(sql); return sqlite.prepare(sql); } },
     money(cents) { return (Number(cents || 0) / 100).toFixed(2); },
+    captainWithdrawalEligibility,
     captainWalletBalanceDetails(cents) {
       const balanceCents = Number(cents || 0);
       const reserveCents = Math.min(Math.max(balanceCents, 0), 100);
@@ -190,6 +192,9 @@ function sampleRequest(overrides = {}) {
     currentReserveCents: 100,
     currentSpendable: '9.00',
     currentSpendableCents: 900,
+    currentWithdrawalEligible: true,
+    withdrawalMinimumBalance: '5.00',
+    withdrawalMinimumBalanceCents: 500,
     status: 'pending',
     ...overrides,
   };
@@ -290,6 +295,15 @@ test('V26 blocks inactive captains and requests exceeding current spendable bala
   assert.equal(insufficient.promptCalls, 0);
   assert.equal(insufficient.confirmations.length, 0);
   assert.ok(insufficient.toasts.some((message) => message.includes('لا يكفي')));
+});
+
+test('V26 blocks a request when the current balance does not exceed 5.00 JOD', async () => {
+  const h = makeHarness({ requests: [sampleRequest({ currentBalance: '5.00', currentBalanceCents: 500, currentSpendable: '4.00', currentSpendableCents: 400, currentWithdrawalEligible: false })] });
+  await h.run(7, h.button);
+  assert.equal(h.calls.filter((call) => call.url.includes('/decision')).length, 0);
+  assert.equal(h.promptCalls, 0);
+  assert.equal(h.confirmations.length, 0);
+  assert.ok(h.toasts.some((message) => message.includes('5.00')));
 });
 
 test('V26 reports an already-decided request without repeating a wallet mutation', async () => {
