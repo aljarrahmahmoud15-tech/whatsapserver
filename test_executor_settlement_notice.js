@@ -54,7 +54,8 @@ function createHarness({ receiptEnabled = true, captainStatusEnabled = false } =
     },
   };
   const context = {
-    CAPTAIN_STATUS_NOTICE_MAX_LENGTH: 2000,
+    CAPTAIN_STATUS_NOTICE_MAX_LENGTH: 70,
+    CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH: 600,
     CAPTAIN_STATUS_NOTIFICATIONS_ENABLED: true,
     CAPTAIN_STATUS_TEST_ALLOWLIST: new Set(),
     captainStatusNotificationInFlight: new Set(),
@@ -119,6 +120,7 @@ test('captain settlement receipt uses the approved Arabic format and the settlem
     'الرصيد المتبقي: 48.00 د.أ',
     'لا يوجد أي خصم آخر على هذا الطلب.',
   ].join('\n'));
+  assert.ok(harness.sentMessages[0].text.length > 70, 'the approved receipt is intentionally longer than the short status notices');
   assert.equal(harness.notifications.size, 1);
   assert.equal(harness.notifications.get('ORDER-EXECUTED-CAPTAIN-501-42').delivery_status, 'sent');
   assert.equal(harness.sqlStatements.some((sql) => /UPDATE\s+users\s+SET\s+wallet_cents|INSERT\s+INTO\s+wallet_ledger/i.test(sql)), false);

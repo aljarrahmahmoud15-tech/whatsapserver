@@ -2969,6 +2969,7 @@ async function sendBotText(to, text) {
   return sendCompanyOperationsCard(to, `رسالة رسمية من ${COMPANY_BRAND_NAME}`, lines);
 }
 const CAPTAIN_STATUS_NOTICE_MAX_LENGTH = 70;
+const CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH = 600;
 // Emergency kill switch: captain onboarding/status text is paused until duplicate delivery is cleared.
 const CAPTAIN_STATUS_NOTIFICATIONS_ENABLED = true; // master capability; owner setting defaults to off
 const CAPTAIN_STATUS_TEST_CONFIRMATION = "SEND-ONE-CAPTAIN-NOTIFICATION";
@@ -2980,11 +2981,11 @@ const captainStatusRetryAttempts = new Map();
 const CAPTAIN_STATUS_RETRY_INTERVAL_MS = 60 * 1000;
 const CAPTAIN_STATUS_RETRY_MAX_ATTEMPTS = 3;
 let captainStatusRetryTimer = null;
-async function sendCaptainStatusText({ phone, event, title, text, idempotencyKey, sourceMessageId = null, testOverride = false, testCaptainId = null, allowWhenCaptainStatusDisabled = false }) {
+async function sendCaptainStatusText({ phone, event, title, text, idempotencyKey, sourceMessageId = null, testOverride = false, testCaptainId = null, allowWhenCaptainStatusDisabled = false, maxLength = CAPTAIN_STATUS_NOTICE_MAX_LENGTH }) {
   const recipientPhone = phoneWithCountry(phone);
   const message = String(text || "").trim();
   const key = String(idempotencyKey || "").trim();
-  if (!isValidJordanPhone(recipientPhone) || !event || !title || !message || message.length > CAPTAIN_STATUS_NOTICE_MAX_LENGTH || !key) {
+  if (!isValidJordanPhone(recipientPhone) || !event || !title || !message || message.length > maxLength || !key) {
     return { status: "invalid" };
   }
   const allowPausedTest = testOverride && event === "captain.approval_notification.test" && CAPTAIN_STATUS_TEST_ALLOWLIST.has(Number(testCaptainId));
@@ -3089,6 +3090,7 @@ async function sendCaptainSettlementReceipt({ order, captain, chargedWallet, set
     idempotencyKey: `ORDER-EXECUTED-CAPTAIN-${order.id}-${captain.id}`,
     sourceMessageId: order.accepted_message_id || null,
     allowWhenCaptainStatusDisabled: true,
+    maxLength: CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH,
   });
 }
 const customerStatusNotificationInFlight = new Set();
@@ -3183,7 +3185,7 @@ async function retryCaptainStatusNotifications() {
     if (!key || attempts >= CAPTAIN_STATUS_RETRY_MAX_ATTEMPTS) continue;
     captainStatusRetryAttempts.set(key, attempts + 1);
     attempted += 1;
-    const result = await sendCaptainStatusText({ phone: row.recipient_phone, event: row.event, title: row.title, text: row.message, idempotencyKey: key, sourceMessageId: row.source_message_id, allowWhenCaptainStatusDisabled: row.event === "captain.order_settlement.receipt" }).catch(() => null);
+    const result = await sendCaptainStatusText({ phone: row.recipient_phone, event: row.event, title: row.title, text: row.message, idempotencyKey: key, sourceMessageId: row.source_message_id, allowWhenCaptainStatusDisabled: row.event === "captain.order_settlement.receipt", maxLength: row.event === "captain.order_settlement.receipt" ? CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH : CAPTAIN_STATUS_NOTICE_MAX_LENGTH }).catch(() => null);
     if (result && ["sent", "delivered"].includes(result.status)) captainStatusRetryAttempts.delete(key);
   }
   return { attempted, scanned: rows.length };
