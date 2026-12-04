@@ -1052,8 +1052,12 @@ app.get("/staff.html", (req, res, next) => {
   res.setHeader("Cache-Control", "no-cache");
   return res.sendFile(path.join(__dirname, "public", "staff.html"));
 });
+app.get("/staff", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  return res.redirect(302, "/staff.html");
+});
 const RETIRED_PANEL_PATHS = new Set([
-  "/admin", "/admin.html", "/admin-v24.html", "/admin-v27.html",
+  "/admin", "/admin.html", "/admin-v24.html", "/admin-v26", "/admin-v27.html",
   "/admin-merged-readonly.html", "/v27", "/v27.html", "/waslni-now",
   "/waslni-v26", "/waslni-v27", "/v27/special-booking", "/v27/direct-rides",
   "/special-booking-settings.html", "/special-booking/confirm.html",
