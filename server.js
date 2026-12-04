@@ -402,6 +402,7 @@ const cardDeliveryInFlight = new Set();
 const orderReopenNotificationInFlight = new Set();
 const balanceNotificationBroadcasts = new Map();
 const captainAnnouncementBroadcasts = new Map();
+const captainGoodMorningBroadcasts = new Map();
 const bulkTopupRuns = new Map();
 const bulkPinRuns = new Map();
 const selectiveCaptainPinRuns = new Map();
@@ -3390,6 +3391,150 @@ async function runBalanceNotificationBroadcast({ runKey, members }) {
   }
   run.status = run.cancelled ? "cancelled" : "completed";
   run.completedAt = now();
+}
+const CAPTAIN_GOOD_MORNING_CONFIRMATION = "SEND_GOOD_MORNING_TO_OFFICIAL_GROUP_CAPTAINS";
+const CAPTAIN_GOOD_MORNING_MESSAGE = [
+  "صباح الرزق والبركة.",
+  "نسأل الله أن يرزقكم من واسع فضله، وأن يبارك لكم في أرزاقكم وأعمالكم، ويجعل يومكم مليئًا بالخير والتوفيق.",
+  "فريق وصلني الآن",
+].join("\n");
+const CAPTAIN_GOOD_MORNING_MIN_DELAY_MS = 4500;
+const CAPTAIN_GOOD_MORNING_MAX_DELAY_MS = 7500;
+function captainGoodMorningDelayMs() {
+  return CAPTAIN_GOOD_MORNING_MIN_DELAY_MS + Math.floor(Math.random() * (CAPTAIN_GOOD_MORNING_MAX_DELAY_MS - CAPTAIN_GOOD_MORNING_MIN_DELAY_MS + 1));
+}
+async function officialGroupCaptainRecipients(groupId) {
+  const targetGroupId = String(groupId || "").trim();
+  if (!targetGroupId || !isConfiguredGroup(targetGroupId)) {
+    const error = new Error("القروب الرسمي غير مضبوط");
+    error.statusCode = 409;
+    throw error;
+  }
+  let chat = null;
+  try {
+    chat = await readGroupSnapshot(targetGroupId) || await resolveGroupChat(targetGroupId);
+  } catch (_) {
+    chat = null;
+  }
+  if (!chat || !chat.isGroup || !Array.isArray(chat.participants)) {
+    const error = new Error("تعذّر قراءة لقطة المشاركين في القروب الرسمي");
+    error.statusCode = 502;
+    throw error;
+  }
+  const normalize = (value) => phoneWithCountry(String(value || "").replace(/@c\.us$/, "").split(":")[0]);
+  const recipientByPhone = new Map();
+  let unresolvedParticipants = 0;
+  for (const participant of chat.participants) {
+    const phone = normalize(groupParticipantPhone(participant));
+    if (!phone) {
+      unresolvedParticipants += 1;
+      continue;
+    }
+    if (recipientByPhone.has(phone)) continue;
+    const rawRecipientId = String(participant?.id?._serialized || participant?.id || "").trim();
+    recipientByPhone.set(phone, /@(c\.us|lid)$/i.test(rawRecipientId) ? rawRecipientId : null);
+  }
+  const captains = db.prepare("SELECT id,phone,name FROM users WHERE role='captain' AND is_bot=0 AND active=1 AND account_status='active' AND phone IS NOT NULL AND phone<>'' ORDER BY id").all();
+  const seenPhones = new Set();
+  const members = [];
+  for (const captain of captains) {
+    const phone = phoneWithCountry(captain.phone);
+    if (!phone || !recipientByPhone.has(phone) || seenPhones.has(phone)) continue;
+    seenPhones.add(phone);
+    members.push({ id: Number(captain.id), phone, name: String(captain.name || "").slice(0, 120), recipientId: recipientByPhone.get(phone) || null });
+  }
+  return {
+    groupId: targetGroupId,
+    groupName: String(chat.name || "").slice(0, 160) || null,
+    memberCount: recipientByPhone.size,
+    unresolvedParticipants,
+    registeredCaptainCount: captains.length,
+    members,
+  };
+}
+async function runCaptainGoodMorningBroadcast({ runKey, members }) {
+  const run = captainGoodMorningBroadcasts.get(runKey);
+  if (!run) return;
+  try {
+    for (const member of members) {
+      if (run.cancelled) break;
+      if (!client || !isReady) {
+        run.status = "paused";
+        run.lastError = "whatsapp_not_ready";
+        break;
+      }
+      const phone = phoneWithCountry(member.phone);
+      const event = `captain.good_morning.${runKey}`;
+      const idempotencyKey = `GOOD-MORNING-${runKey}-${member.id}`.slice(0, 100);
+      const existing = db.prepare("SELECT id,delivery_status,created_at FROM notifications WHERE idempotency_key=? LIMIT 1").get(idempotencyKey);
+      const stalePending = existing?.delivery_status === "pending" && (Date.now() - Date.parse(existing.created_at || 0)) > 5 * 60 * 1000;
+      if (existing && (["sent", "delivered", "uncertain"].includes(existing.delivery_status) || (existing.delivery_status === "pending" && !stalePending))) {
+        run.skipped += 1;
+        if (["sent", "delivered"].includes(existing.delivery_status)) run.sent += 1;
+        else if (existing.delivery_status === "uncertain") run.uncertain += 1;
+        continue;
+      }
+      let row;
+      if (existing) {
+        db.prepare("UPDATE notifications SET recipient_phone=?,recipient_role='captain',event=?,title=?,message=?,delivery_status='pending',created_at=? WHERE id=?").run(phone, event, "صباح الرزق", CAPTAIN_GOOD_MORNING_MESSAGE, now(), existing.id);
+        row = { lastInsertRowid: existing.id };
+      } else {
+        try {
+          row = db.prepare("INSERT INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,idempotency_key,created_at) VALUES(?,'captain',?,?,?,'pending',?,?)").run(phone, event, "صباح الرزق", CAPTAIN_GOOD_MORNING_MESSAGE, idempotencyKey, now());
+        } catch (error) {
+          const duplicate = db.prepare("SELECT id,delivery_status FROM notifications WHERE idempotency_key=? LIMIT 1").get(idempotencyKey);
+          if (duplicate) {
+            run.skipped += 1;
+            continue;
+          }
+          throw error;
+        }
+      }
+      let deliveryStatus = "failed";
+      let messageId = null;
+      try {
+        const recipient = member.recipientId && /@(c\.us|lid)$/i.test(member.recipientId)
+          ? member.recipientId
+          : await resolveWhatsAppRecipientId(phone);
+        let result = recipient ? await sendWhatsAppAtMostOnce(recipient, CAPTAIN_GOOD_MORNING_MESSAGE, undefined, 30000) : { status: "failed" };
+        if (result.status === "blocked" && recipient !== `${phone}@c.us`) {
+          result = await sendWhatsAppAtMostOnce(`${phone}@c.us`, CAPTAIN_GOOD_MORNING_MESSAGE, undefined, 30000);
+        }
+        if (result.status === "sent") {
+          deliveryStatus = "sent";
+          messageId = result.message?.id?._serialized || null;
+        } else if (result.status === "uncertain") {
+          deliveryStatus = "uncertain";
+          run.uncertain += 1;
+        }
+      } catch (error) {
+        run.lastError = String(error?.message || error).slice(0, 300);
+      }
+      db.prepare("UPDATE notifications SET delivery_status=?,message_id=? WHERE id=?").run(deliveryStatus, messageId, row.lastInsertRowid || row.id);
+      audit("captain.good_morning", "user", member.id, { runKey, deliveryStatus, messageId, financialMutation: false, groupMutation: false });
+      run.processed += 1;
+      if (deliveryStatus === "sent") run.sent += 1;
+      else if (deliveryStatus === "failed") run.failed += 1;
+      if (run.processed < members.length) await new Promise((resolve) => setTimeout(resolve, captainGoodMorningDelayMs()));
+    }
+    if (run.status === "running") run.status = run.cancelled ? "cancelled" : "completed";
+  } catch (error) {
+    run.status = "failed";
+    run.lastError = String(error?.message || error).slice(0, 300);
+  } finally {
+    run.completedAt = now();
+    audit("captain.good_morning.broadcast_finished", "system", runKey, {
+      status: run.status,
+      total: run.total,
+      processed: run.processed,
+      sent: run.sent,
+      failed: run.failed,
+      uncertain: run.uncertain,
+      skipped: run.skipped,
+      financialMutation: false,
+      groupMutation: false,
+    });
+  }
 }
 const CAPTAIN_COMPLETION_ANNOUNCEMENT_VERSION = "company-completion-v1";
 const CAPTAIN_COMPLETION_ANNOUNCEMENT_CONFIRMATION = "SEND_COMPANY_COMPLETION_ANNOUNCEMENT";
@@ -10114,7 +10259,7 @@ function pruneRuntimeMemoryCaches(atMs = Date.now()) {
   pruneTimestampedMap(captainAccessCardAckCache, { atMs, ttlMs: 10 * 60 * 1000, maxEntries: 1000, getAt: (value) => value?.at });
   pruneTimestampedMap(recentMessageEventKeys, { atMs, ttlMs: MESSAGE_EVENT_DEDUP_TTL_MS, maxEntries: 5000, getAt: (value) => value });
   pruneTimestampedMap(whatsappLidPhoneCache, { atMs, ttlMs: WHATSAPP_LID_CACHE_TTL_MS, maxEntries: WHATSAPP_LID_CACHE_MAX_ENTRIES, getAt: (value) => value?.cachedAt });
-  [balanceNotificationBroadcasts, captainAnnouncementBroadcasts, bulkTopupRuns, bulkPinRuns, selectiveCaptainPinRuns, negativeBalanceWarningRuns, dailyDebitCancellationRuns, captainWalletPolicyRuns].forEach((store) => pruneCompletedRunMap(store, atMs));
+  [balanceNotificationBroadcasts, captainAnnouncementBroadcasts, captainGoodMorningBroadcasts, bulkTopupRuns, bulkPinRuns, selectiveCaptainPinRuns, negativeBalanceWarningRuns, dailyDebitCancellationRuns, captainWalletPolicyRuns].forEach((store) => pruneCompletedRunMap(store, atMs));
 }
 
 function startRuntimeMemoryCleanup() {
@@ -17933,6 +18078,85 @@ registerZeroBalanceGroupRemovalRoutes(app, {
   withTimeout,
 });
 
+app.get("/api/admin/captains/good-morning/preview", requireOwnerAdmin, adminReadLimiter, async (req, res) => {
+  if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
+  try {
+    const recipients = await officialGroupCaptainRecipients(req.query.groupId || configuredRuntimeGroupId());
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      success: true,
+      mutation: "none",
+      groupId: recipients.groupId,
+      groupName: recipients.groupName,
+      memberCount: recipients.memberCount,
+      unresolvedParticipants: recipients.unresolvedParticipants,
+      registeredCaptainCount: recipients.registeredCaptainCount,
+      recipientCount: recipients.members.length,
+      message: CAPTAIN_GOOD_MORNING_MESSAGE,
+      sample: recipients.members.slice(0, 10).map((member) => ({ id: member.id, name: member.name, phone: displayPhone(member.phone) })),
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
+  }
+});
+app.post("/api/admin/captains/good-morning", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  const confirmation = String(req.body?.confirmation || "");
+  const runKey = String(req.body?.runKey || "").trim();
+  const expectedCount = Number(req.body?.expectedCount);
+  if (confirmation !== CAPTAIN_GOOD_MORNING_CONFIRMATION || !/^[A-Z0-9-]{16,100}$/.test(runKey) || !Number.isInteger(expectedCount) || expectedCount < 1) {
+    return res.status(400).json({ success: false, mutation: "none", error: "تأكيد الإرسال ومفتاح العملية والعدد المتوقع مطلوبة" });
+  }
+  if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
+  let recipients;
+  try {
+    recipients = await officialGroupCaptainRecipients(req.body?.groupId || configuredRuntimeGroupId());
+  } catch (error) {
+    return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
+  }
+  if (recipients.members.length !== expectedCount) {
+    return res.status(409).json({ success: false, mutation: "none", error: "تغير عدد الكباتن داخل القروب منذ المعاينة؛ أعد المعاينة", expectedCount, currentCount: recipients.members.length });
+  }
+  const existing = captainGoodMorningBroadcasts.get(runKey);
+  if (existing && existing.status === "running") return res.status(202).json({ success: true, started: true, resumed: false, ...existing });
+  if (existing && existing.status === "completed") return res.json({ success: true, started: false, alreadyCompleted: true, ...existing });
+  if (existing) {
+    existing.status = "running";
+    existing.completedAt = null;
+    existing.lastError = null;
+    existing.total = recipients.members.length;
+    existing.processed = 0;
+    existing.sent = 0;
+    existing.failed = 0;
+    existing.uncertain = 0;
+    existing.skipped = 0;
+    audit("captain.good_morning.resumed", "system", runKey, { total: existing.total, financialMutation: false, groupMutation: false });
+    void runCaptainGoodMorningBroadcast({ runKey, members: recipients.members });
+    return res.status(202).json({ success: true, started: true, resumed: true, ...existing });
+  }
+  const run = {
+    runKey,
+    status: "running",
+    total: recipients.members.length,
+    processed: 0,
+    sent: 0,
+    failed: 0,
+    uncertain: 0,
+    skipped: 0,
+    startedAt: now(),
+    completedAt: null,
+    lastError: null,
+  };
+  captainGoodMorningBroadcasts.set(runKey, run);
+  audit("captain.good_morning.started", "system", runKey, { total: run.total, groupId: recipients.groupId, financialMutation: false, groupMutation: false });
+  void runCaptainGoodMorningBroadcast({ runKey, members: recipients.members });
+  return res.status(202).json({ success: true, started: true, resumed: false, ...run });
+});
+app.get("/api/admin/captains/good-morning/:runKey", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  const runKey = String(req.params.runKey || "").trim();
+  const run = captainGoodMorningBroadcasts.get(runKey);
+  if (!run) return res.status(404).json({ success: false, error: "عملية الإرسال غير موجودة في الذاكرة الحالية" });
+  return res.json({ success: true, ...run, message: CAPTAIN_GOOD_MORNING_MESSAGE });
+});
 app.post("/api/admin/group/send-balance-notifications", requireAdmin, async (req, res) => {
   const confirmation = String(req.body?.confirmation || "");
   const runKey = String(req.body?.runKey || "").trim();

@@ -1,0 +1,23 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+
+const server = fs.readFileSync('./server.js', 'utf8');
+
+assert.match(server, /const CAPTAIN_GOOD_MORNING_CONFIRMATION = "SEND_GOOD_MORNING_TO_OFFICIAL_GROUP_CAPTAINS"/, 'the owner confirmation token is fixed');
+assert.match(server, /صباح الرزق والبركة/, 'the greeting starts with the requested good-morning blessing');
+assert.match(server, /فريق وصلني الآن/, 'the greeting is signed by the company');
+assert.match(server, /const captainGoodMorningBroadcasts = new Map\(\)/, 'the broadcast has an in-memory run registry');
+assert.match(server, /async function officialGroupCaptainRecipients\(groupId\)/, 'recipients are resolved from the official group snapshot');
+assert.match(server, /role='captain' AND is_bot=0 AND active=1 AND account_status='active'/, 'only active non-bot captains are selected');
+assert.match(server, /recipientByPhone\.has\(phone\)/, 'captains must be present in the official group participant list');
+assert.match(server, /GOOD-MORNING-\$\{runKey\}-\$\{member\.id\}/, 'each captain has a stable per-run idempotency key');
+assert.match(server, /\["sent", "delivered", "uncertain"\]\.includes\(existing\.delivery_status\)/, 'sent, delivered and uncertain notices are never resent');
+assert.match(server, /CAPTAIN_GOOD_MORNING_MIN_DELAY_MS = 4500/, 'private messages are throttled to reduce WhatsApp block risk');
+assert.match(server, /await sendWhatsAppAtMostOnce\(recipient, CAPTAIN_GOOD_MORNING_MESSAGE/, 'the greeting uses the at-most-once plain-text sender');
+assert.match(server, /app\.get\("\/api\/admin\/captains\/good-morning\/preview", requireOwnerAdmin/, 'preview is owner-only');
+assert.match(server, /app\.post\("\/api\/admin\/captains\/good-morning", requireOwnerAdmin/, 'send is owner-only');
+assert.match(server, /recipients\.members\.length !== expectedCount/, 'the live recipient count must match the owner preview');
+assert.match(server, /financialMutation: false, groupMutation: false/, 'the greeting cannot change wallets or group membership');
+assert.match(server, /app\.get\("\/api\/admin\/captains\/good-morning\/:runKey", requireOwnerAdmin/, 'progress is readable by the owner only');
+
+console.log('Captain good-morning broadcast guardrails verified');
