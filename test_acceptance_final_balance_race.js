@@ -36,7 +36,7 @@ function fixture() {
   const context={db,console:{log(){},warn(){},error(){}},Date,Math,JSON,
     configuredRuntimeGroupId:()=> 'official-test@g.us', isConfiguredGroup:(g)=>g==='official-test@g.us',
     sourceMessageIdsEqual:idsEqual, rejectAcceptanceForBalance, groupPolicy:()=>({settlements:true}),
-    CAPTAIN_WALLET_RESERVE_CENTS:100,phoneWithCountry:(value)=>value,orderTraceKey:(value)=>value,
+    CAPTAIN_WALLET_RESERVE_CENTS:100,CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS:500,phoneWithCountry:(value)=>value,orderTraceKey:(value)=>value,
     isBotPhone:(p)=>p==='bot', connectedBotPhone:()=> 'bot', BOT_FINANCIAL_MODE:'company',
     currentSettlementPolicy:()=>policy,calculateSettlement,settlementLedgerNotes,
     calculateConfiguredSettlement:(p)=>calculateSettlement({...p,...policy}),evaluateBalance,
@@ -66,7 +66,7 @@ function fixture() {
 for (const mode of ['bot_approval','reaction_approval','owner_approval']) {
   test('wallet decrease before '+mode+' rejects exact acceptance with no money/card change',async()=>{
     const f=fixture();assert.equal(f.register().state,'recorded');
-    f.db.prepare('UPDATE users SET wallet_cents=399 WHERE id=3').run();
+    f.db.prepare('UPDATE users SET wallet_cents=299 WHERE id=3').run();
     const before=JSON.stringify(f.db.prepare('SELECT * FROM users ORDER BY id').all());
     let result;
     if (mode==='bot_approval') result=await f.context.api.approveBotOwnedAcceptance({groupId:'official-test@g.us',candidateId:1,acceptanceMessageId:'done-a',message:{id:{_serialized:'done-a'}}});
@@ -83,7 +83,7 @@ for (const mode of ['bot_approval','reaction_approval','owner_approval']) {
     assert.equal(f.cards.length,0);assert.deepEqual(f.deleted.map((d)=>d.id),['done-a']);
     assert.equal(f.deleted[0].ctx.exactAcceptanceOnly,true);
     assert.equal(f.sent.length,1);assert.equal(f.sent[0].id,3);
-    assert.match(f.sent[0].text,/3\.00/);assert.match(f.sent[0].text,/3\.99/);assert.match(f.sent[0].text,/2\.99/);
+    assert.match(f.sent[0].text,/3\.00/);assert.match(f.sent[0].text,/2\.99/);assert.match(f.sent[0].text,/الرصيد المتاح للعمولة: 2\.99/);assert.doesNotMatch(f.sent[0].text,/الاحتياطي/);
     assert.match(f.sent[0].text,/لم يتأكد حذف/);assert.doesNotMatch(f.sent[0].text,/تم حذف رسالة/);
     // The still-visible rejected message does not become valid after a top-up.
     f.db.prepare('UPDATE users SET wallet_cents=900 WHERE id=3').run();
@@ -105,7 +105,7 @@ test('exact fee plus existing reserve succeeds once with unchanged rate distribu
 });
 
 test('historical recovery refuses a durable rejected acceptance after top-up before any ledger write',()=>{
-  const f=fixture();f.db.prepare('UPDATE users SET wallet_cents=399 WHERE id=3').run();assert.equal(f.register().state,'insufficient_balance');
+  const f=fixture();f.db.prepare('UPDATE users SET wallet_cents=299 WHERE id=3').run();assert.equal(f.register().state,'insufficient_balance');
   f.db.prepare("INSERT INTO orders(id,source_message_id,group_id,status,archive_state,producer_user_id,price_cents,order_kind) VALUES(7,'request-a','official-test@g.us','open','active',2,2000,'normal')").run();
   f.db.prepare('UPDATE users SET wallet_cents=900 WHERE id=3').run();
   const result=f.context.api.settleHistoricalConfirmedOrder({orderId:7,captainId:3,acceptedMessageId:'alias:done-a',acceptedAt:'stamp',confirmedByPhone:'producer'});

@@ -167,8 +167,8 @@ assert.ok(decisionStart >= 0 && decisionEnd > decisionStart, 'existing decision 
 const decisionRoute = server.slice(decisionStart, decisionEnd);
 assert.match(decisionRoute, /db\.transaction\(\(\) => \{/,
   'existing wallet debit remains transactional');
-assert.match(decisionRoute, /captainWalletSpendability\(currentBalanceCents, captainWalletMinimumBalanceCents\(\)\)/,
-  'existing approval revalidates the reserved minimum');
+assert.match(decisionRoute, /amountCents > availableCents/,
+  'existing approval revalidates the withdrawable amount above the fixed 5.00 JOD');
 assert.match(decisionRoute, /idempotencyKey/,
   'existing financial idempotency remains in place');
 assert.match(decisionRoute, /financialMutation: decision === "approve"/,
@@ -192,6 +192,8 @@ function sampleRequest(overrides = {}) {
     currentReserveCents: 100,
     currentSpendable: '9.00',
     currentSpendableCents: 900,
+    currentWithdrawable: '5.00',
+    currentWithdrawableCents: 500,
     currentWithdrawalEligible: true,
     withdrawalMinimumBalance: '5.00',
     withdrawalMinimumBalanceCents: 500,
@@ -275,8 +277,8 @@ test('V26 approval shows amount and protected balance, then calls the existing i
   assert.match(h.confirmations[0], /4\.00 JOD/);
   assert.match(h.confirmations[0], /الرصيد الحالي: 10\.00 JOD/);
   assert.match(h.confirmations[0], /الإجمالي 6\.00 JOD/);
-  assert.match(h.confirmations[0], /المحجوز 1\.00 JOD/);
-  assert.match(h.confirmations[0], /المتاح 5\.00 JOD/);
+  assert.match(h.confirmations[0], /الحد الثابت 5\.00 JOD/);
+  assert.match(h.confirmations[0], /المتاح للسحب 1\.00 JOD/);
   assert.match(h.confirmations[0], /لا يوجد تحويل خارجي ولا رسالة WhatsApp/);
   assert.equal(h.refreshCalls, 1);
   assert.ok(h.toasts.some((message) => message.includes('تم اعتماد الطلب')));
@@ -289,7 +291,7 @@ test('V26 blocks inactive captains and requests exceeding current spendable bala
   await inactive.run(7, inactive.button);
   assert.equal(inactive.calls.length, 0, 'inactive captain causes no API read or write');
 
-  const insufficient = makeHarness({ requests: [sampleRequest({ currentSpendable: '3.00', currentSpendableCents: 300 })] });
+  const insufficient = makeHarness({ requests: [sampleRequest({ currentSpendable: '3.00', currentSpendableCents: 300, currentWithdrawable: '3.00', currentWithdrawableCents: 300 })] });
   await insufficient.run(7, insufficient.button);
   assert.equal(insufficient.calls.filter((call) => call.url.includes('/decision')).length, 0);
   assert.equal(insufficient.promptCalls, 0);
@@ -298,7 +300,7 @@ test('V26 blocks inactive captains and requests exceeding current spendable bala
 });
 
 test('V26 blocks a request when the current balance does not exceed 5.00 JOD', async () => {
-  const h = makeHarness({ requests: [sampleRequest({ currentBalance: '5.00', currentBalanceCents: 500, currentSpendable: '4.00', currentSpendableCents: 400, currentWithdrawalEligible: false })] });
+  const h = makeHarness({ requests: [sampleRequest({ currentBalance: '5.00', currentBalanceCents: 500, currentSpendable: '4.00', currentSpendableCents: 400, currentWithdrawable: '0.00', currentWithdrawableCents: 0, currentWithdrawalEligible: false })] });
   await h.run(7, h.button);
   assert.equal(h.calls.filter((call) => call.url.includes('/decision')).length, 0);
   assert.equal(h.promptCalls, 0);

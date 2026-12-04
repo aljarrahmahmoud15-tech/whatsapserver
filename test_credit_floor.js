@@ -18,12 +18,12 @@ assert.equal(evaluateBalance({ balanceCents: 0, requiredCents: 1 }).allowed, fal
 assert.match(server, /process\.env\.CAPTAIN_MIN_BALANCE_CENTS \|\| 0/);
 assert.match(server, /function captainWalletMinimumBalanceCents\(\)\s*\{\s*return Math\.max\(CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_MIN_BALANCE_CENTS\);/);
 assert.match(server, /policy: "no_debt_no_removal"/);
-assert.match(server, /captainWalletReserve: `\$\{money\(CAPTAIN_WALLET_RESERVE_CENTS\)\} JOD احتياطي محجوز`/);
-assert.match(server, /orderSettlementDebtPolicy: `projected captain wallet balances below \$\{money\(captainWalletMinimumBalanceCents\(\)\)\} JOD are rejected/);
+assert.match(server, /captainWalletReserve: `\$\{money\(CAPTAIN_WALLET_RESERVE_CENTS\)\} JOD احتياطي تشغيلي`/);
+assert.match(server, /orderSettlementDebtPolicy: `تثبيت الطلب مستثنى من الحد الثابت/);
 for (const name of ['acceptanceBalanceGuard', 'settlePendingOrder', 'settleHistoricalConfirmedOrder']) {
   const start = server.indexOf(`function ${name}(`);
   const ends = [server.indexOf('\nfunction ', start + 1), server.indexOf('\nasync function ', start + 1)].filter((index) => index > start);
   assert.ok(start >= 0 && ends.length, `${name} exists and has a function boundary`);
-  assert.match(server.slice(start, Math.min(...ends)), /minimumBalanceCents:\s*walletMinimumBalanceCents\(walletOwner\)/, `${name} preserves the captain reserve`);
+  assert.match(server.slice(start, Math.min(...ends)), /(?:minimumBalanceCents:\s*|const minimumBalanceCents = )walletOwner\.role === "captain" && Number\(walletOwner\.is_bot\) !== 1 \? 0 : walletMinimumBalanceCents\(walletOwner\)/, `${name} lets order confirmation use the fixed 5.00 JOD down to zero`);
 }
-console.log('1.00 JOD captain reserve, spendability boundaries, existing stricter floor, and no-debt policy verified');
+console.log('1.00 JOD operational reserve, withdrawal-only 5.00 JOD fixed floor, and no-debt order settlement verified');

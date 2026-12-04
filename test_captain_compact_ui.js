@@ -16,16 +16,18 @@ test('captain portal always applies the compact design and has no design gallery
 
 test('captain financial summary shows balance and debited commission but no production share', () => {
   assert.match(metrics, /id="balance"/);
-  assert.match(metrics, /id="wallet-reserve"/);
+  assert.match(metrics, /id="wallet-fixed"/);
+  assert.match(metrics, /id="wallet-withdrawable"/);
   assert.match(metrics, /id="wallet-spendable"/);
   assert.match(metrics, /id="fees"/);
   assert.match(metrics, /عمولة الطلبات المخصومة من رصيدك/);
   assert.doesNotMatch(metrics, /net-earnings|posted-share|صافي الأرباح|حصة الإنتاج/);
   assert.match(html, /setText\('fees', data\.earnings\?\.executedDebit \|\| data\.earnings\?\.fees \|\| '0\.00'\);/);
   assert.doesNotMatch(html, /setText\('net-earnings'|postedShare|earnings\?\.gross/);
-  assert.match(html, /setText\('wallet-reserve', data\.wallet\?\.reserve/);
+  assert.match(html, /setText\('wallet-fixed', data\.wallet\?\.withdrawalFixedBalance/);
+  assert.match(html, /setText\('wallet-withdrawable', data\.wallet\?\.withdrawalWithdrawable/);
   assert.match(html, /setText\('wallet-spendable', data\.wallet\?\.spendable/);
-  assert.match(html, /withdrawalAmountInput\.max = withdrawalEligible \? \(Number\(data\.wallet\?\.spendableCents \|\| 0\) \/ 100\)\.toFixed\(2\) : '0\.00'/);
+  assert.match(html, /withdrawalAmountInput\.max = withdrawalEligible \? \(Number\(data\.wallet\?\.withdrawalWithdrawableCents \|\| 0\) \/ 100\)\.toFixed\(2\) : '0\.00'/);
 });
 
 test('captain top-up request is hidden while withdrawal and other sections remain present', () => {

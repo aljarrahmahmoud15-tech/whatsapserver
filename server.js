@@ -890,7 +890,7 @@ app.post("/api/public/direct-rides/:id/cancel", publicSpecialBookingLimiter, (re
   if (!result.ok) return res.status(result.status || 409).json({ success: false, error: result.error });
   res.json({ success: true, ride: directRideService.getPublicRide(id, token), walletChanged: false });
 });
-app.get("/captain/ride", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
+app.get("/captain/ride", v27PageLimiter, (req, res) => retiredPanel(res));
 app.post("/api/public/special-bookings", publicSpecialBookingLimiter, (req, res) => {
   const policy = currentSpecialBookingPolicy();
   if (!policy.enabled) return res.status(409).json({ success: false, error: "استقبال طلبات الرحلة الذكية متوقف حاليًا من إعدادات المالك" });
@@ -960,54 +960,50 @@ app.post("/api/public/special-bookings/:id/confirm", publicSpecialBookingLimiter
   void notifyOperations({ event: `special_booking.customer_confirmed.${id}`, title: "تأكيد العميل للحجز الخاص", lines: [`الطلب: ${next.request_code}`, `العميل: ${next.customer_name}`, "تم تأكيد السعر/المسار من العميل؛ ينتظر نشر المالك إلى قروب التشغيل."], ownersOnly: true }).catch(() => null);
   res.json({ success: true, request: specialBookingRequestResponse(next, req), message: "تم تأكيد طلبك بنجاح. سيكمل فريق وصلني الآن تجهيز الرحلة." });
 });
-// V26 is the adopted primary dashboard for this project. Every older or parallel
-// dashboard entry point redirects to it, so operators always land on the same panel.
-// Role portals (staff, captain, customer booking) are not dashboards and stay as-is.
+// V26 is the single approved administrative dashboard. All older dashboards,
+// aliases and dead admin screens are retired with HTTP 410. Operational role
+// portals (captain, staff, customer booking) are not administrative dashboards.
 const PRIMARY_PANEL_FILE = path.join(__dirname, "public", "admin-v26.html");
-const SUPERSEDED_PANEL_PATHS = new Set([
-  "/", "/index", "/index.html", "/admin", "/admin.html", "/admin-v24.html",
-  "/admin-v27.html", "/admin-merged-readonly.html", "/v27", "/v27.html",
-  "/waslni-now", "/waslni-v27",
-  // Dead or unused pages verified against live data: no staff accounts, no special
-  // booking requests, no direct rides, and no panel link points to any of them.
-  "/captain-link-test.html", "/v27/special-booking", "/special-booking-settings.html",
-  "/special-booking/confirm.html", "/v27/direct-rides", "/direct-ride-admin.html",
-  "/captain/ride",
-]);
-function sendPrimaryPanel(res, options) {
+function sendPrimaryPanel(res) {
+  res.status(302);
+  res.setHeader("Location", "/admin-v26.html");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
+  return res.end();
+}
+function retiredPanel(res) {
+  res.status(410);
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
+  return res.type("text/plain; charset=utf-8").send("هذه اللوحة متوقفة نهائيًا. اللوحة الإدارية المعتمدة الوحيدة هي /admin-v26.html");
+}
+app.get(["/", "/index", "/index.html"], (req, res) => sendPrimaryPanel(res));
+app.get("/admin-v26.html", (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
   res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
-  if (options && options.serve) return res.sendFile(PRIMARY_PANEL_FILE);
-  return res.redirect(302, "/admin-v26.html");
-}
-app.get(["/", "/index", "/index.html"], (req, res) => sendPrimaryPanel(res, { serve: true }));
-app.get("/admin-v26.html", (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.sendFile(path.join(__dirname, "public", "admin-v26.html"));
+  res.sendFile(PRIMARY_PANEL_FILE);
 });
-app.get("/v27", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
-app.get("/v27.html", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
-app.get("/admin", (req, res) => sendPrimaryPanel(res));
-app.get("/admin.html", (req, res) => sendPrimaryPanel(res));
-app.get("/admin-v27.html", (req, res) => sendPrimaryPanel(res));
-// Stable alternate entry points for the same dashboards. These aliases do not
-// create a second service, database, WhatsApp session, or group configuration.
-app.get("/waslni-now", (req, res) => sendPrimaryPanel(res));
-app.get("/waslni-v26", (req, res) => {
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "admin-v26.html"));
-});
-app.get("/waslni-v27", (req, res) => sendPrimaryPanel(res));
-app.get("/v27/special-booking", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
+app.get("/v27", v27PageLimiter, (req, res) => retiredPanel(res));
+app.get("/v27.html", v27PageLimiter, (req, res) => retiredPanel(res));
+app.get("/admin", (req, res) => retiredPanel(res));
+app.get("/admin.html", (req, res) => retiredPanel(res));
+app.get("/admin-v27.html", (req, res) => retiredPanel(res));
+app.get("/admin-v24.html", (req, res) => retiredPanel(res));
+app.get("/admin-merged-readonly.html", (req, res) => retiredPanel(res));
+app.get("/waslni-now", (req, res) => retiredPanel(res));
+app.get("/waslni-v26", (req, res) => retiredPanel(res));
+app.get("/waslni-v27", (req, res) => retiredPanel(res));
+app.get("/v27/special-booking", v27PageLimiter, (req, res) => retiredPanel(res));
 app.get("/v27/customer-bookings", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
   res.sendFile(path.join(__dirname, "public", "customer-booking-settings.html"));
 });
-app.get("/v27/direct-rides", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
-app.get("/special-booking-settings.html", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
+app.get("/v27/direct-rides", v27PageLimiter, (req, res) => retiredPanel(res));
+app.get("/special-booking-settings.html", v27PageLimiter, (req, res) => retiredPanel(res));
 app.get("/customer-booking-settings.html", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
@@ -1023,7 +1019,7 @@ app.get("/v27/ride", v27PageLimiter, (req, res) => {
   res.setHeader("Referrer-Policy", "same-origin");
   res.redirect(302, "/book.html");
 });
-app.get("/special-booking/confirm.html", v27PageLimiter, (req, res) => sendPrimaryPanel(res));
+app.get("/special-booking/confirm.html", v27PageLimiter, (req, res) => retiredPanel(res));
 app.get("/owner-direct", (req, res) => {
   const provided = String(req.query.token || "");
   const validToken = OWNER_DIRECT_TOKEN && constantTimeEquals(provided, OWNER_DIRECT_TOKEN);
@@ -1056,13 +1052,19 @@ app.get("/staff.html", (req, res, next) => {
   res.setHeader("Cache-Control", "no-cache");
   return res.sendFile(path.join(__dirname, "public", "staff.html"));
 });
-// Any superseded dashboard file (for example /admin-v24.html or
-// /admin-merged-readonly.html) is answered with the adopted primary panel.
+const RETIRED_PANEL_PATHS = new Set([
+  "/admin", "/admin.html", "/admin-v24.html", "/admin-v27.html",
+  "/admin-merged-readonly.html", "/v27", "/v27.html", "/waslni-now",
+  "/waslni-v26", "/waslni-v27", "/v27/special-booking", "/v27/direct-rides",
+  "/special-booking-settings.html", "/special-booking/confirm.html",
+  "/direct-ride-admin.html", "/captain-link-test.html", "/captain/ride",
+]);
+// Any retired dashboard file is answered with HTTP 410 and never served.
 app.use((req, res, next) => {
   if (req.method !== "GET" && req.method !== "HEAD") return next();
   const normalized = (req.path || "/").replace(/\/+$/, "") || "/";
-  if (!SUPERSEDED_PANEL_PATHS.has(normalized)) return next();
-  return sendPrimaryPanel(res);
+  if (!RETIRED_PANEL_PATHS.has(normalized)) return next();
+  return retiredPanel(res);
 });
 app.use(
   express.static(PUBLIC_STATIC_DIR, {
@@ -2034,7 +2036,7 @@ function captainWalletPoolAllocations(rows, requestedCents, operation) {
     const spendability = captainWalletSpendability(balanceBeforeCents, captainWalletMinimumBalanceCents());
     const withdrawal = captainWithdrawalEligibility(balanceBeforeCents);
     const amountCents = operation === "withdraw"
-      ? (withdrawal.eligible ? Math.min(spendability.spendableCents, equalShare) : 0)
+      ? Math.min(withdrawal.withdrawableCents, equalShare)
       : equalShare;
     const balanceAfterCents = balanceBeforeCents + (operation === "withdraw" ? -amountCents : amountCents);
     const spendabilityAfter = captainWalletSpendability(balanceAfterCents, captainWalletMinimumBalanceCents());
@@ -2045,6 +2047,8 @@ function captainWalletPoolAllocations(rows, requestedCents, operation) {
       balanceBeforeCents,
       reserveCents: spendability.reserveCents,
       spendableBeforeCents: spendability.spendableCents,
+      withdrawableBeforeCents: withdrawal.withdrawableCents,
+      fixedBalanceCents: withdrawal.fixedBalanceCents,
       withdrawalEligible: operation === "withdraw" ? withdrawal.eligible : null,
       amountCents,
       balanceAfterCents,
@@ -2074,6 +2078,8 @@ function captainWalletPoolPreview(operation, requestedCents) {
     withdrawalMinimumBalanceCents: CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS,
     withdrawalMinimumBalance: money(CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS),
     withdrawalEligibleCount: operation === "withdraw" ? rows.filter((row) => captainWithdrawalEligibility(Number(row.wallet_cents || 0)).eligible).length : rows.length,
+    withdrawableTotalCents: operation === "withdraw" ? rows.reduce((sum, row) => sum + captainWithdrawalEligibility(Number(row.wallet_cents || 0)).withdrawableCents, 0) : 0,
+    withdrawableTotal: operation === "withdraw" ? money(rows.reduce((sum, row) => sum + captainWithdrawalEligibility(Number(row.wallet_cents || 0)).withdrawableCents, 0)) : "0.00",
     eligibleHash: captainWalletPoolFingerprint(rows),
     companyBalanceBeforeCents: Number(company?.wallet_cents || 0),
     companyBalanceBefore: money(company?.wallet_cents || 0),
@@ -7887,7 +7893,7 @@ function registerAcceptance({ groupId, messageId, senderPhone, senderName, candi
   if (!balanceGuard.allowed) {
     const rejection = rejectInsufficientBalanceAcceptance({ candidate, messageId, captain, acceptanceMode,
       balanceCents: balanceGuard.balanceCents, requiredCents: balanceGuard.requiredCents,
-      minimumBalanceCents: walletMinimumBalanceCents(balanceGuard.walletOwner) });
+      minimumBalanceCents: balanceGuard.minimumBalanceCents });
     return { ...balanceGuard, captain, producer, rejection };
   }
   const recorded = db.transaction(() => {
@@ -7942,12 +7948,13 @@ function acceptanceBalanceGuard(candidate, captain) {
   const company = companyUser();
   const walletOwner = captain.is_bot === 1 && BOT_FINANCIAL_MODE === "company" ? company : captain;
   if (!walletOwner) return { allowed: false, state: "stale" };
+  const minimumBalanceCents = walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner);
   const balanceGuard = evaluateBalance({
     balanceCents: Number(walletOwner.wallet_cents || 0),
     requiredCents: Number(settlement.confirmingCaptainFeeCents || 0),
-    minimumBalanceCents: walletMinimumBalanceCents(walletOwner),
+    minimumBalanceCents,
   });
-  return { ...balanceGuard, walletOwner };
+  return { ...balanceGuard, minimumBalanceCents, walletOwner };
 }
 function latestOpenOrder(groupId) {
   return db.prepare("SELECT * FROM orders WHERE group_id=? AND status='open' AND COALESCE(archive_state,'active')='active' AND pending_message_id IS NULL ORDER BY id DESC LIMIT 1").get(groupId);
@@ -12387,10 +12394,10 @@ function settlePendingOrder(candidateId, expectedMessageId, confirmerPhone, { ad
     const company = companyUser();
     const walletOwner = captain.is_bot === 1 && BOT_FINANCIAL_MODE === "company" ? company : captain;
     if (!walletOwner) return { state: "stale" };
-    const balanceGuard = evaluateBalance({ balanceCents: Number(walletOwner.wallet_cents || 0), requiredCents: Number(settlement.confirmingCaptainFeeCents || 0), minimumBalanceCents: walletMinimumBalanceCents(walletOwner) });
+    const balanceGuard = evaluateBalance({ balanceCents: Number(walletOwner.wallet_cents || 0), requiredCents: Number(settlement.confirmingCaptainFeeCents || 0), minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner) });
     if (!balanceGuard.allowed) {
-      audit("order.candidate_debt_limit_blocked", "order_candidate", candidateId, { captainId: captain.id, chargedWalletId: walletOwner.id, requiredCents: balanceGuard.requiredCents, balanceCents: balanceGuard.balanceCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletMinimumBalanceCents(walletOwner), reserveCents: walletOwner.role === "captain" ? CAPTAIN_WALLET_RESERVE_CENTS : 0, policy: "captain_wallet_reserve_preserved" });
-      return { state: "insufficient_balance", captain, chargedWallet: walletOwner, balanceCents: balanceGuard.balanceCents, requiredCents: balanceGuard.requiredCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletMinimumBalanceCents(walletOwner) };
+      audit("order.candidate_debt_limit_blocked", "order_candidate", candidateId, { captainId: captain.id, chargedWalletId: walletOwner.id, requiredCents: balanceGuard.requiredCents, balanceCents: balanceGuard.balanceCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner), reserveCents: 0, fixedBalanceCents: walletOwner.role === "captain" ? CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS : 0, policy: "order_confirmation_may_use_fixed_five_jod_down_to_zero" });
+      return { state: "insufficient_balance", captain, chargedWallet: walletOwner, balanceCents: balanceGuard.balanceCents, requiredCents: balanceGuard.requiredCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner) };
     }
     const stamp = now();
     const companyWalletCharge = walletOwner.role === "company";
@@ -12467,10 +12474,10 @@ function settleHistoricalConfirmedOrder({ orderId, captainId, acceptedMessageId,
     const company = companyUser();
     const walletOwner = captain.is_bot === 1 && BOT_FINANCIAL_MODE === "company" ? company : captain;
     if (!walletOwner) return { state: "unlinked" };
-    const balanceGuard = evaluateBalance({ balanceCents: Number(walletOwner.wallet_cents || 0), requiredCents: Number(settlement.confirmingCaptainFeeCents || 0), minimumBalanceCents: walletMinimumBalanceCents(walletOwner) });
+    const balanceGuard = evaluateBalance({ balanceCents: Number(walletOwner.wallet_cents || 0), requiredCents: Number(settlement.confirmingCaptainFeeCents || 0), minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner) });
     if (!balanceGuard.allowed) {
-      audit("order.history.debt_limit_blocked", "order", orderId, { captainId: captain.id, requiredCents: balanceGuard.requiredCents, balanceCents: balanceGuard.balanceCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletMinimumBalanceCents(walletOwner), reserveCents: walletOwner.role === "captain" ? CAPTAIN_WALLET_RESERVE_CENTS : 0, policy: "captain_wallet_reserve_preserved" });
-      return { state: "insufficient_balance", captain, chargedWallet: walletOwner, balanceCents: balanceGuard.balanceCents, requiredCents: balanceGuard.requiredCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletMinimumBalanceCents(walletOwner) };
+      audit("order.history.debt_limit_blocked", "order", orderId, { captainId: captain.id, requiredCents: balanceGuard.requiredCents, balanceCents: balanceGuard.balanceCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner), reserveCents: 0, fixedBalanceCents: walletOwner.role === "captain" ? CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS : 0, policy: "order_confirmation_may_use_fixed_five_jod_down_to_zero" });
+      return { state: "insufficient_balance", captain, chargedWallet: walletOwner, balanceCents: balanceGuard.balanceCents, requiredCents: balanceGuard.requiredCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner) };
     }
     const stamp = acceptedAt || now();
     const details = JSON.stringify({ orderNo: current.order_no, historical: true, priceCents: current.price_cents, origin: current.origin, destination: current.destination, orderKind: current.order_kind, producerRateBps: policy.producerRateBps, companyRateBps: policy.companyRateBps });
@@ -14280,13 +14287,20 @@ app.get("/api/captain/overview", requireCaptain, captainReadLimiter, (req, res) 
   res.setHeader("Cache-Control", "no-store");
   res.json({
     user: { id: user.id, phone: user.phone, name: user.name, vehicleType: user.vehicle_type || null, vehicleModel: user.vehicle_model || null, role: user.role, active: Boolean(user.active), accountStatus: user.account_status, authMethod: normalizeCaptainAuthMethod(user.captain_auth_method), lastLoginAt: user.captain_last_login_at, uiDesign },
-    wallet: {
-      currency: "JOD",
-      ...captainWalletBalanceDetails(user.wallet_cents),
-      withdrawalEligible: captainWithdrawalEligibility(user.wallet_cents).eligible,
-      withdrawalMinimumBalance: money(captainWithdrawalEligibility(user.wallet_cents).minimumBalanceCents),
-      withdrawalMinimumBalanceCents: captainWithdrawalEligibility(user.wallet_cents).minimumBalanceCents,
-    },
+    wallet: (() => {
+      const withdrawal = captainWithdrawalEligibility(user.wallet_cents);
+      return {
+        currency: "JOD",
+        ...captainWalletBalanceDetails(user.wallet_cents),
+        withdrawalEligible: withdrawal.eligible,
+        withdrawalWithdrawable: money(withdrawal.withdrawableCents),
+        withdrawalWithdrawableCents: withdrawal.withdrawableCents,
+        withdrawalFixedBalance: money(withdrawal.fixedBalanceCents),
+        withdrawalFixedBalanceCents: withdrawal.fixedBalanceCents,
+        withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents),
+        withdrawalMinimumBalanceCents: withdrawal.minimumBalanceCents,
+      };
+    })(),
     earnings: { gross: money(totals?.posted_share_cents || 0), fees: money(totals?.executed_debit_cents || 0), net: money(Number(totals?.posted_share_cents || 0) - Number(totals?.executed_debit_cents || 0)), postedShare: money(totals?.posted_share_cents || 0), executedDebit: money(totals?.executed_debit_cents || 0), postedOrders: Number(totals?.posted_orders || 0), executedOrders: Number(totals?.executed_orders || 0), policy: { normal: { postedRate: `${captainRates.producerRatePercent}%`, companyRate: `${captainRates.companyRatePercent}%`, executorDebit: `${captainRates.totalRatePercent}%` }, order: { postedRate: `${captainRates.specialOrderProducerRatePercent}%`, companyRate: `${captainRates.specialOrderCompanyRatePercent}%`, executorDebit: `${captainRates.specialOrderTotalRatePercent}%` } } },
     entries,
     trips,
@@ -15295,6 +15309,10 @@ function captainWithdrawalRequestRows(status = "pending", limit = 100, captainUs
       currentReserveCents: currentWallet.reserveCents,
       currentSpendable: currentWallet.spendable,
       currentSpendableCents: currentWallet.spendableCents,
+      currentWithdrawable: money(currentWithdrawal.withdrawableCents),
+      currentWithdrawableCents: currentWithdrawal.withdrawableCents,
+      currentFixedBalance: money(currentWithdrawal.fixedBalanceCents),
+      currentFixedBalanceCents: currentWithdrawal.fixedBalanceCents,
       currentWithdrawalEligible: currentWithdrawal.eligible,
       withdrawalMinimumBalance: money(currentWithdrawal.minimumBalanceCents),
       withdrawalMinimumBalanceCents: currentWithdrawal.minimumBalanceCents,
@@ -17356,8 +17374,8 @@ function handleAdminDirectWalletDebit(req, res) {
   if (!withdrawal.eligible) {
     return res.status(409).json({ error: `لا يمكن خصم أي رصيد إلا عندما يتجاوز رصيد الكابتن ${money(withdrawal.minimumBalanceCents)} دينار؛ الرصيد الحالي ${money(currentBalance)} دينار`, code: "WITHDRAWAL_MINIMUM_BALANCE_NOT_MET", balance: money(currentBalance), balanceCents: currentBalance, withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents), withdrawalMinimumBalanceCents: withdrawal.minimumBalanceCents, withdrawalEligible: false, financialMutation: false });
   }
-  if (currentBalance < amountCents) {
-    return res.status(409).json({ error: "الرصيد الحالي لا يكفي للخصم المطلوب", code: "INSUFFICIENT_BALANCE_FOR_MANUAL_DEBIT", balance: money(currentBalance), balanceCents: currentBalance, requested: money(amountCents), financialMutation: false });
+  if (amountCents > withdrawal.withdrawableCents) {
+    return res.status(409).json({ error: `المبلغ يتجاوز الزائد القابل للخصم فوق الحد الثابت ${money(withdrawal.fixedBalanceCents)} دينار؛ المتاح ${money(withdrawal.withdrawableCents)} دينار`, code: "WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD", balance: money(currentBalance), balanceCents: currentBalance, requested: money(amountCents), withdrawable: money(withdrawal.withdrawableCents), withdrawableCents: withdrawal.withdrawableCents, fixedBalance: money(withdrawal.fixedBalanceCents), fixedBalanceCents: withdrawal.fixedBalanceCents, financialMutation: false });
   }
   const nextBalance = currentBalance - amountCents;
   const reference = "ADMIN-DEBIT-" + Date.now() + "-" + crypto.randomBytes(4).toString("hex");
@@ -17389,7 +17407,7 @@ function buildCaptainCommissionWithdrawalPreview(captain) {
   const balanceCents = Number(captain?.wallet_cents || 0);
   const wallet = captainWalletBalanceDetails(balanceCents);
   const withdrawal = captainWithdrawalEligibility(balanceCents);
-  const withdrawableCents = withdrawal.eligible ? wallet.spendableCents : 0;
+  const withdrawableCents = withdrawal.withdrawableCents;
   return {
     mutation: "none",
     ownerOnly: true,
@@ -17402,6 +17420,8 @@ function buildCaptainCommissionWithdrawalPreview(captain) {
     spendableCents: wallet.spendableCents,
     withdrawable: money(withdrawableCents),
     withdrawableCents,
+    fixedBalance: money(withdrawal.fixedBalanceCents),
+    fixedBalanceCents: withdrawal.fixedBalanceCents,
     minimumBalanceCents: wallet.minimumBalanceCents,
     withdrawalEligible: withdrawal.eligible,
     withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents),
@@ -17468,10 +17488,11 @@ app.post("/api/admin/captains/:id/commission-withdrawal", requireOwnerAdmin, adm
         belowMinimum.code = "WITHDRAWAL_MINIMUM_BALANCE_NOT_MET";
         throw belowMinimum;
       }
-      const withdrawableCents = captainWalletSpendability(currentBalanceCents, captainWalletMinimumBalanceCents()).spendableCents;
+      const withdrawableCents = withdrawal.withdrawableCents;
       if (amountCents > withdrawableCents) {
-        const insufficient = new Error(`المبلغ يتجاوز الرصيد المتاح بعد حجز ${money(CAPTAIN_WALLET_RESERVE_CENTS)} دينار (${money(withdrawableCents)})`);
+        const insufficient = new Error(`المبلغ يتجاوز الزائد القابل للسحب فوق الحد الثابت ${money(withdrawal.fixedBalanceCents)} دينار (${money(withdrawableCents)})`);
         insufficient.statusCode = 409;
+        insufficient.code = "WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD";
         throw insufficient;
       }
       const nextBalanceCents = currentBalanceCents - amountCents;
@@ -17501,6 +17522,7 @@ app.post("/api/admin/captains/:id/commission-withdrawal", requireOwnerAdmin, adm
       return { alreadyApplied: false, ledgerId: ledger.lastInsertRowid, reference, balanceCents: nextBalanceCents };
     })();
     const resultWallet = captainWalletBalanceDetails(result.balanceCents);
+    const resultWithdrawal = captainWithdrawalEligibility(result.balanceCents);
     res.status(result.alreadyApplied ? 200 : 201).json({
       success: true,
       ownerOnly: true,
@@ -17514,6 +17536,10 @@ app.post("/api/admin/captains/:id/commission-withdrawal", requireOwnerAdmin, adm
       reserveCents: resultWallet.reserveCents,
       spendable: resultWallet.spendable,
       spendableCents: resultWallet.spendableCents,
+      withdrawable: money(resultWithdrawal.withdrawableCents),
+      withdrawableCents: resultWithdrawal.withdrawableCents,
+      fixedBalance: money(resultWithdrawal.fixedBalanceCents),
+      fixedBalanceCents: resultWithdrawal.fixedBalanceCents,
       delivery: "wallet_only",
       whatsappSent: false,
       message: result.alreadyApplied ? "سحب العمولة مسجل مسبقًا ولم يُكرر." : "تم تسجيل سحب العمولة في دفتر محفظة الكابتن بقرار المالك.",
@@ -17560,8 +17586,8 @@ app.post("/api/admin/captain-withdrawal-requests/:id/decision", requireOwnerAdmi
       const amountCents = Number(request.amount_cents || 0);
       const withdrawal = captainWithdrawalEligibility(currentBalanceCents);
       if (!withdrawal.eligible) { const error = new Error(`لا يمكن اعتماد سحب أي رصيد إلا عندما يتجاوز رصيد الكابتن ${money(withdrawal.minimumBalanceCents)} دينار؛ الرصيد الحالي ${money(currentBalanceCents)} دينار`); error.statusCode = 409; error.code = "WITHDRAWAL_MINIMUM_BALANCE_NOT_MET"; throw error; }
-      const availableCents = captainWalletSpendability(currentBalanceCents, captainWalletMinimumBalanceCents()).spendableCents;
-      if (amountCents > availableCents) { const error = new Error(`الرصيد الحالي لا يكفي بعد حجز ${money(CAPTAIN_WALLET_RESERVE_CENTS)} دينار؛ المتاح ${money(availableCents)}`); error.statusCode = 409; throw error; }
+      const availableCents = withdrawal.withdrawableCents;
+      if (amountCents > availableCents) { const error = new Error(`المبلغ يتجاوز الزائد القابل للسحب فوق الحد الثابت ${money(withdrawal.fixedBalanceCents)} دينار؛ المتاح ${money(availableCents)}`); error.statusCode = 409; error.code = "WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD"; throw error; }
       const nextBalanceCents = currentBalanceCents - amountCents;
       const ledgerKey = approvalKey;
       const existing = db.prepare("SELECT id,amount_cents,balance_after_cents,reference FROM wallet_ledger WHERE idempotency_key=? LIMIT 1").get(ledgerKey);
@@ -17581,7 +17607,8 @@ app.post("/api/admin/captain-withdrawal-requests/:id/decision", requireOwnerAdmi
     })();
     if (result.alreadyDecided) return res.json({ success: true, alreadyDecided: true, decision: result.decision || result.request?.status, requestCode: result.requestCode || result.request?.request_code, ledgerId: result.ledgerId || result.request?.approved_ledger_id || null, financialMutation: false, message: "تمت معالجة طلب السحب مسبقًا ولم تتكرر الحركة" });
     const resultWallet = result.balanceCents === undefined ? null : captainWalletBalanceDetails(result.balanceCents);
-    return res.status(decision === "approve" ? 201 : 200).json({ success: true, decision, requestCode: result.requestCode, ledgerId: result.ledgerId || null, balance: resultWallet?.balance ?? null, balanceCents: resultWallet?.balanceCents ?? null, reserve: resultWallet?.reserve ?? null, reserveCents: resultWallet?.reserveCents ?? null, spendable: resultWallet?.spendable ?? null, spendableCents: resultWallet?.spendableCents ?? null, financialMutation: decision === "approve", delivery: "wallet_only", whatsappSent: false, message: decision === "approve" ? "تمت الموافقة وتسجيل الخصم الداخلي" : "تم رفض طلب السحب دون حركة مالية" });
+    const resultWithdrawal = result.balanceCents === undefined ? null : captainWithdrawalEligibility(result.balanceCents);
+    return res.status(decision === "approve" ? 201 : 200).json({ success: true, decision, requestCode: result.requestCode, ledgerId: result.ledgerId || null, balance: resultWallet?.balance ?? null, balanceCents: resultWallet?.balanceCents ?? null, reserve: resultWallet?.reserve ?? null, reserveCents: resultWallet?.reserveCents ?? null, spendable: resultWallet?.spendable ?? null, spendableCents: resultWallet?.spendableCents ?? null, withdrawable: resultWithdrawal ? money(resultWithdrawal.withdrawableCents) : null, withdrawableCents: resultWithdrawal?.withdrawableCents ?? null, fixedBalance: resultWithdrawal ? money(resultWithdrawal.fixedBalanceCents) : null, fixedBalanceCents: resultWithdrawal?.fixedBalanceCents ?? null, financialMutation: decision === "approve", delivery: "wallet_only", whatsappSent: false, message: decision === "approve" ? "تمت الموافقة وتسجيل الخصم الداخلي" : "تم رفض طلب السحب دون حركة مالية" });
   } catch (error) {
     res.status(Number(error?.statusCode) || 409).json({ error: error?.message || "تعذر معالجة طلب السحب", code: error?.code || null, financialMutation: false });
   }
@@ -21330,14 +21357,14 @@ app.post("/api/captain/withdrawal-requests", requireCaptain, adminMutationLimite
   const wallet = captainWalletBalanceDetails(captain.wallet_cents);
   const withdrawal = captainWithdrawalEligibility(captain.wallet_cents);
   if (!withdrawal.eligible) return res.status(409).json({ error: `لا يمكن طلب سحب أي رصيد إلا عندما يتجاوز رصيدك ${money(withdrawal.minimumBalanceCents)} دينار؛ رصيدك الحالي ${money(captain.wallet_cents)} دينار`, code: "WITHDRAWAL_MINIMUM_BALANCE_NOT_MET", balance: wallet.balance, balanceCents: wallet.balanceCents, withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents), withdrawalMinimumBalanceCents: withdrawal.minimumBalanceCents, withdrawalEligible: false, financialMutation: false });
-  if (amountCents > wallet.spendableCents) return res.status(409).json({ error: `المبلغ يتجاوز المتاح بعد حجز ${money(CAPTAIN_WALLET_RESERVE_CENTS)} دينار (${wallet.spendable} JOD)` });
+  if (amountCents > withdrawal.withdrawableCents) return res.status(409).json({ error: `المبلغ يتجاوز الزائد القابل للسحب فوق الحد الثابت ${money(withdrawal.fixedBalanceCents)} دينار (${money(withdrawal.withdrawableCents)} JOD)`, code: "WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD", balance: wallet.balance, balanceCents: wallet.balanceCents, withdrawable: money(withdrawal.withdrawableCents), withdrawableCents: withdrawal.withdrawableCents, fixedBalance: money(withdrawal.fixedBalanceCents), fixedBalanceCents: withdrawal.fixedBalanceCents, financialMutation: false });
   const open = db.prepare("SELECT request_code FROM captain_withdrawal_requests WHERE captain_user_id=? AND status='pending' ORDER BY id DESC LIMIT 1").get(captain.id);
   if (open) return res.status(409).json({ error: `لديك طلب سحب مفتوح بالفعل: ${open.request_code}` });
   const stamp = now();
   const requestCode = `CAPTAIN-WITHDRAWAL-${captain.id}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
   const result = db.prepare("INSERT INTO captain_withdrawal_requests(request_code,captain_user_id,amount_cents,balance_snapshot_cents,note,status,created_at,updated_at) VALUES(?,?,?,?,?,'pending',?,?)").run(requestCode, captain.id, amountCents, Number(captain.wallet_cents || 0), note || null, stamp, stamp);
   audit("captain.withdrawal_request.created", "captain_withdrawal_request", requestCode, { captainId: captain.id, amountCents, balanceSnapshotCents: Number(captain.wallet_cents || 0) }, captain.id);
-  res.status(201).json({ success: true, requestId: result.lastInsertRowid, requestCode, status: "pending", balance: wallet.balance, balanceCents: wallet.balanceCents, reserve: wallet.reserve, reserveCents: wallet.reserveCents, spendable: wallet.spendable, spendableCents: wallet.spendableCents, withdrawalEligible: true, withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents), withdrawalMinimumBalanceCents: withdrawal.minimumBalanceCents, message: "تم إرسال طلب السحب إلى المالك دون خصم من الرصيد" });
+  res.status(201).json({ success: true, requestId: result.lastInsertRowid, requestCode, status: "pending", balance: wallet.balance, balanceCents: wallet.balanceCents, reserve: wallet.reserve, reserveCents: wallet.reserveCents, spendable: wallet.spendable, spendableCents: wallet.spendableCents, withdrawalEligible: true, withdrawable: money(withdrawal.withdrawableCents), withdrawableCents: withdrawal.withdrawableCents, fixedBalance: money(withdrawal.fixedBalanceCents), fixedBalanceCents: withdrawal.fixedBalanceCents, withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents), withdrawalMinimumBalanceCents: withdrawal.minimumBalanceCents, message: "تم إرسال طلب السحب إلى المالك دون خصم من الرصيد" });
 });
 app.post("/api/captain/redeem-card", requireCaptain, (req, res) => {
   const captain = db.prepare("SELECT id,name,phone,wallet_cents,active,account_status FROM users WHERE id=? AND role='captain' LIMIT 1").get(req.captainSession.userId);
@@ -21542,7 +21569,7 @@ app.get("/api/admin/overview", requireAdmin, adminReadLimiter, v27AdminReadCache
   const companyEarnings = db.prepare("SELECT COALESCE(SUM(CASE WHEN type='commission_company' THEN amount_cents ELSE 0 END),0) AS cents, COUNT(CASE WHEN type='commission_company' THEN 1 END) AS entries FROM wallet_ledger WHERE user_id=?").get(company.id);
   const overviewRates = settlementPolicyResponse();
   const companyWallet = companyWalletSummary();
-  res.json({ orders, accepted, pendingConfirmation, customerLeads, companyBalance: money(company.wallet_cents), companyWallet, companyEarnings: { total: money(companyEarnings.cents), entries: companyEarnings.entries }, wallets, ledgerMoves, cards: { issued: issuedCards, redeemed: redeemedCards, void: voidCards }, groupId: getSetting("group_id", null), rules: { normalOrders: { captainCashFromCustomer: "100%", producerWalletCredit: `${overviewRates.producerRatePercent}%`, confirmingCaptainWalletDebit: `${overviewRates.totalRatePercent}%`, companyWalletCredit: `${overviewRates.companyRatePercent}%` }, order: { captainCashFromCustomer: "100%", producerWalletCredit: `${overviewRates.specialOrderProducerRatePercent}%`, confirmingCaptainWalletDebit: `${overviewRates.specialOrderTotalRatePercent}%`, companyWalletCredit: `${overviewRates.specialOrderCompanyRatePercent}%` }, debtPolicyEnabled: CAPTAIN_DEBT_POLICY_ENABLED, manualWalletDebitsEnabled: CAPTAIN_MANUAL_WALLET_CHANGES_ENABLED, debtLimit: `${money(captainWalletMinimumBalanceCents())} JOD حد أدنى بعد الخصم`, captainWalletReserve: `${money(CAPTAIN_WALLET_RESERVE_CENTS)} JOD احتياطي محجوز`, withdrawalPolicy: `لا يُسحب أو يُخصم أي رصيد إلا عندما يتجاوز رصيد الكابتن ${money(CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS)} JOD`, orderSettlementDebtPolicy: `يُرفض تثبيت الطلب إذا أدى الخصم إلى نزول رصيد الكابتن عن ${money(captainWalletMinimumBalanceCents())} JOD؛ الطلب العادي يخصم ${overviewRates.totalRatePercent}% والأوردر يخصم ${overviewRates.specialOrderTotalRatePercent}%`, lowBalanceWarning: `${money(CAPTAIN_LOW_BALANCE_WARNING_CENTS)} JOD`, negativeBalanceAction: "يُرفض الرصيد السالب، مع إبقاء الكابتن نشطًا ومنع الإزالة أو التعطيل بسبب نقص الرصيد", fare: "الكابتن يستلم كامل قيمة الرحلة نقدًا من الزبون" }, confirmation: { method: "إعجاب كابتن تنزيل الطلب على رد تم المحدد", settlementAfterConfirmation: true, automatic: true } });
+  res.json({ orders, accepted, pendingConfirmation, customerLeads, companyBalance: money(company.wallet_cents), companyWallet, companyEarnings: { total: money(companyEarnings.cents), entries: companyEarnings.entries }, wallets, ledgerMoves, cards: { issued: issuedCards, redeemed: redeemedCards, void: voidCards }, groupId: getSetting("group_id", null), rules: { normalOrders: { captainCashFromCustomer: "100%", producerWalletCredit: `${overviewRates.producerRatePercent}%`, confirmingCaptainWalletDebit: `${overviewRates.totalRatePercent}%`, companyWalletCredit: `${overviewRates.companyRatePercent}%` }, order: { captainCashFromCustomer: "100%", producerWalletCredit: `${overviewRates.specialOrderProducerRatePercent}%`, confirmingCaptainWalletDebit: `${overviewRates.specialOrderTotalRatePercent}%`, companyWalletCredit: `${overviewRates.specialOrderCompanyRatePercent}%` }, debtPolicyEnabled: CAPTAIN_DEBT_POLICY_ENABLED, manualWalletDebitsEnabled: CAPTAIN_MANUAL_WALLET_CHANGES_ENABLED, debtLimit: `${money(captainWalletMinimumBalanceCents())} JOD حد أدنى بعد الخصومات الإدارية`, captainWalletReserve: `${money(CAPTAIN_WALLET_RESERVE_CENTS)} JOD احتياطي تشغيلي`, withdrawalPolicy: `الخمسة دنانير حد ثابت غير قابل للسحب؛ لا يُسحب أو يُخصم أي رصيد إلا إذا تجاوز رصيد الكابتن ${money(CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS)} JOD، وبحد أقصى هو الزائد فوق هذا الحد`, orderSettlementDebtPolicy: `تثبيت الطلب مستثنى من الحد الثابت ويجوز أن يخصم العمولة من كامل الرصيد بما فيه الخمسة دنانير، بشرط ألا ينزل الرصيد عن صفر؛ الطلب العادي يخصم ${overviewRates.totalRatePercent}% والأوردر يخصم ${overviewRates.specialOrderTotalRatePercent}%`, lowBalanceWarning: `${money(CAPTAIN_LOW_BALANCE_WARNING_CENTS)} JOD`, negativeBalanceAction: "يُرفض الرصيد السالب، مع إبقاء الكابتن نشطًا ومنع الإزالة أو التعطيل بسبب نقص الرصيد", fare: "الكابتن يستلم كامل قيمة الرحلة نقدًا من الزبون" }, confirmation: { method: "إعجاب كابتن تنزيل الطلب على رد تم المحدد", settlementAfterConfirmation: true, automatic: true } });
 });
 app.get("/api/admin/leads", requireAdmin, adminReadLimiter, v27AdminReadCache("leads", 2000), (req, res) => {
   const rows = db.prepare("SELECT id,phone,name,direction,travel_mode,travel_date,travelers_count,state,created_at,updated_at FROM customer_leads ORDER BY updated_at DESC LIMIT 200").all();

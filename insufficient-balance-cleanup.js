@@ -23,9 +23,12 @@ function captainWalletSpendability(balanceCents, minimumBalanceCents = CAPTAIN_W
 function captainWithdrawalEligibility(balanceCents) {
   const balance = Number(balanceCents);
   if (!Number.isSafeInteger(balance)) throw new TypeError("wallet balance values must be safe integers");
+  const withdrawableCents = Math.max(0, balance - CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS);
   return {
     balanceCents: balance,
+    fixedBalanceCents: CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS,
     minimumBalanceCents: CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS,
+    withdrawableCents,
     eligible: balance > CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS,
   };
 }

@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const server = fs.readFileSync('server.js', 'utf8');
 const admin = fs.readFileSync('admin.html', 'utf8');
 
-assert.match(server, /app\.get\("\/admin\.html", \(req, res\) => sendPrimaryPanel\(res\)\)/);
+assert.match(server, /app\.get\("\/admin\.html", \(req, res\) => retiredPanel\(res\)\)/);
+assert.match(server, /app\.get\("\/admin-v26\.html", \(req, res\) => \{/);
 assert.match(server, /function handleAdminDirectWalletCredit\(req, res\)/);
 assert.match(server, /app\.post\(\"\/api\/admin\/users\/:id\/direct-credit\", requireBotWalletOwner, handleAdminDirectWalletCredit\)/);
 assert.match(server, /app\.post\(\"\/api\/admin\/captains\/:id\/direct-credit\", requireBotWalletOwner, handleAdminDirectWalletCredit\)/);

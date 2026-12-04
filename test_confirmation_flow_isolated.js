@@ -195,14 +195,14 @@ vm.runInNewContext(`${confirmationTextSource}\n${confirmationOrderNoSource}\n${m
 
 assert.strictEqual(candidate.status, "pending");
 assert.strictEqual(ledgers.length, 0, "لا توجد تسوية قبل أي لايك");
-users[3].wallet_cents = 399;
+users[3].wallet_cents = 299;
 const belowReserveAcceptance = context.registerAcceptance({ groupId: candidate.group_id, messageId: "captain-done-low", senderPhone: users[3].phone, senderName: users[3].name, candidate });
-assert.strictEqual(belowReserveAcceptance.state, "insufficient_balance", "يُرفض قبول العمل إذا كان سيستهلك جزءًا من الدينار المحجوز");
+assert.strictEqual(belowReserveAcceptance.state, "insufficient_balance", "يُرفض قبول العمل إذا لم يكن الرصيد كافيًا للعمولة دون النزول عن صفر");
 assert.strictEqual(acceptanceInsertCount, 0, "لا تُسجل موافقة ولا يحدث أي تغيير مالي عند عدم كفاية المتاح");
 assert.strictEqual(ledgers.length, 0, "لا يُكتب دفتر مالي عند رفض القبول تحت الاحتياطي");
-users[3].wallet_cents = 400;
+users[3].wallet_cents = 300;
 const exactReserveAcceptance = context.registerAcceptance({ groupId: candidate.group_id, messageId: "captain-done-1", senderPhone: users[3].phone, senderName: users[3].name, candidate });
-assert.strictEqual(exactReserveAcceptance.state, "recorded", "يُقبل العمل عندما تبقى 100 سنت بعد العمولة");
+assert.strictEqual(exactReserveAcceptance.state, "recorded", "يُقبل العمل عندما تستهلك العمولة كامل الرصيد بما فيه الخمسة دنانير وتنتهي عند صفر");
 assert.strictEqual(acceptanceInsertCount, 1, "تُسجل الموافقة فقط بعد اجتياز حد الاحتياطي");
 
 (async () => {
@@ -231,7 +231,7 @@ assert.strictEqual(acceptanceInsertCount, 1, "تُسجل الموافقة فقط
   await context.handleMessageReaction({ reaction: "👍", msgId: "captain-done-1", senderPhone: "962771111111" });
   assert.strictEqual(candidate.status, "finalized", "تفاعل المالك المكرر يبقى idempotent");
   assert.strictEqual(ledgers.length, 3, "تسجل الحركات الثلاث فقط بعد التثبيت");
-  assert.strictEqual(users[3].wallet_cents, 100, "يُخصم 15% من محفظة الكابتن المنفذ");
+  assert.strictEqual(users[3].wallet_cents, 0, "تُخصم العمولة من كامل الرصيد بما فيه الخمسة دنانير وتنتهي عند صفر");
   assert.strictEqual(users[2].wallet_cents, 240, "تضاف 12% لمحفظة كابتن تنزيل الطلب");
   assert.strictEqual(users[1].wallet_cents, 60, "تضاف 3% لمحفظة الشركة");
   assert.strictEqual(messages.length, 1, "ترسل رسالة تأكيد واحدة بعد التثبيت");

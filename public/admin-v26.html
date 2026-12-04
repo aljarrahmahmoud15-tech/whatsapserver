@@ -171,28 +171,27 @@
     if(!requests.length){showToast('لا يوجد طلب سحب معلّق لهذا الكابتن.');return}
     if(requests.length!==1){showToast('يوجد أكثر من طلب سحب معلّق لهذا الكابتن؛ لم يُنفذ أي قرار. راجع الطلبات قبل الاختيار.');return}
     const request=requests[0];
-    if(!request||request.id===null||request.id===undefined||request.captainUserId===null||request.captainUserId===undefined||request.amountCents===null||request.amountCents===undefined||request.currentBalanceCents===null||request.currentBalanceCents===undefined||request.currentReserveCents===null||request.currentReserveCents===undefined||request.currentSpendableCents===null||request.currentSpendableCents===undefined){showToast('بيانات طلب السحب غير مكتملة؛ لم يُنفذ أي قرار.');return}
+    if(!request||request.id===null||request.id===undefined||request.captainUserId===null||request.captainUserId===undefined||request.amountCents===null||request.amountCents===undefined||request.currentBalanceCents===null||request.currentBalanceCents===undefined||request.currentReserveCents===null||request.currentReserveCents===undefined||request.currentSpendableCents===null||request.currentSpendableCents===undefined||request.currentWithdrawableCents===null||request.currentWithdrawableCents===undefined){showToast('بيانات طلب السحب غير مكتملة؛ لم يُنفذ أي قرار.');return}
     const requestId=Number(request.id);
     const captainUserId=Number(request.captainUserId);
     const amountCents=Number(request.amountCents);
     const currentBalanceCents=Number(request.currentBalanceCents);
     const currentReserveCents=Number(request.currentReserveCents);
     const currentSpendableCents=Number(request.currentSpendableCents);
-    if(!Number.isSafeInteger(requestId)||requestId<1||!Number.isSafeInteger(captainUserId)||captainUserId!==Number(id)||request.status!=='pending'||!Number.isSafeInteger(amountCents)||amountCents<1||!Number.isSafeInteger(currentBalanceCents)||currentBalanceCents<0||!Number.isSafeInteger(currentReserveCents)||currentReserveCents<0||currentReserveCents>currentBalanceCents||!Number.isSafeInteger(currentSpendableCents)||currentSpendableCents<0||currentSpendableCents>currentBalanceCents){showToast('بيانات طلب السحب غير صالحة أو تغيّرت؛ لم يُنفذ أي قرار.');return}
-    if(!request.currentWithdrawalEligible||currentBalanceCents<=500){showToast('لا يمكن سحب أي رصيد إلا عندما يتجاوز رصيد الكابتن 5.00 د.أ. الرصيد الحالي: '+((currentBalanceCents)/100).toFixed(2)+' د.أ؛ لم يُرسل أي قرار.');return}if(amountCents>currentSpendableCents){showToast('المتاح بعد حجز الدينار لا يكفي لهذا الطلب؛ لم يُرسل أي قرار.');return}
+    const currentWithdrawableCents=Number(request.currentWithdrawableCents);
+    if(!Number.isSafeInteger(requestId)||requestId<1||!Number.isSafeInteger(captainUserId)||captainUserId!==Number(id)||request.status!=='pending'||!Number.isSafeInteger(amountCents)||amountCents<1||!Number.isSafeInteger(currentBalanceCents)||currentBalanceCents<0||!Number.isSafeInteger(currentReserveCents)||currentReserveCents<0||currentReserveCents>currentBalanceCents||!Number.isSafeInteger(currentSpendableCents)||currentSpendableCents<0||currentSpendableCents>currentBalanceCents||!Number.isSafeInteger(currentWithdrawableCents)||currentWithdrawableCents<0||currentWithdrawableCents>currentBalanceCents){showToast('بيانات طلب السحب غير صالحة أو تغيّرت؛ لم يُنفذ أي قرار.');return}
+    if(!request.currentWithdrawalEligible||currentBalanceCents<=500){showToast('لا يمكن سحب أي رصيد إلا عندما يتجاوز رصيد الكابتن 5.00 د.أ. الرصيد الحالي: '+((currentBalanceCents)/100).toFixed(2)+' د.أ؛ لم يُرسل أي قرار.');return}if(amountCents>currentWithdrawableCents){showToast('المتاح فوق الحد الثابت لا يكفي لهذا الطلب؛ لم يُرسل أي قرار.');return}
     const ownerNoteInput=window.prompt('اكتب ملاحظة المالك لاعتماد طلب السحب (3 إلى 240 حرفًا):','');
     if(ownerNoteInput===null)return;
     const ownerNote=String(ownerNoteInput).trim();
     if(ownerNote.length<3||ownerNote.length>240){showToast('ملاحظة المالك يجب أن تكون بين 3 و240 حرفًا.');return}
     const formatJod=cents=>(Number(cents)/100).toFixed(2);
     const balanceAfterCents=currentBalanceCents-amountCents;
-    const reserveAfterCents=Math.min(balanceAfterCents,currentReserveCents);
-    const spendableAfterCents=Math.max(0,balanceAfterCents-reserveAfterCents);
     const requestCode=String(request.requestCode||('#'+requestId));
     const confirmationText=`اعتماد طلب السحب ${requestCode} للكابتن ${captainName(captain)} بقيمة ${formatJod(amountCents)} JOD؟
 
-الرصيد الحالي: ${formatJod(currentBalanceCents)} JOD · المتاح حاليًا: ${formatJod(currentSpendableCents)} JOD
-بعد الاعتماد: الإجمالي ${formatJod(balanceAfterCents)} JOD · المحجوز ${formatJod(reserveAfterCents)} JOD · المتاح ${formatJod(spendableAfterCents)} JOD
+الرصيد الحالي: ${formatJod(currentBalanceCents)} JOD · المتاح فوق الحد الثابت حاليًا: ${formatJod(currentWithdrawableCents)} JOD
+بعد الاعتماد: الإجمالي ${formatJod(balanceAfterCents)} JOD · الحد الثابت ${formatJod(500)} JOD · المتاح للسحب ${formatJod(Math.max(0,balanceAfterCents-500))} JOD
 
 سيُسجل خصم داخلي حقيقي الآن من محفظة الكابتن. سيُعاد التحقق من الرصيد والحجز قبل الكتابة. لا يوجد تحويل خارجي ولا رسالة WhatsApp.`;
     if(!window.confirm(confirmationText))return;
@@ -201,7 +200,7 @@
     const result=await api('/api/admin/captain-withdrawal-requests/'+encodeURIComponent(requestId)+'/decision',{method:'POST',body:JSON.stringify({decision:'approve',reason:ownerNote,confirmation:'OWNER_CAPTAIN_WITHDRAWAL_APPROVAL',idempotencyKey})});
     if(result?.alreadyDecided){showToast(result.message||'تمت معالجة طلب السحب مسبقًا؛ لم تتكرر الحركة.');try{await loadData()}catch(_){}return}
     if(result?.financialMutation!==true){showToast(result?.message||'لم يُسجل أي خصم.');return}
-    showToast(`تم اعتماد الطلب ${requestCode} وخصم ${formatJod(amountCents)} JOD. الإجمالي ${result.balance??'—'} JOD · المحجوز ${result.reserve??'—'} JOD · المتاح ${result.spendable??'—'} JOD.`);
+    showToast(`تم اعتماد الطلب ${requestCode} وخصم ${formatJod(amountCents)} JOD. الإجمالي ${result.balance??'—'} JOD · الحد الثابت ${result.fixedBalance??'5.00'} JOD · المتاح للسحب ${result.withdrawable??'0.00'} JOD.`);
     try{await loadData()}catch(_){showToast('تم تسجيل الخصم بنجاح، لكن تعذر تحديث قائمة الكباتن.')}
   }catch(error){showToast('تعذر اعتماد طلب السحب: '+(error?.message||'خطأ غير معروف'))}
   finally{button.disabled=false;button.textContent=originalText}

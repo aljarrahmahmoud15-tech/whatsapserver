@@ -7,7 +7,8 @@ const page = fs.readFileSync('./public/admin-v26.html', 'utf8');
 // --- manual debit -----------------------------------------------------------------
 assert.match(server, /function handleAdminDirectWalletDebit\(req, res\)/, 'V26 has an owner-only manual debit handler');
 assert.match(server, /app\.post\("\/api\/admin\/captains\/:id\/direct-debit", requireOwnerAdmin, adminMutationLimiter, handleAdminDirectWalletDebit\)/, 'the debit route is owner-only and rate limited');
-assert.ok(server.includes('INSUFFICIENT_BALANCE_FOR_MANUAL_DEBIT'), 'a debit may never push a captain wallet below zero');
+assert.ok(server.includes('WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD'), 'a debit may never consume the fixed 5.00 JOD');
+assert.ok(server.includes('amountCents > withdrawal.withdrawableCents'), 'the debit is capped at the balance above the fixed 5.00 JOD');
 assert.ok(server.includes('"admin_debit"'), 'the debit is written to the wallet ledger');
 assert.ok(server.includes('captain.wallet.debited_direct'), 'the debit is audited and notified');
 assert.ok(server.includes('balanceBeforeCents: currentBalance'), 'the ledger records the balance before the debit');

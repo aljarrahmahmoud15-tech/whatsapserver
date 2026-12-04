@@ -122,22 +122,15 @@ assert.doesNotMatch(page, /OWNER_VAULT_SECRET|owner-vault\.key|owner-vault|خز�
 assert.match(page, /المركبة/);
 assert.match(page, /v27-command\.css/);
 
-assert.match(server, /app\.get\("\/v27", v27PageLimiter, \(req, res\) =>/);
-assert.match(server, /app\.get\("\/v27\.html", v27PageLimiter, \(req, res\) =>/);
+assert.match(server, /app\.get\("\/v27", v27PageLimiter, \(req, res\) => retiredPanel\(res\)\)/);
+assert.match(server, /app\.get\("\/v27\.html", v27PageLimiter, \(req, res\) => retiredPanel\(res\)\)/);
 assert.match(server, /const v27PageLimiter = rateLimit/);
-// The requested legacy owner dashboard remains available; V27 is enabled through its explicit routes.
-assert.match(server, /app\.get\("\/admin", \(req, res\) =>/);
-assert.match(server, /app\.get\("\/admin-v27\.html", \(req, res\) =>/);
+// V27 and every legacy owner dashboard are retired with HTTP 410.
+assert.match(server, /app\.get\("\/admin", \(req, res\) => retiredPanel\(res\)\)/);
+assert.match(server, /app\.get\("\/admin-v27\.html", \(req, res\) => retiredPanel\(res\)\)/);
 assert.match(server, /app\.get\("\/admin-v26\.html", \(req, res\) =>/);
-assert.match(server, /app\.get\("\/v27", v27PageLimiter, \(req, res\) => sendPrimaryPanel\(res\)\)/);
-assert.match(server, /app\.get\("\/v27\.html", v27PageLimiter, \(req, res\) => sendPrimaryPanel\(res\)\)/);
-const adminRoute = server.slice(server.indexOf('app.get("/admin.html"'), server.indexOf('app.get("/admin-v27.html"'));
-assert.match(adminRoute, /sendPrimaryPanel\(res\)/);
-assert.match(fs.readFileSync('./admin.html', 'utf8'), /id="captainApprovalCard"/);
-assert.doesNotMatch(adminRoute, /admin-v27\.html/);
-const activeV27Route = server.slice(server.indexOf('app.get("/admin-v27.html"'), server.indexOf('app.get("/owner-direct"'));
-assert.match(activeV27Route, /sendPrimaryPanel\(res\)/);
-assert.doesNotMatch(activeV27Route, /admin-v27\.html"\)\);/);
+assert.match(server, /function retiredPanel\(res\)/);
+assert.match(server, /res\.status\(410\)/);
 
 for (const marker of ['backdrop-filter', 'prefers-reduced-motion', '.decision-grid', '.v27-qr-shell', '.v27-qr-frame', '.decision-detail', '.decision-kpi-grid', '.v27-readiness-grid', '.v27-feed']) {
   assert.match(css, new RegExp(escaped(marker)));

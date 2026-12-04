@@ -49,7 +49,7 @@ function insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCent
     `رُفض ردك «تم» على الطلب رقم ${String(publicTripNo || 'غير محدد')} لعدم كفاية الرصيد.`,
     `عمولة الطلب المطلوبة: ${money(requiredCents)} د.أ.`,
     `رصيدك الحالي: ${money(balanceCents)} د.أ.`,
-    `الرصيد المتاح للعمولة بعد الاحتياطي: ${money(availableCents)} د.أ.`,
+    `الرصيد المتاح للعمولة: ${money(availableCents)} د.أ.`,
     deletionStatus === 'deleted' ? 'تم حذف رسالة «تم» الخاصة بهذا الطلب فقط.' : 'لم يتأكد حذف رسالة «تم»، لكنها مرفوضة داخل النظام ولا تثبّت الطلب.',
     'الطلب يبقى متاحًا لكابتن آخر. لم تُخصم منك عمولة لهذا القبول.',
   ].join('\n');

@@ -1,1 +1,72 @@
-{"routes":[{"path":"/","title":"لوحة V26 — اللوحة الرئيسية المعتمدة"},{"path":"/admin-v26.html","title":"لوحة V26 — اللوحة الرئيسية المعتمدة"},{"path":"/waslni-v26","title":"لوحة V26 — اختصار"},{"path":"/book.html","title":"واجهة العميل للحجز"},{"path":"/join.html","title":"انضمام الكباتن"},{"path":"/support.html","title":"الدعم"},{"path":"/privacy-policy.html","title":"سياسة الخصوصية"},{"path":"/account-deletion.html","title":"حذف الحساب"},{"path":"/captain","title":"بوابة الكابتن"},{"path":"/captain/register","title":"تسجيل الكابتن"},{"path":"/v27/customer-bookings","title":"دورة الراكب والأوردر"},{"path":"/customer-booking-settings.html","title":"إعدادات دورة الراكب والأوردر"},{"path":"/group-repair.html","title":"إصلاح القروب"},{"path":"/qr","title":"QR"},{"path":"/qr-main","title":"QR الرئيسي"},{"path":"/status","title":"حالة الخدمة"},{"path":"/health","title":"فحص الجاهزية"},{"path":"/staff.html","title":"بوابة الموظفين (تظهر عند وجود حسابات موظفين فقط)"},{"path":"/ride.html","title":"تحويل إلى واجهة الحجز"}]}
+{
+  "routes": [
+    {
+      "path": "/admin-v26.html",
+      "title": "لوحة V26 — اللوحة الرئيسية المعتمدة"
+    },
+    {
+      "path": "/book.html",
+      "title": "واجهة العميل للحجز"
+    },
+    {
+      "path": "/join.html",
+      "title": "انضمام الكباتن"
+    },
+    {
+      "path": "/support.html",
+      "title": "الدعم"
+    },
+    {
+      "path": "/privacy-policy.html",
+      "title": "سياسة الخصوصية"
+    },
+    {
+      "path": "/account-deletion.html",
+      "title": "حذف الحساب"
+    },
+    {
+      "path": "/captain",
+      "title": "بوابة الكابتن"
+    },
+    {
+      "path": "/captain/register",
+      "title": "تسجيل الكابتن"
+    },
+    {
+      "path": "/v27/customer-bookings",
+      "title": "دورة الراكب والأوردر"
+    },
+    {
+      "path": "/customer-booking-settings.html",
+      "title": "إعدادات دورة الراكب والأوردر"
+    },
+    {
+      "path": "/group-repair.html",
+      "title": "إصلاح القروب"
+    },
+    {
+      "path": "/qr",
+      "title": "QR"
+    },
+    {
+      "path": "/qr-main",
+      "title": "QR الرئيسي"
+    },
+    {
+      "path": "/status",
+      "title": "حالة الخدمة"
+    },
+    {
+      "path": "/health",
+      "title": "فحص الجاهزية"
+    },
+    {
+      "path": "/staff.html",
+      "title": "بوابة الموظفين (تظهر عند وجود حسابات موظفين فقط)"
+    },
+    {
+      "path": "/ride.html",
+      "title": "تحويل إلى واجهة الحجز"
+    }
+  ]
+}
