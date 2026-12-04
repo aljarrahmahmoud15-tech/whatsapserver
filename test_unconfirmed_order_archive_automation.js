@@ -16,8 +16,8 @@ const serverSource = fs.readFileSync("server.js", "utf8");
 assert.match(serverSource, /function startUnconfirmedOpenOrderArchiveScheduler\(\) \{/);
 assert.match(serverSource, /scheduleUnconfirmedOpenOrderArchiveSweep\(\{ sweep, logger: console \}\)/);
 assert.match(serverSource, /startOrderArchiveScheduler\(\);\s+startUnconfirmedOpenOrderArchiveScheduler\(\);/);
-assert.match(serverSource, /const ORDER_ARCHIVE_AUTOMATION_ENABLED = false;/,
-  "the unrelated terminal-order archive scheduler remains paused");
+assert.match(serverSource, /const ORDER_ARCHIVE_AUTOMATION_ENABLED = String\(process\.env\.ORDER_ARCHIVE_AUTOMATION_ENABLED \?\? "true"\)\.trim\(\)\.toLowerCase\(\) !== "false";/,
+  "the terminal-order archive scheduler is enabled by default and supports an explicit pause");
 
 const GROUP = "approved-test-group@g.us";
 const OTHER_GROUP = "unapproved-test-group@g.us";

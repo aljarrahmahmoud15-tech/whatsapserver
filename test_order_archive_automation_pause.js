@@ -3,41 +3,42 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 const source = fs.readFileSync("server.js", "utf8");
-assert.match(source, /const ORDER_ARCHIVE_AUTOMATION_ENABLED = false;/,
-  "terminal-order auto-archive stays paused until separately re-authorized");
-
-const archiveMatch = source.match(/^function archiveExpiredOrders\(\) \{[\s\S]*?^\}/m);
-assert.ok(archiveMatch, "scheduled archive function exists for explicit future restoration");
-const archiveContext = { ORDER_ARCHIVE_AUTOMATION_ENABLED: false };
-vm.runInNewContext(`${archiveMatch[0]}\nthis.runArchive = archiveExpiredOrders;`, archiveContext);
-const result = archiveContext.runArchive();
-assert.deepEqual({ ...result }, {
-  archivedOrders: 0,
-  archivedCandidates: 0,
-  skipped: true,
-  reason: "owner_review_required",
-});
+assert.match(source, /const ORDER_ARCHIVE_AUTOMATION_ENABLED = String\(process\.env\.ORDER_ARCHIVE_AUTOMATION_ENABLED \?\? "true"\)\.trim\(\)\.toLowerCase\(\) !== "false";/,
+  "terminal-order auto-archive is enabled by default and can be paused explicitly");
 
 const schedulerMatch = source.match(/^function startOrderArchiveScheduler\(\) \{[\s\S]*?^\}/m);
 assert.ok(schedulerMatch, "archive scheduler exists");
-let cutoffInitializations = 0;
-let archiveCalls = 0;
-let scheduledIntervals = 0;
-const schedulerContext = {
-  ORDER_ARCHIVE_AUTOMATION_ENABLED: false,
-  initializeCaptainOrderVisibilityCutoffOnce: async () => {
-    cutoffInitializations += 1;
-    return { skipped: true };
-  },
-  archiveExpiredOrders: () => { archiveCalls += 1; },
-  setInterval: () => { scheduledIntervals += 1; throw new Error("disabled archive must not schedule a sweep"); },
-  setTimeout: () => { throw new Error("unexpected cutoff retry"); },
-  console: { error() {} },
-};
-vm.runInNewContext(`${schedulerMatch[0]}\nthis.startScheduler = startOrderArchiveScheduler;`, schedulerContext);
-schedulerContext.startScheduler();
-assert.equal(cutoffInitializations, 1, "the unrelated visibility-cutoff initialization remains available");
-assert.equal(archiveCalls, 0, "no startup archive sweep runs");
-assert.equal(scheduledIntervals, 0, "no periodic terminal archive is scheduled");
 
-console.log("terminal order archive remains paused during owner-reviewed Captain archive workflow");
+function runScheduler(enabled) {
+  const state = { cutoffInitializations: 0, archiveCalls: 0, intervals: [] };
+  const context = {
+    ORDER_ARCHIVE_AUTOMATION_ENABLED: enabled,
+    ORDER_ARCHIVE_AFTER_MS: 24 * 60 * 60 * 1000,
+    ORDER_ARCHIVE_INTERVAL_MS: 24 * 60 * 60 * 1000,
+    initializeCaptainOrderVisibilityCutoffOnce: async () => {
+      state.cutoffInitializations += 1;
+      return { skipped: true };
+    },
+    archiveExpiredOrders: () => { state.archiveCalls += 1; },
+    setInterval: (callback) => { state.intervals.push(callback); return { unref() {} }; },
+    setTimeout: () => ({ unref() {} }),
+    console: { log() {}, error() {} },
+  };
+  vm.runInNewContext(`${schedulerMatch[0]}\nthis.startScheduler = startOrderArchiveScheduler;`, context);
+  context.startScheduler();
+  return state;
+}
+
+const disabled = runScheduler(false);
+assert.equal(disabled.cutoffInitializations, 1, "the visibility-cutoff initialization remains available");
+assert.equal(disabled.archiveCalls, 0, "no archive sweep runs when explicitly paused");
+assert.equal(disabled.intervals.length, 0, "no periodic archive is scheduled when explicitly paused");
+
+const enabled = runScheduler(true);
+assert.equal(enabled.cutoffInitializations, 1, "the visibility-cutoff initialization remains available");
+assert.equal(enabled.archiveCalls, 1, "one initial archive sweep runs");
+assert.equal(enabled.intervals.length, 1, "a periodic archive is scheduled");
+enabled.intervals[0]();
+assert.equal(enabled.archiveCalls, 2, "the scheduled sweep runs on its interval");
+
+console.log("terminal order archive automation is enabled by default and still supports an explicit pause");
