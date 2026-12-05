@@ -15855,6 +15855,37 @@ app.get("/api/admin/group/permissions", requireAdmin, adminReadLimiter, v27Admin
     return res.status(502).json({ success: false, mutation: "none", groupId, error: boundedDiagnosticText(error?.message || error, 300) });
   }
 });
+app.get("/api/admin/group/state", requireAdmin, adminReadLimiter, async (req, res) => {
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId || !isConfiguredGroup(groupId)) return res.status(404).json({ success: false, mutation: "none", error: "Configured official group not found" });
+  if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", groupId, ready: false, error: "Bot not ready" });
+  try {
+    const chat = await withTimeout(client.getChatById(groupId), 20000, null);
+    if (!chat) return res.status(502).json({ success: false, mutation: "none", groupId, error: "Group chat unavailable" });
+    const meta = chat.groupMetadata || {};
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.json({
+      success: true,
+      mutation: "none",
+      groupId,
+      name: chat.name || chat.formattedTitle || null,
+      isReadOnly: chat.isReadOnly ?? null,
+      isMuted: chat.isMuted ?? null,
+      archived: chat.archived ?? null,
+      pinned: chat.pinned ?? null,
+      unreadCount: chat.unreadCount ?? null,
+      announce: meta.announce ?? null,
+      restrict: meta.restrict ?? null,
+      memberAddMode: meta.memberAddMode ?? null,
+      owner: meta.owner?._serialized || meta.owner || null,
+      creation: meta.creation ?? null,
+      size: meta.size ?? null,
+      checkedAt: now(),
+    });
+  } catch (error) {
+    return res.status(502).json({ success: false, mutation: "none", groupId, error: boundedDiagnosticText(error?.message || error, 300) });
+  }
+});
 // V26 group linking: the operator needs exactly three identity fields — the group name,
 // the official group id, and the group's own invite code — with no extra tokens or codes.
 // This route is strictly read-only and never changes configuration or membership.
