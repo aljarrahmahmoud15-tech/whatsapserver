@@ -4442,25 +4442,33 @@ const VOICE_BOOKING_STT_ERROR_CODE_MAX_CHARS = 48;
 const VOICE_BOOKING_INTAKE_MAX_BYTES = Math.max(256 * 1024, Math.min(15 * 1024 * 1024, Number(process.env.VOICE_BOOKING_INTAKE_MAX_BYTES || 15 * 1024 * 1024)));
 const GENERAL_MESSAGE_DELETION_SETTING_KEY = "official_group_unapproved_message_deletion_enabled";
 const GENERAL_MESSAGE_DELETION_EMERGENCY_STOP_KEY = "official_group_unapproved_message_deletion_emergency_stop";
+// Owner decision 2026-12-05: automatic deletion is locked to one case only — the exact «تم»
+// acceptance sent by a captain whose wallet cannot cover the order. General text and audio
+// deletions stay disabled even if an old setting row says otherwise, so a stored flag or a
+// retired panel can never resurrect the «تم حذف الغير معتمد» notices.
+const LOW_BALANCE_ONLY_DELETION_LOCK = true;
+const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance";
 function voiceMessageDeletionEnabled() {
-  return readBooleanSetting(VOICE_MESSAGE_DELETION_SETTING_KEY, false);
+  return LOW_BALANCE_ONLY_DELETION_LOCK ? false : readBooleanSetting(VOICE_MESSAGE_DELETION_SETTING_KEY, false);
 }
 function voiceMessageDeletionEmergencyStopped() {
   return readBooleanSetting(VOICE_MESSAGE_DELETION_EMERGENCY_STOP_KEY, false);
 }
 function voiceMessageDeletionPolicyResponse() {
   const enabled = voiceMessageDeletionEnabled();
-  const emergencyStopped = voiceMessageDeletionEmergencyStopped();
+  const emergencyStopped = LOW_BALANCE_ONLY_DELETION_LOCK ? true : voiceMessageDeletionEmergencyStopped();
   return {
     enabled,
     emergencyStopped,
-    effective: enabled && !emergencyStopped,
+    effective: !LOW_BALANCE_ONLY_DELETION_LOCK && enabled && !emergencyStopped,
+    locked: LOW_BALANCE_ONLY_DELETION_LOCK,
+    lockReason: LOW_BALANCE_ONLY_DELETION_LOCK ? LOW_BALANCE_ONLY_DELETION_LOCK_REASON : null,
     scope: "official_group_only",
     appliesTo: "new_incoming_audio_and_ptt_messages",
     excludes: ["owner", "group_admin", "bot_outgoing_messages"],
-    // Lets the owner panels tell a live switch from the old dead one: audio deletions now reach
-    // the WhatsApp delete path instead of returning owner_policy_low_balance_acceptance_only.
-    deletionPath: "voice_permit",
+    // The historical voice permit remains in the code for defense-in-depth tests, but the lock
+    // above makes the live path unreachable: only low-balance acceptance deletion is permitted.
+    deletionPath: LOW_BALANCE_ONLY_DELETION_LOCK ? "locked_low_balance_acceptance_only" : "voice_permit",
     financialMutation: false,
     orderMutation: false,
   };
@@ -4999,22 +5007,25 @@ function voiceBookingIntakeFailedRetryEligible(row) {
     && elapsedSinceLastAttempt <= VOICE_BOOKING_INTAKE_RETRY_WINDOW_MS;
 }
 function generalMessageDeletionEnabled() {
-  return readBooleanSetting(GENERAL_MESSAGE_DELETION_SETTING_KEY, false);
+  return LOW_BALANCE_ONLY_DELETION_LOCK ? false : readBooleanSetting(GENERAL_MESSAGE_DELETION_SETTING_KEY, false);
 }
 function generalMessageDeletionEmergencyStopped() {
   return readBooleanSetting(GENERAL_MESSAGE_DELETION_EMERGENCY_STOP_KEY, false);
 }
 function generalMessageDeletionPolicyResponse() {
   const enabled = generalMessageDeletionEnabled();
-  const emergencyStopped = generalMessageDeletionEmergencyStopped();
+  const emergencyStopped = LOW_BALANCE_ONLY_DELETION_LOCK ? true : generalMessageDeletionEmergencyStopped();
   return {
     enabled,
     emergencyStopped,
-    effective: enabled && !emergencyStopped,
+    effective: !LOW_BALANCE_ONLY_DELETION_LOCK && enabled && !emergencyStopped,
+    locked: LOW_BALANCE_ONLY_DELETION_LOCK,
+    lockReason: LOW_BALANCE_ONLY_DELETION_LOCK ? LOW_BALANCE_ONLY_DELETION_LOCK_REASON : null,
     scope: "official_group_only",
     appliesTo: "new_incoming_text_and_captioned_image_messages_without_approved_marker",
     preserves: ["تم", "راكب", "أوردر", "links", "explicit_prices", "owner", "group_admin", "bot_outgoing_messages"],
     imagePriceDetection: "caption_or_message_text_only;_images_without_text_are_preserved",
+    deletionPath: LOW_BALANCE_ONLY_DELETION_LOCK ? "locked_low_balance_acceptance_only" : "general_permit",
     financialMutation: false,
     orderMutation: false,
   };
@@ -15409,6 +15420,10 @@ app.patch("/api/admin/settings/voice-message-deletion", requireOwnerAdmin, admin
   const body = req.body && typeof req.body === "object" ? req.body : {};
   if (body.enabled !== undefined && typeof body.enabled !== "boolean") return res.status(400).json({ error: "enabled يجب أن يكون true أو false" });
   if (body.emergencyStopped !== undefined && typeof body.emergencyStopped !== "boolean") return res.status(400).json({ error: "emergencyStopped يجب أن يكون true أو false" });
+  if (LOW_BALANCE_ONLY_DELETION_LOCK && body.enabled === true) {
+    audit("admin.voice_message_deletion_policy.blocked_by_owner_lock", "system", "voice_message_deletion", { requested: true, lockReason: LOW_BALANCE_ONLY_DELETION_LOCK_REASON, financialMutation: false, orderMutation: false });
+    return res.status(409).json({ success: false, mutation: "none", error: "حذف المقاطع الصوتية مقفل بقرار المالك؛ المسموح فقط حذف رسالة «تم» عند عدم كفاية رصيد الكابتن.", policy: voiceMessageDeletionPolicyResponse() });
+  }
   const before = voiceMessageDeletionPolicyResponse();
   const enabled = body.enabled === undefined ? before.enabled : body.enabled;
   const emergencyStopped = body.emergencyStopped === undefined ? before.emergencyStopped : body.emergencyStopped;
@@ -15433,6 +15448,10 @@ app.patch("/api/admin/settings/general-message-deletion", requireOwnerAdmin, adm
   const body = req.body && typeof req.body === "object" ? req.body : {};
   if (body.enabled !== undefined && typeof body.enabled !== "boolean") return res.status(400).json({ error: "enabled يجب أن يكون true أو false" });
   if (body.emergencyStopped !== undefined && typeof body.emergencyStopped !== "boolean") return res.status(400).json({ error: "emergencyStopped يجب أن يكون true أو false" });
+  if (LOW_BALANCE_ONLY_DELETION_LOCK && body.enabled === true) {
+    audit("admin.general_message_deletion_policy.blocked_by_owner_lock", "system", "general_message_deletion", { requested: true, lockReason: LOW_BALANCE_ONLY_DELETION_LOCK_REASON, financialMutation: false, orderMutation: false });
+    return res.status(409).json({ success: false, mutation: "none", error: "حذف الرسائل غير المعتمدة مقفل بقرار المالك؛ المسموح فقط حذف رسالة «تم» عند عدم كفاية رصيد الكابتن.", policy: generalMessageDeletionPolicyResponse() });
+  }
   const before = generalMessageDeletionPolicyResponse();
   const enabled = body.enabled === undefined ? before.enabled : body.enabled;
   const emergencyStopped = body.emergencyStopped === undefined ? before.emergencyStopped : body.emergencyStopped;
