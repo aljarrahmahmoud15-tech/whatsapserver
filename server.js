@@ -3563,7 +3563,7 @@ function allActiveCaptainRecipients() {
     const phone = phoneWithCountry(captain.phone);
     if (!phone || seenPhones.has(phone)) continue;
     seenPhones.add(phone);
-    members.push({ id: Number(captain.id), phone, name: String(captain.name || "").slice(0, 120) });
+    members.push({ id: Number(captain.id), phone, name: String(captain.name || "").slice(0, 120), recipientId: `${phone}@c.us` });
   }
   return { registeredCaptainCount: captains.length, members };
 }

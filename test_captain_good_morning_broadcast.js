@@ -36,5 +36,6 @@ assert.match(server, /webVersionCache: \{ type: "remote", remotePath: "https:\/\
 assert.match(server, /process\.env\.WHATSAPP_SET_DISPLAY_NAME === "true"/, 'automatic display-name updates stay opt-in because they can reload a fresh session');
 assert.match(server, /function shouldIgnoreTransientBrowserLifecycleError\(\)/, 'transient page-navigation errors must not destroy a freshly paired session');
 assert.match(server, /\["starting", "qr", "authenticated", "ready", "loading"\]\.includes/, 'the guard covers every active pairing lifecycle state');
+assert.match(server, /members\.push\(\{ id: Number\(captain\.id\), phone, name: String\(captain\.name \|\| ""\)\.slice\(0, 120\), recipientId: `\$\{phone\}@c\.us` \}\)/, 'all-captain broadcasts use the direct phone id and skip a slow per-recipient lookup');
 
 console.log('Captain good-morning broadcast guardrails verified');
