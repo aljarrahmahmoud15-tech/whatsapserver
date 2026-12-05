@@ -32,5 +32,7 @@ assert.match(server, /member\.recipientId && \/@\(c\\\.us\|lid\)\$\/i\.test\(mem
 assert.match(server, /GROUP-LINK-\$\{runKey\}-\$\{member\.id\}/, 'group-link broadcast has a stable per-captain idempotency key');
 assert.match(server, /function normalizeCaptainGroupLinkCustomMessage\(value, inviteUrl\)/, 'group-link accepts an owner-provided message only when it contains the invite link');
 assert.match(groupLinkRoutes, /req\.body\?\.message/, 'the send route accepts an optional custom message');
+assert.match(server, /webVersionCache: \{ type: "remote", remotePath: "https:\/\/raw\.githubusercontent\.com\/wppconnect-team\/wa-version\/main\/html\/2\.3000\.1049272117-alpha\.html" \}/, 'the WhatsApp client pins a known-stable web build to avoid immediate post-pairing LOGOUT');
+assert.match(server, /process\.env\.WHATSAPP_SET_DISPLAY_NAME === "true"/, 'automatic display-name updates stay opt-in because they can reload a fresh session');
 
 console.log('Captain good-morning broadcast guardrails verified');

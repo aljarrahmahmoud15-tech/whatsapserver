@@ -10921,6 +10921,10 @@ function createClient() {
   officialGroupAdminSnapshotAt = null;
   const instance = new Client({
     authStrategy: new LocalAuth({ clientId: WHATSAPP_CLIENT_ID, dataPath: AUTH_PATH }),
+    // WhatsApp Web 2.3000.1057… logs a freshly linked device out with post_logout=1
+    // within seconds of the ready event. Pin a known-stable build until the upstream
+    // regression is fixed; the owner can override it with WHATSAPP_WEB_VERSION.
+    webVersionCache: { type: "remote", remotePath: "https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/2.3000.1049272117-alpha.html" },
     // Bounded replacement for the library's hardcoded 30 s authentication wait, so a slow
     // Render CPU can reach the UNPAIRED state that emits a scannable QR.
     authTimeoutMs: operationalSettings().authTimeoutMs,
@@ -10974,7 +10978,7 @@ function createClient() {
     reconnectAttempts = 0;
     lastReadyAt = new Date().toISOString();
     qrCodeData = null;
-    if (WHATSAPP_DISPLAY_NAME && typeof instance.setDisplayName === "function") {
+    if (WHATSAPP_DISPLAY_NAME && process.env.WHATSAPP_SET_DISPLAY_NAME === "true" && typeof instance.setDisplayName === "function") {
       void withTimeout(instance.setDisplayName(WHATSAPP_DISPLAY_NAME), 20000, null)
         .then((updated) => console.log(`[WhatsApp] display name update requested: ${WHATSAPP_DISPLAY_NAME} result=${updated === null ? "timeout_or_unconfirmed" : String(updated)}`))
         .catch((error) => console.warn(`[WhatsApp] display name update failed: ${String(error?.message || error).slice(0, 240)}`));

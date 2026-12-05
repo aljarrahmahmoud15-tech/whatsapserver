@@ -321,9 +321,11 @@ test("current-generation direct reaction handler remains uncapped and keeps imme
   const instance = context.createClient();
   // The bounded auth timeout must reach whatsapp-web.js, otherwise every initialization aborts
   // at the library's fixed 30 s and no QR is ever emitted. Client options stay minimal: the
-  // session strategy, the auth timeout, the browser config and the persistent-storage page shim
-  // only, never a pairing shortcut.
-  assert.ok(Object.keys(instance.options).every((key) => ["authStrategy", "authTimeoutMs", "puppeteer", "evalOnNewDoc"].includes(key)), "createClient must not add other client options");
+  // session strategy, the auth timeout, the browser config, the pinned web build and the
+  // persistent-storage page shim only, never a pairing shortcut.
+  assert.ok(Object.keys(instance.options).every((key) => ["authStrategy", "authTimeoutMs", "puppeteer", "evalOnNewDoc", "webVersionCache"].includes(key)), "createClient must not add other client options");
+  assert.equal(instance.options.webVersionCache.type, "remote", "the pinned web build is fetched remotely");
+  assert.match(instance.options.webVersionCache.remotePath, /2\.3000\.1049272117-alpha\.html$/, "the pinned build is a known-stable WhatsApp Web release");
   assert.equal(typeof instance.options.evalOnNewDoc, "function", "evalOnNewDoc is only the page shim");
   assert.equal(instance.options.evalOnNewDoc.name, "whatsappGrantPersistentStorage", "evalOnNewDoc is only the persistent-storage shim");
   assert.ok(!/requestPairingCode|pairWithPhoneNumber|phoneNumber/.test(String(instance.options.evalOnNewDoc)), "page shim never pairs by phone");
