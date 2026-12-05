@@ -29,5 +29,7 @@ assert.doesNotMatch(groupLinkRoutes, /allActiveCaptainRecipients\(\)/, 'group-li
 assert.match(groupLinkRoutes, /recipients\.members\.length !== expectedCount/, 'the live official-group captain count must match the owner preview');
 assert.match(server, /member\.recipientId && \/@\(c\\\.us\|lid\)\$\/i\.test\(member\.recipientId\)/, 'group-link broadcast prefers the participant WhatsApp id for LID members');
 assert.match(server, /GROUP-LINK-\$\{runKey\}-\$\{member\.id\}/, 'group-link broadcast has a stable per-captain idempotency key');
+assert.match(server, /function normalizeCaptainGroupLinkCustomMessage\(value, inviteUrl\)/, 'group-link accepts an owner-provided message only when it contains the invite link');
+assert.match(groupLinkRoutes, /req\.body\?\.message/, 'the send route accepts an optional custom message');
 
 console.log('Captain good-morning broadcast guardrails verified');

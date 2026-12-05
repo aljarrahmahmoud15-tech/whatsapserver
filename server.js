@@ -3547,6 +3547,11 @@ function captainGroupLinkMessage(inviteUrl) {
     "يرجى الانضمام من حساب واتساب المسجل في النظام.",
   ].join("\n");
 }
+function normalizeCaptainGroupLinkCustomMessage(value, inviteUrl) {
+  const text = String(value || "").trim();
+  if (!text || text.length > 600 || !text.includes(inviteUrl)) return null;
+  return text;
+}
 function captainGroupLinkDelayMs() {
   return CAPTAIN_GROUP_LINK_MIN_DELAY_MS + Math.floor(Math.random() * (CAPTAIN_GROUP_LINK_MAX_DELAY_MS - CAPTAIN_GROUP_LINK_MIN_DELAY_MS + 1));
 }
@@ -3562,10 +3567,10 @@ function allActiveCaptainRecipients() {
   }
   return { registeredCaptainCount: captains.length, members };
 }
-async function runCaptainGroupLinkBroadcast({ runKey, members, inviteUrl }) {
+async function runCaptainGroupLinkBroadcast({ runKey, members, inviteUrl, message: customMessage }) {
   const run = captainGroupLinkBroadcasts.get(runKey);
   if (!run) return;
-  const message = captainGroupLinkMessage(inviteUrl);
+  const message = customMessage || captainGroupLinkMessage(inviteUrl);
   try {
     for (const member of members) {
       if (run.cancelled) break;
@@ -18303,6 +18308,10 @@ app.get("/api/admin/captains/group-link/preview", requireOwnerAdmin, adminReadLi
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
   const inviteUrl = normalizeOfficialGroupInviteUrl(req.query.inviteUrl);
   if (!inviteUrl) return res.status(400).json({ success: false, mutation: "none", error: "رابط قروب واتساب غير صالح" });
+  const customMessage = req.query.message === undefined ? null : normalizeCaptainGroupLinkCustomMessage(req.query.message, inviteUrl);
+  if (req.query.message !== undefined && !customMessage) {
+    return res.status(400).json({ success: false, mutation: "none", error: "نص الرسالة يجب ألا يتجاوز 600 حرف وأن يحتوي رابط القروب" });
+  }
   let recipients;
   try {
     recipients = await officialGroupCaptainRecipients(configuredRuntimeGroupId());
@@ -18319,7 +18328,7 @@ app.get("/api/admin/captains/group-link/preview", requireOwnerAdmin, adminReadLi
     memberCount: recipients.memberCount,
     registeredCaptainCount: recipients.registeredCaptainCount,
     recipientCount: recipients.members.length,
-    message: captainGroupLinkMessage(inviteUrl),
+    message: customMessage || captainGroupLinkMessage(inviteUrl),
     sample: recipients.members.slice(0, 10).map((member) => ({ id: member.id, name: member.name, phone: displayPhone(member.phone) })),
   });
 });
@@ -18330,6 +18339,10 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
   const inviteUrl = normalizeOfficialGroupInviteUrl(req.body?.inviteUrl);
   if (confirmation !== CAPTAIN_GROUP_LINK_CONFIRMATION || !/^[A-Z0-9-]{16,100}$/.test(runKey) || !Number.isInteger(expectedCount) || expectedCount < 1 || !inviteUrl) {
     return res.status(400).json({ success: false, mutation: "none", error: "تأكيد الإرسال ومفتاح العملية والعدد المتوقع ورابط القروب مطلوبة" });
+  }
+  const customMessage = req.body?.message === undefined ? null : normalizeCaptainGroupLinkCustomMessage(req.body.message, inviteUrl);
+  if (req.body?.message !== undefined && !customMessage) {
+    return res.status(400).json({ success: false, mutation: "none", error: "نص الرسالة يجب ألا يتجاوز 600 حرف وأن يحتوي رابط القروب" });
   }
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
   let recipients;
@@ -18355,8 +18368,9 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
     existing.uncertain = 0;
     existing.skipped = 0;
     existing.inviteUrl = inviteUrl;
+    existing.message = customMessage || captainGroupLinkMessage(inviteUrl);
     audit("captain.group_link.resumed", "system", runKey, { total: existing.total, financialMutation: false, groupMutation: false });
-    void runCaptainGroupLinkBroadcast({ runKey, members: recipients.members, inviteUrl });
+    void runCaptainGroupLinkBroadcast({ runKey, members: recipients.members, inviteUrl, message: existing.message });
     return res.status(202).json({ success: true, started: true, resumed: true, ...existing });
   }
   const run = {
@@ -18369,13 +18383,14 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
     uncertain: 0,
     skipped: 0,
     inviteUrl,
+    message: customMessage || captainGroupLinkMessage(inviteUrl),
     startedAt: now(),
     completedAt: null,
     lastError: null,
   };
   captainGroupLinkBroadcasts.set(runKey, run);
   audit("captain.group_link.started", "system", runKey, { total: run.total, inviteUrlHost: "chat.whatsapp.com", financialMutation: false, groupMutation: false });
-  void runCaptainGroupLinkBroadcast({ runKey, members: recipients.members, inviteUrl });
+  void runCaptainGroupLinkBroadcast({ runKey, members: recipients.members, inviteUrl, message: run.message });
   return res.status(202).json({ success: true, started: true, resumed: false, ...run });
 });
 app.get("/api/admin/captains/group-link/:runKey", requireOwnerAdmin, adminReadLimiter, (req, res) => {
