@@ -4443,7 +4443,10 @@ const GENERAL_MESSAGE_DELETION_EMERGENCY_STOP_KEY = "official_group_unapproved_m
 // acceptance sent by a captain whose wallet cannot cover the order. General text and audio
 // deletions stay disabled even if an old setting row says otherwise, so a stored flag or a
 // retired panel can never resurrect the «تم حذف الغير معتمد» notices.
-const LOW_BALANCE_ONLY_DELETION_LOCK = true;
+// Owner decision 2026-12-05 (later instruction): re-enable deletion of unapproved
+// general messages. The exact low-balance acceptance path remains available and the
+// owner/admin/approved-marker exclusions stay enforced by the general policy.
+const LOW_BALANCE_ONLY_DELETION_LOCK = false;
 const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance";
 function voiceMessageDeletionEnabled() {
   return LOW_BALANCE_ONLY_DELETION_LOCK ? false : readBooleanSetting(VOICE_MESSAGE_DELETION_SETTING_KEY, false);

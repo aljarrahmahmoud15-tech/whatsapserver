@@ -1,9 +1,8 @@
 "use strict";
 
-// Owner decision 2026-12-05: «أوقف الرسائل الحذف الغير معتمدة، فقط الحذف تم المرسل من
-// الكابتن الذي لا يوجد لديه رصيد للطلب». The live server must not delete general text or
-// audio, must not emit the «تم حذف الغير معتمد» notice, and must keep the exact rejected
-// «تم» path available when the captain's wallet cannot cover the order.
+// Owner decision 2026-12-05 (later instruction): «فعل الحذف الغير معتمد». The lock is
+// released so the owner can enable general unapproved-message deletion again, while the
+// exact rejected «تم» path for insufficient balance stays available and unchanged.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
@@ -15,7 +14,7 @@ const slice = (startMarker, endMarker) => {
   return source.slice(start, end);
 };
 
-assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK = true/);
+assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK = false/);
 assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance"/);
 
 const voiceEnabled = slice("function voiceMessageDeletionEnabled()", "\nfunction voiceMessageDeletionEmergencyStopped()");
@@ -75,4 +74,4 @@ const acceptancePolicy = slice("function insufficientBalanceAcceptanceDeletionRe
 assert.match(acceptancePolicy, /scope: "exact_rejected_acceptance_only"/);
 assert.match(acceptancePolicy, /notificationMode: "captain_private_only"/);
 
-console.log("low-balance-only deletion lock: general/audio deletion and their notices are locked; only the exact rejected «تم» remains deletable");
+console.log("deletion policy: lock released for owner-enabled general deletion; exact rejected «تم» path remains protected");
