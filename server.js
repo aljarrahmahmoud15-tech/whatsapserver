@@ -24234,9 +24234,24 @@ function isRecoverableBrowserLifecycleError(error) {
   // owns retrying this recoverable browser-lifecycle failure.
   return /Execution context was destroyed|Target closed|Session closed|Protocol error|Attempted to use detached Frame|Frame was detached/i.test(message);
 }
+// whatsapp-web.js reloads the WhatsApp Web page immediately after a QR scan and
+// reinjects its store on the new document. In-flight page evaluations from that
+// reload reject with "Execution context was destroyed". Treating that transient
+// navigation error as a crash destroys the freshly authenticated client and makes
+// WhatsApp emit LOGOUT. Ignore it while a live client is still starting, pairing,
+// authenticating or ready; the disconnect handler owns real failures.
+function shouldIgnoreTransientBrowserLifecycleError() {
+  if (!client) return false;
+  if (initializing) return true;
+  return ["starting", "qr", "authenticated", "ready", "loading"].includes(String(whatsappState || ""));
+}
 process.on("unhandledRejection", (reason) => {
   if (!isRecoverableBrowserLifecycleError(reason)) {
     console.error("[Process] unhandled rejection:", reason);
+    return;
+  }
+  if (shouldIgnoreTransientBrowserLifecycleError()) {
+    console.warn("[Process] transient WhatsApp navigation error ignored during an active session lifecycle");
     return;
   }
   whatsappLastError = "WhatsApp browser context restarted; controlled reconnect scheduled";
@@ -24250,6 +24265,10 @@ process.on("uncaughtException", (error) => {
   if (!isRecoverableBrowserLifecycleError(error)) {
     console.error("[Process] uncaught exception:", error);
     process.exit(1);
+  }
+  if (shouldIgnoreTransientBrowserLifecycleError()) {
+    console.warn("[Process] transient WhatsApp navigation error ignored during an active session lifecycle");
+    return;
   }
   whatsappLastError = "WhatsApp browser context restarted; controlled reconnect scheduled";
   whatsappLastEvent = "browser_context_reset";

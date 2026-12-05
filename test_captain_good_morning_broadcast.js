@@ -34,5 +34,7 @@ assert.match(server, /function normalizeCaptainGroupLinkCustomMessage\(value, in
 assert.match(groupLinkRoutes, /req\.body\?\.message/, 'the send route accepts an optional custom message');
 assert.match(server, /webVersionCache: \{ type: "remote", remotePath: "https:\/\/raw\.githubusercontent\.com\/wppconnect-team\/wa-version\/main\/html\/2\.3000\.1049272117-alpha\.html" \}/, 'the WhatsApp client pins a known-stable web build to avoid immediate post-pairing LOGOUT');
 assert.match(server, /process\.env\.WHATSAPP_SET_DISPLAY_NAME === "true"/, 'automatic display-name updates stay opt-in because they can reload a fresh session');
+assert.match(server, /function shouldIgnoreTransientBrowserLifecycleError\(\)/, 'transient page-navigation errors must not destroy a freshly paired session');
+assert.match(server, /\["starting", "qr", "authenticated", "ready", "loading"\]\.includes/, 'the guard covers every active pairing lifecycle state');
 
 console.log('Captain good-morning broadcast guardrails verified');
