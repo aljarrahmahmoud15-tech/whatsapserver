@@ -3604,7 +3604,9 @@ async function runCaptainGroupLinkBroadcast({ runKey, members, inviteUrl }) {
       let deliveryStatus = "failed";
       let messageId = null;
       try {
-        const recipient = await resolveWhatsAppRecipientId(phone);
+        const recipient = member.recipientId && /@(c\.us|lid)$/i.test(member.recipientId)
+          ? member.recipientId
+          : await resolveWhatsAppRecipientId(phone);
         let result = recipient ? await sendWhatsAppAtMostOnce(recipient, message, undefined, 30000) : { status: "failed" };
         if (result.status === "blocked" && recipient !== `${phone}@c.us`) {
           result = await sendWhatsAppAtMostOnce(`${phone}@c.us`, message, undefined, 30000);
@@ -18297,23 +18299,31 @@ app.get("/api/admin/captains/good-morning/:runKey", requireOwnerAdmin, adminRead
   if (!run) return res.status(404).json({ success: false, error: "عملية الإرسال غير موجودة في الذاكرة الحالية" });
   return res.json({ success: true, ...run, message: CAPTAIN_GOOD_MORNING_MESSAGE });
 });
-app.get("/api/admin/captains/group-link/preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+app.get("/api/admin/captains/group-link/preview", requireOwnerAdmin, adminReadLimiter, async (req, res) => {
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
   const inviteUrl = normalizeOfficialGroupInviteUrl(req.query.inviteUrl);
   if (!inviteUrl) return res.status(400).json({ success: false, mutation: "none", error: "رابط قروب واتساب غير صالح" });
-  const recipients = allActiveCaptainRecipients();
+  let recipients;
+  try {
+    recipients = await officialGroupCaptainRecipients(configuredRuntimeGroupId());
+  } catch (error) {
+    return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
+  }
   res.setHeader("Cache-Control", "no-store");
   return res.json({
     success: true,
     mutation: "none",
     inviteUrl,
+    groupId: recipients.groupId,
+    groupName: recipients.groupName,
+    memberCount: recipients.memberCount,
     registeredCaptainCount: recipients.registeredCaptainCount,
     recipientCount: recipients.members.length,
     message: captainGroupLinkMessage(inviteUrl),
     sample: recipients.members.slice(0, 10).map((member) => ({ id: member.id, name: member.name, phone: displayPhone(member.phone) })),
   });
 });
-app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
   const confirmation = String(req.body?.confirmation || "");
   const runKey = String(req.body?.runKey || "").trim();
   const expectedCount = Number(req.body?.expectedCount);
@@ -18322,9 +18332,14 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
     return res.status(400).json({ success: false, mutation: "none", error: "تأكيد الإرسال ومفتاح العملية والعدد المتوقع ورابط القروب مطلوبة" });
   }
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
-  const recipients = allActiveCaptainRecipients();
+  let recipients;
+  try {
+    recipients = await officialGroupCaptainRecipients(configuredRuntimeGroupId());
+  } catch (error) {
+    return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
+  }
   if (recipients.members.length !== expectedCount) {
-    return res.status(409).json({ success: false, mutation: "none", error: "تغير عدد الكباتن النشطين منذ المعاينة؛ أعد المعاينة", expectedCount, currentCount: recipients.members.length });
+    return res.status(409).json({ success: false, mutation: "none", error: "تغير عدد كباتن القروب الرسمي منذ المعاينة؛ أعد المعاينة", expectedCount, currentCount: recipients.members.length });
   }
   const existing = captainGroupLinkBroadcasts.get(runKey);
   if (existing && existing.status === "running") return res.status(202).json({ success: true, started: true, resumed: false, ...existing });
