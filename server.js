@@ -18312,9 +18312,13 @@ app.get("/api/admin/captains/group-link/preview", requireOwnerAdmin, adminReadLi
   if (req.query.message !== undefined && !customMessage) {
     return res.status(400).json({ success: false, mutation: "none", error: "نص الرسالة يجب ألا يتجاوز 600 حرف وأن يحتوي رابط القروب" });
   }
+  const scope = String(req.query.scope || "official-group").trim();
+  if (!["official-group", "all"].includes(scope)) return res.status(400).json({ success: false, mutation: "none", error: "نطاق الإرسال غير صالح" });
   let recipients;
   try {
-    recipients = await officialGroupCaptainRecipients(configuredRuntimeGroupId());
+    recipients = scope === "all"
+      ? { ...allActiveCaptainRecipients(), groupId: null, groupName: null, memberCount: null }
+      : await officialGroupCaptainRecipients(configuredRuntimeGroupId());
   } catch (error) {
     return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
   }
@@ -18326,6 +18330,7 @@ app.get("/api/admin/captains/group-link/preview", requireOwnerAdmin, adminReadLi
     groupId: recipients.groupId,
     groupName: recipients.groupName,
     memberCount: recipients.memberCount,
+    scope,
     registeredCaptainCount: recipients.registeredCaptainCount,
     recipientCount: recipients.members.length,
     message: customMessage || captainGroupLinkMessage(inviteUrl),
@@ -18344,15 +18349,19 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
   if (req.body?.message !== undefined && !customMessage) {
     return res.status(400).json({ success: false, mutation: "none", error: "نص الرسالة يجب ألا يتجاوز 600 حرف وأن يحتوي رابط القروب" });
   }
+  const scope = String(req.body?.scope || "official-group").trim();
+  if (!["official-group", "all"].includes(scope)) return res.status(400).json({ success: false, mutation: "none", error: "نطاق الإرسال غير صالح" });
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
   let recipients;
   try {
-    recipients = await officialGroupCaptainRecipients(configuredRuntimeGroupId());
+    recipients = scope === "all"
+      ? { ...allActiveCaptainRecipients(), groupId: null, groupName: null, memberCount: null }
+      : await officialGroupCaptainRecipients(configuredRuntimeGroupId());
   } catch (error) {
     return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
   }
   if (recipients.members.length !== expectedCount) {
-    return res.status(409).json({ success: false, mutation: "none", error: "تغير عدد كباتن القروب الرسمي منذ المعاينة؛ أعد المعاينة", expectedCount, currentCount: recipients.members.length });
+    return res.status(409).json({ success: false, mutation: "none", error: scope === "all" ? "تغير عدد الكباتن النشطين منذ المعاينة؛ أعد المعاينة" : "تغير عدد كباتن القروب الرسمي منذ المعاينة؛ أعد المعاينة", expectedCount, currentCount: recipients.members.length, scope });
   }
   const existing = captainGroupLinkBroadcasts.get(runKey);
   if (existing && existing.status === "running") return res.status(202).json({ success: true, started: true, resumed: false, ...existing });
@@ -18369,6 +18378,7 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
     existing.skipped = 0;
     existing.inviteUrl = inviteUrl;
     existing.message = customMessage || captainGroupLinkMessage(inviteUrl);
+    existing.scope = scope;
     audit("captain.group_link.resumed", "system", runKey, { total: existing.total, financialMutation: false, groupMutation: false });
     void runCaptainGroupLinkBroadcast({ runKey, members: recipients.members, inviteUrl, message: existing.message });
     return res.status(202).json({ success: true, started: true, resumed: true, ...existing });
@@ -18384,6 +18394,7 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
     skipped: 0,
     inviteUrl,
     message: customMessage || captainGroupLinkMessage(inviteUrl),
+    scope,
     startedAt: now(),
     completedAt: null,
     lastError: null,

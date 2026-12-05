@@ -25,7 +25,8 @@ const groupLinkProgressStart = server.indexOf('app.get("/api/admin/captains/grou
 assert.ok(groupLinkPreviewStart > 0 && groupLinkProgressStart > groupLinkPreviewStart, 'group-link owner routes exist');
 const groupLinkRoutes = server.slice(groupLinkPreviewStart, groupLinkProgressStart);
 assert.match(groupLinkRoutes, /await officialGroupCaptainRecipients\(configuredRuntimeGroupId\(\)\)/, 'group-link broadcast recipients are limited to captains currently in the official group');
-assert.doesNotMatch(groupLinkRoutes, /allActiveCaptainRecipients\(\)/, 'group-link broadcast must not target every active captain outside the official group');
+assert.match(groupLinkRoutes, /scope === "all"/, 'the owner may explicitly widen the broadcast to every active registered captain');
+assert.match(groupLinkRoutes, /String\(req\.(query|body)\?\.scope \|\| "official-group"\)/, 'the default group-link scope remains the official group');
 assert.match(groupLinkRoutes, /recipients\.members\.length !== expectedCount/, 'the live official-group captain count must match the owner preview');
 assert.match(server, /member\.recipientId && \/@\(c\\\.us\|lid\)\$\/i\.test\(member\.recipientId\)/, 'group-link broadcast prefers the participant WhatsApp id for LID members');
 assert.match(server, /GROUP-LINK-\$\{runKey\}-\$\{member\.id\}/, 'group-link broadcast has a stable per-captain idempotency key');
