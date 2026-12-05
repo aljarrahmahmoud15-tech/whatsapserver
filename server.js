@@ -3209,13 +3209,10 @@ function startCaptainStatusNotificationRetryScheduler() {
 function sendCaptainOperationsCard(to, title, lines) {
   return sendCompanyOperationsCard(to, title, lines);
 }
-const DEFAULT_CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
-  "لشحن محفظتك، تواصل مع الإدارة للحصول على بيانات الحساب المعتمد قبل التحويل.",
-  "بعد التحويل، أرسل صورة الإيصال أو رقم العملية والمبلغ ورقم حسابك إلى الإدارة للمطابقة.",
-  "لا تتم إضافة الرصيد إلا بعد التحقق من وصول المبلغ واعتماد الإدارة.",
-].join("\n");
-const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = String(process.env.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS || "").trim()
-  || DEFAULT_CAPTAIN_WALLET_TOPUP_INSTRUCTIONS;
+// Owner decision 2026-12-05: the captain wallet keyword must return one approved account only.
+// Keep this fixed in code instead of an environment override so a stale Render variable cannot
+// reintroduce the second number or the old multi-line instructions.
+const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "Orange Money — عمر الشرمان — 0775200256";
 const captainWalletInstructionInFlight = new Set();
 async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = null }) {
   const recipientPhone = phoneWithCountry(phone);

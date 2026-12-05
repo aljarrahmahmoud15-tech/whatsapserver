@@ -5,16 +5,10 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync('server.js', 'utf8');
 
-function walletInstructionsFromConfig(configuredText) {
-  const start = source.indexOf('const DEFAULT_CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [');
-  const end = source.indexOf('const captainWalletInstructionInFlight', start);
-  assert.ok(start >= 0 && end > start, 'wallet instruction configuration block exists');
-  const block = source.slice(start, end);
-  return vm.runInNewContext(
-    `${block}\nCAPTAIN_WALLET_TOPUP_INSTRUCTIONS;`,
-    { process: { env: { CAPTAIN_WALLET_TOPUP_INSTRUCTIONS: configuredText } } },
-    { timeout: 1000 },
-  );
+function walletInstructionsFromSource() {
+  const match = source.match(/const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "([^"]+)";/);
+  assert.ok(match, 'wallet instruction constant exists');
+  return match[1];
 }
 
 async function runGroupInstruction({ groupId, instructions }) {
@@ -56,35 +50,25 @@ async function runGroupInstruction({ groupId, instructions }) {
   return { result, sentMessages, sqlStatements, audits };
 }
 
-test('wallet instructions use the configured text and retain a safe fallback', () => {
-  const configuredText = [
-    'Orange Money — Fixture account A — ACCOUNT_ALPHA',
-    'Orange Money — Fixture account B — ACCOUNT_BETA',
-    'Test receipt-matching instruction',
-  ].join('\n');
-  const configured = walletInstructionsFromConfig(configuredText);
-  assert.equal(configured, configuredText);
-  assert.equal((configured.match(/Orange Money/g) || []).length, 2);
-
-  const fallback = walletInstructionsFromConfig('');
-  assert.match(fallback, /تواصل مع الإدارة للحصول على بيانات الحساب المعتمد قبل التحويل/);
-  assert.match(fallback, /لا تتم إضافة الرصيد إلا بعد التحقق من وصول المبلغ واعتماد الإدارة/);
+test('wallet instructions are fixed to the approved Omar account only', () => {
+  const configured = walletInstructionsFromSource();
+  assert.equal(configured, 'Orange Money — عمر الشرمان — 0775200256');
+  assert.equal((configured.match(/Orange Money/g) || []).length, 1);
+  assert.equal(configured.split('\n').length, 1);
+  assert.doesNotMatch(configured, /0779110123|فادي الجراح/);
+  assert.doesNotMatch(source, /process\.env\.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS/,
+    'a stale environment variable must not override the approved single-account reply');
 });
 
 test('captain wallet keyword sends configured instructions only to the approved group without financial mutation', async () => {
-  const configuredText = [
-    'Orange Money — Fixture account A — ACCOUNT_ALPHA',
-    'Orange Money — Fixture account B — ACCOUNT_BETA',
-    'Test receipt-matching instruction',
-  ].join('\n');
-  const instructions = walletInstructionsFromConfig(configuredText);
+  const instructions = walletInstructionsFromSource();
 
   const allowed = await runGroupInstruction({ groupId: 'approved-group@g.us', instructions });
   assert.equal(allowed.result.status, 'sent');
   assert.equal(allowed.sentMessages.length, 1);
   assert.equal(allowed.sentMessages[0].to, 'approved-group@g.us');
-  assert.equal(allowed.sentMessages[0].text, configuredText);
-  assert.equal((allowed.sentMessages[0].text.match(/Orange Money/g) || []).length, 2);
+  assert.equal(allowed.sentMessages[0].text, 'Orange Money — عمر الشرمان — 0775200256');
+  assert.equal((allowed.sentMessages[0].text.match(/Orange Money/g) || []).length, 1);
   assert.equal(allowed.sqlStatements.every((sql) => /notifications/i.test(sql)), true);
   assert.equal(allowed.sqlStatements.some((sql) => /UPDATE\s+users\s+SET\s+wallet_cents|INSERT\s+INTO\s+wallet_ledger/i.test(sql)), false);
   assert.equal(allowed.audits[0][3].financialMutation, false);
