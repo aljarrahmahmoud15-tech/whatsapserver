@@ -22191,6 +22191,44 @@ app.post("/api/captain/topup-request", requireCaptain, (req, res) => {
   void notifyOperations({ event: "topup_request.created", title: "طلب شحن رصيد جديد", lines: [`الكابتن: ${captain.name}`, `القيمة المطلوبة: ${money(cents(requestedValue))} JOD`, `رقم الطلب: ${ticketCode}`, `إيصال الحوالة: ${receipt ? "مرفق" : "غير مرفق"}`, "بانتظار موافقة المالك لإصدار البطاقة وإرسالها."], ownersOnly: true });
   res.status(201).json({ success: true, ticketCode, status: "new", receiptAttached: Boolean(receipt), message: "تم إرسال طلب شحن الرصيد إلى الشركة" });
 });
+app.get("/api/captain/topup-request-five/status", requireCaptain, captainReadLimiter, (req, res) => {
+  const captain = db.prepare("SELECT id,phone FROM users WHERE id=? AND role='captain' AND active=1 LIMIT 1").get(Number(req.captainSession.userId));
+  if (!captain) return res.status(404).json({ error: "حساب الكابتن غير موجود" });
+  const accountRef = phoneWithCountry(captain.phone);
+  const open = db.prepare("SELECT ticket_code,requested_value_cents,status,created_at FROM support_tickets WHERE account_ref=? AND category='topup_card' AND status IN ('new','in_progress') ORDER BY id DESC LIMIT 1").get(accountRef);
+  const last = db.prepare("SELECT ticket_code,requested_value_cents,status,created_at,updated_at FROM support_tickets WHERE account_ref=? AND category='topup_card' ORDER BY id DESC LIMIT 1").get(accountRef);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    success: true,
+    open: open ? { ticketCode: open.ticket_code, valueCents: Number(open.requested_value_cents || 0), status: open.status, createdAt: open.created_at } : null,
+    last: last ? { ticketCode: last.ticket_code, valueCents: Number(last.requested_value_cents || 0), status: last.status, createdAt: last.created_at, updatedAt: last.updated_at } : null,
+  });
+});
+app.post("/api/captain/topup-request-five", requireCaptain, adminMutationLimiter, (req, res) => {
+  const captain = db.prepare("SELECT id,name,phone FROM users WHERE id=? AND role='captain' AND active=1 LIMIT 1").get(Number(req.captainSession.userId));
+  if (!captain) return res.status(404).json({ error: "حساب الكابتن غير موجود" });
+  const accountRef = phoneWithCountry(captain.phone);
+  if (!accountRef) return res.status(400).json({ error: "رقم الكابتن غير مسجل" });
+  const open = db.prepare("SELECT ticket_code,requested_value_cents,status,created_at FROM support_tickets WHERE account_ref=? AND category='topup_card' AND status IN ('new','in_progress') ORDER BY id DESC LIMIT 1").get(accountRef);
+  if (open) {
+    const valueCents = Number(open.requested_value_cents || 0);
+    return res.json({
+      success: true,
+      created: false,
+      status: valueCents === 500 ? "pending" : "other_open",
+      ticketCode: open.ticket_code,
+      valueCents,
+      createdAt: open.created_at,
+      message: valueCents === 500 ? "طلبك قيد المعالجة" : "لديك طلب شحن مفتوح بقيمة مختلفة",
+    });
+  }
+  const ticketCode = createTicketCode();
+  const stamp = now();
+  db.prepare("INSERT INTO support_tickets(ticket_code,requester_name,account_ref,category,message,requested_value_cents,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'new',?,?)").run(ticketCode, captain.name, accountRef, "topup_card", "طلب بطاقة شحن بقيمة 5.00 د.أ من زر بوابة الكابتن السريع", 500, stamp, stamp);
+  audit("captain.topup_request.five_jod.created", "support_ticket", ticketCode, { captainId: captain.id, requestedValueCents: 500, source: "captain_portal_quick_button", financialMutation: false, walletMutation: false, orderMutation: false }, captain.id);
+  void notifyOperations({ event: "topup_request.five_jod.created", title: "طلب بطاقة شحن 5 د.أ", lines: [`الكابتن: ${captain.name}`, "القيمة المطلوبة: 5.00 JOD", `رقم الطلب: ${ticketCode}`, "من زر بوابة الكابتن؛ استخدم زر «بطاقة 5 د.أ» في لوحة V26 لإصدارها وإرسالها."], ownersOnly: true });
+  res.status(201).json({ success: true, created: true, status: "pending", ticketCode, valueCents: 500, createdAt: stamp });
+});
 app.post("/api/support/tickets", (req, res) => {
   if (!consumeRateLimit(redeemRate, clientAddress(req), 8)) return res.status(429).json({ error: "Too many support requests; try again later" });
   const requesterName = String(req.body.requesterName || "").trim().slice(0, 120);
