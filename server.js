@@ -12542,7 +12542,7 @@ function cancelOrderForReactionRemoval(orderId, expectedMessageId, producerPhone
     if (["accepted", "completed"].includes(current.status) && current.accepted_message_id === expectedMessageId && current.settlement_state === ORDER_SETTLEMENT_EXEMPT_STATE) {
       const changed = db.prepare("UPDATE orders SET status='cancelled',settlement_state='cancelled',updated_at=? WHERE id=? AND status IN ('accepted','completed') AND settlement_state=?").run(stamp, orderId, ORDER_SETTLEMENT_EXEMPT_STATE);
       if (!changed.changes) return { state: "stale" };
-      db.prepare("UPDATE order_settlements SET status='reversed_exempt',applied_at=COALESCE(applied_at,?) WHERE order_id=? AND status='exempt'").run(stamp, orderId);
+      db.prepare("UPDATE order_settlements SET status='reversed',applied_at=COALESCE(applied_at,?) WHERE order_id=?").run(stamp, orderId);
       const exemptCaptain = current.captain_user_id ? db.prepare("SELECT * FROM users WHERE id=?").get(current.captain_user_id) : null;
       audit("order.cancelled_exempt_no_reversal", "order", orderId, { producerId: producer.id, captainId: exemptCaptain?.id || null, priceCents: current.price_cents, financialMutation: false, reason: "below_minimum_settlement_value" });
       return { state: "cancelled", order: { ...current, status: "cancelled", settlement_state: "cancelled" }, producer, captain: exemptCaptain, reversed: false, settlementExempt: true };
@@ -12858,7 +12858,7 @@ function settlePendingOrder(candidateId, expectedMessageId, confirmerPhone, { ad
     const captainBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(walletOwner.id).wallet_cents;
     db.prepare("INSERT INTO wallet_ledger(user_id,order_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json) VALUES(?,?,?,?,?,?,?,?,?)").run(walletOwner.id, orderId, companyWalletCharge ? "company_bot_fee" : "captain_fee", -settlement.confirmingCaptainFeeCents, captainBalance, `ORDER-${orderNo}`, companyWalletCharge ? ledgerNotes.companyBot : ledgerNotes.captain, stamp, ledgerDetails);
     }
-    db.prepare("UPDATE order_settlements SET status=?,applied_at=? WHERE order_id=? AND status='pending'").run(settlement.exempt ? "exempt" : "applied", stamp, orderId);
+    db.prepare("UPDATE order_settlements SET status='applied',applied_at=? WHERE order_id=? AND status='pending'").run(stamp, orderId);
     db.prepare("UPDATE order_candidate_acceptances SET status='selected',updated_at=? WHERE id=? AND status IN ('pending','selected')").run(stamp, acceptance.id);
     db.prepare("UPDATE order_candidate_acceptances SET status='rejected',updated_at=? WHERE candidate_id=? AND id<>? AND status='pending'").run(stamp, candidateId, acceptance.id);
     db.prepare("UPDATE order_candidates SET status='finalized',final_order_id=?,finalized_at=?,pending_captain_user_id=NULL,pending_message_id=NULL,pending_at=NULL,lifecycle_stage='settled',lifecycle_blocker=NULL,lifecycle_updated_at=?,updated_at=? WHERE id=? AND status='pending' AND pending_message_id=?").run(orderId, stamp, stamp, stamp, candidateId, expectedMessageId);
@@ -12944,7 +12944,7 @@ function settleHistoricalConfirmedOrder({ orderId, captainId, acceptedMessageId,
     const captainBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(walletOwner.id).wallet_cents;
     db.prepare("INSERT INTO wallet_ledger(user_id,order_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json) VALUES(?,?,?,?,?,?,?,?,?)").run(walletOwner.id, orderId, captain.is_bot === 1 ? "company_bot_fee" : "captain_fee", -settlement.confirmingCaptainFeeCents, captainBalance, `ORDER-${current.order_no}`, captain.is_bot === 1 ? ledgerNotes.companyBot : ledgerNotes.captain, now(), details);
     }
-    db.prepare("UPDATE order_settlements SET status=?,applied_at=? WHERE order_id=?").run(settlement.exempt ? "exempt" : "applied", now(), orderId);
+    db.prepare("UPDATE order_settlements SET status='applied',applied_at=? WHERE order_id=?").run(now(), orderId);
     db.prepare("INSERT OR IGNORE INTO order_confirmation_deliveries(order_id,group_id,status,attempts,created_at,updated_at) VALUES(?,?, 'pending',0,?,?)").run(orderId, current.group_id, stamp, stamp);
     audit("order.history.settled", "order", orderId, { captainId, acceptedMessageId, confirmedByPhone, settlementKey, settlementExempt: Boolean(settlement.exempt) });
     if (settlement.exempt) audit("order.settlement_exempt_below_min", "order", orderId, { captainId, orderKind: current.order_kind, priceCents: current.price_cents, minSettlementCents: exemption.minCents, reason: exemption.reason, financialMutation: false, settlementMutation: false });
@@ -15746,7 +15746,7 @@ app.post("/api/admin/orders/settlement-exempt-selftest", requireOwnerAdmin, admi
       accepted: result.settlementResult?.state === "accepted",
       exemptFlag: result.settlementResult?.settlement?.exempt === true,
       orderStateExempt: result.settlementResult?.order?.settlement_state === ORDER_SETTLEMENT_EXEMPT_STATE,
-      settlementStatusExempt: settlementRow?.status === "exempt",
+      settlementStatusAppliedZero: settlementRow?.status === "applied",
       zeroAmounts: Number(settlementRow?.company_cents || 0) === 0 && Number(settlementRow?.producer_cents || 0) === 0 && Number(settlementRow?.captain_fee_cents || 0) === 0,
       noLedgerRows: Number(ledgerRows) === 0,
       walletsUnchanged: before.company === after.company && before.producer === after.producer && before.captain === after.captain,
