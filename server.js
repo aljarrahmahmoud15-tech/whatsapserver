@@ -15734,6 +15734,7 @@ app.post("/api/admin/orders/settlement-exempt-selftest", requireOwnerAdmin, admi
     const before = snapshot();
     const result = db.transaction(() => {
       const candidate = db.prepare("INSERT INTO order_candidates(source_message_id,group_id,raw_text,price_cents,origin,destination,trip_time,order_kind,producer_user_id,producer_phone_snapshot,producer_name_snapshot,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'candidate',?,?)").run(sourceMessageId, groupId, `اختبار قاعدة حد التسوية ${money(priceCents)} JOD`, priceCents, "اختبار", "اختبار", "اختبار", "normal", producer.id, phoneWithCountry(producer.phone), producer.name || null, stamp, stamp);
+      db.prepare("UPDATE order_candidates SET status='pending',updated_at=? WHERE id=?").run(stamp, candidate.lastInsertRowid);
       db.prepare("INSERT INTO order_candidate_acceptances(candidate_id,captain_user_id,acceptance_message_id,status,created_at,updated_at) VALUES(?,?,?,'pending',?,?)").run(candidate.lastInsertRowid, captain.id, acceptanceMessageId, stamp, stamp);
       return { candidateId: Number(candidate.lastInsertRowid), settlementResult: settlePendingOrder(Number(candidate.lastInsertRowid), acceptanceMessageId, connectedBotPhone(), { adminApproval: true }) };
     })();
