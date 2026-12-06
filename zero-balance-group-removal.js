@@ -728,8 +728,11 @@ function registerZeroBalanceGroupRemovalRoutes(app, dependencies) {
     }
     if (expectedCount < 1) return routeError(res, 400, "لا يوجد أعضاء مؤهلون للإزالة");
     const previewSummary = preview.summary || {};
-    if (["unresolved", "ambiguous", "protected"].some((key) => Number(previewSummary[key]) > 0)) {
-      return routeError(res, 409, "تتضمن المعاينة هوية غير محسومة أو ملتبسة أو محمية؛ لم تبدأ الإزالة");
+    // Owner decision 2026-12-06: an unresolved participant has no phone mapping, so it can never be
+    // matched to a captain account and can never appear in the removal candidates. It stays untouched;
+    // only ambiguous or protected identities still block the whole operation.
+    if (["ambiguous", "protected"].some((key) => Number(previewSummary[key]) > 0)) {
+      return routeError(res, 409, "تتضمن المعاينة هوية ملتبسة أو محمية؛ لم تبدأ الإزالة");
     }
     let priorUnknown;
     try { priorUnknown = summarizePreviousUnknownOverlap(preview.candidates); }
@@ -745,7 +748,7 @@ function registerZeroBalanceGroupRemovalRoutes(app, dependencies) {
       const liveGroup = await resolveLiveGroup(target.groupId);
       const current = computeCandidates(liveGroup);
       const currentUnknown = summarizePreviousUnknownOverlap(current.candidates);
-      const currentUnsafe = Number(current.skipped.unresolved) > 0 || Number(current.skipped.ambiguous) > 0 || Number(current.skipped.protected) > 0;
+      const currentUnsafe = Number(current.skipped.ambiguous) > 0 || Number(current.skipped.protected) > 0;
       if (currentUnsafe || currentUnknown.previousUnknownOverlap > 0 || currentUnknown.previousUnknownUnidentified > 0) {
         previews.delete(previewId);
         operationInFlight = false;
