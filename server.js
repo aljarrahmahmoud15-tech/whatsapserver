@@ -15753,11 +15753,13 @@ app.post("/api/admin/orders/settlement-exempt-selftest", requireOwnerAdmin, admi
     };
     const passed = Object.values(checks).every(Boolean);
     const cleanup = orderId ? db.transaction(() => {
+      db.prepare("DELETE FROM order_candidate_acceptances WHERE candidate_id=?").run(result.candidateId);
+      db.prepare("UPDATE order_candidates SET final_order_id=NULL WHERE id=?").run(result.candidateId);
+      db.prepare("DELETE FROM order_candidates WHERE id=?").run(result.candidateId);
       db.prepare("DELETE FROM order_confirmation_deliveries WHERE order_id=?").run(orderId);
       db.prepare("DELETE FROM order_settlements WHERE order_id=?").run(orderId);
+      db.prepare("DELETE FROM wallet_ledger WHERE order_id=?").run(orderId);
       db.prepare("DELETE FROM orders WHERE id=?").run(orderId);
-      db.prepare("DELETE FROM order_candidate_acceptances WHERE candidate_id=?").run(result.candidateId);
-      db.prepare("DELETE FROM order_candidates WHERE id=?").run(result.candidateId);
       return { removedOrderId: orderId, removedCandidateId: result.candidateId };
     })() : db.transaction(() => {
       db.prepare("DELETE FROM order_candidate_acceptances WHERE candidate_id=?").run(result.candidateId);
@@ -15773,7 +15775,7 @@ app.post("/api/admin/orders/settlement-exempt-selftest", requireOwnerAdmin, admi
       db.prepare("DELETE FROM order_candidate_acceptances WHERE acceptance_message_id=?").run(acceptanceMessageId);
       db.prepare("DELETE FROM order_candidates WHERE source_message_id=?").run(sourceMessageId);
     } catch { /* cleanup best effort */ }
-    return res.status(500).json({ error: "فشل اختبار قاعدة حد التسوية", detail: String(error.message || error).slice(0, 300) });
+    return res.status(500).json({ error: "فشل اختبار قاعدة حد التسوية", detail: String(error.message || error).slice(0, 300), stack: String(error.stack || "").split("\n").slice(0, 6) });
   }
 });
 app.get("/api/admin/settings/min-settlement", requireOwnerAdmin, adminReadLimiter, (req, res) => {
