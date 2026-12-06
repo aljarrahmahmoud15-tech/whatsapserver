@@ -244,8 +244,14 @@ const CAPTAIN_DEBT_POLICY_ENABLED = String(process.env.CAPTAIN_DEBT_POLICY_ENABL
 // Owner policy: manual wallet changes are available only through
 // owner-authenticated routes. Staff and dashboard-token callers are blocked.
 const CAPTAIN_MANUAL_WALLET_CHANGES_ENABLED = CAPTAIN_DEBT_POLICY_ENABLED && String(process.env.CAPTAIN_MANUAL_WALLET_CHANGES_ENABLED || "false").trim().toLowerCase() === "true";
-const COMPANY_BRAND_NAME = "وصلني الآن";
-const COMPANY_BRAND_ENGLISH = "WASLNI NOW";
+// Brand is env-overridable so a sibling deployment of the same source can present
+// its own name without forking the code base. Defaults are the canonical brand,
+// so an environment without BRAND_NAME / BRAND_NAME_EN behaves exactly as before.
+const DEFAULT_COMPANY_BRAND_NAME = "وصلني الآن";
+const DEFAULT_COMPANY_BRAND_ENGLISH = "WASLNI NOW";
+const COMPANY_BRAND_NAME = String(process.env.BRAND_NAME || "").trim() || DEFAULT_COMPANY_BRAND_NAME;
+const COMPANY_BRAND_ENGLISH = String(process.env.BRAND_NAME_EN || "").trim() || DEFAULT_COMPANY_BRAND_ENGLISH;
+const BRAND_HTML_OVERRIDE_ACTIVE = COMPANY_BRAND_NAME !== DEFAULT_COMPANY_BRAND_NAME || COMPANY_BRAND_ENGLISH !== DEFAULT_COMPANY_BRAND_ENGLISH;
 // The operational bot is always settled through the internal company wallet.
 const BOT_FINANCIAL_MODE = "company";
 const WHATSAPP_CLIENT_ID = process.env.WHATSAPP_CLIENT_ID?.trim() || `aljarah-${WHATSAPP_IDENTITY_SCOPE}`;
@@ -986,7 +992,7 @@ app.get("/admin-v26.html", (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
   res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
-  res.sendFile(PRIMARY_PANEL_FILE);
+  sendPanelFile(res, PRIMARY_PANEL_FILE);
 });
 app.get("/v27", v27PageLimiter, (req, res) => retiredPanel(res));
 app.get("/v27.html", v27PageLimiter, (req, res) => retiredPanel(res));
@@ -1002,14 +1008,14 @@ app.get("/v27/special-booking", v27PageLimiter, (req, res) => retiredPanel(res))
 app.get("/v27/customer-bookings", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "customer-booking-settings.html"));
+  sendPanelFile(res, path.join(__dirname, "public", "customer-booking-settings.html"));
 });
 app.get("/v27/direct-rides", v27PageLimiter, (req, res) => retiredPanel(res));
 app.get("/special-booking-settings.html", v27PageLimiter, (req, res) => retiredPanel(res));
 app.get("/customer-booking-settings.html", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
-  res.sendFile(path.join(__dirname, "public", "customer-booking-settings.html"));
+  sendPanelFile(res, path.join(__dirname, "public", "customer-booking-settings.html"));
 });
 app.get("/ride.html", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
@@ -1052,7 +1058,7 @@ app.get("/staff.html", (req, res, next) => {
     return next();
   }
   res.setHeader("Cache-Control", "no-cache");
-  return res.sendFile(path.join(__dirname, "public", "staff.html"));
+  return sendPanelFile(res, path.join(__dirname, "public", "staff.html"));
 });
 app.get("/staff", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -1071,6 +1077,43 @@ app.use((req, res, next) => {
   const normalized = (req.path || "/").replace(/\/+$/, "") || "/";
   if (!RETIRED_PANEL_PATHS.has(normalized)) return next();
   return retiredPanel(res);
+});
+// Panels ship the canonical brand in their markup. When BRAND_NAME / BRAND_NAME_EN
+// are configured for this deployment, the served HTML is rewritten on the fly so
+// every administrative and operational panel shows the configured service name.
+// The replacement happens after the retired-panel gate and before express.static,
+// so it can never expose a retired dashboard.
+const brandPanelCache = new Map();
+function brandedPanelHtml(filePath) {
+  if (!BRAND_HTML_OVERRIDE_ACTIVE) return null;
+  const cached = brandPanelCache.get(filePath);
+  if (cached) return cached;
+  const raw = fs.readFileSync(filePath, "utf8");
+  const branded = raw.split(DEFAULT_COMPANY_BRAND_NAME).join(COMPANY_BRAND_NAME).split(DEFAULT_COMPANY_BRAND_ENGLISH).join(COMPANY_BRAND_ENGLISH);
+  brandPanelCache.set(filePath, branded);
+  return branded;
+}
+function sendPanelFile(res, filePath) {
+  const branded = brandedPanelHtml(filePath);
+  if (branded === null) return res.sendFile(filePath);
+  return res.type("text/html; charset=utf-8").send(branded);
+}
+app.use((req, res, next) => {
+  if (!BRAND_HTML_OVERRIDE_ACTIVE) return next();
+  if (req.method !== "GET" && req.method !== "HEAD") return next();
+  const requestPath = (req.path || "/").replace(/^\/+/, "");
+  if (!requestPath) return next();
+  const candidates = path.extname(requestPath) ? [requestPath] : [`${requestPath}.html`, requestPath];
+  for (const candidate of candidates) {
+    if (!candidate.toLowerCase().endsWith(".html")) continue;
+    const resolved = path.resolve(PUBLIC_STATIC_DIR, candidate);
+    if (!resolved.startsWith(PUBLIC_STATIC_DIR + path.sep)) continue;
+    if (!fs.existsSync(resolved)) continue;
+    applyStaticCacheHeaders(res, resolved);
+    res.setHeader("Cache-Control", "no-cache");
+    return sendPanelFile(res, resolved);
+  }
+  return next();
 });
 app.use(
   express.static(PUBLIC_STATIC_DIR, {
