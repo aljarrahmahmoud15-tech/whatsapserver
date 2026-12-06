@@ -595,11 +595,20 @@ function registerZeroBalanceGroupRemovalRoutes(app, dependencies) {
                 const remainingIds = verified.phoneParticipantIds.get(candidate.phone) || [];
                 const removedIds = [...liveGroup.participantIds].filter((id) => !verified.participantIds.has(id));
                 const addedIds = [...verified.participantIds].filter((id) => !liveGroup.participantIds.has(id));
+                // WhatsApp removes a member under both the phone (PN) and LID identifiers, so the raw id
+                // diff can legitimately contain more than one id for the same person. Confirm by phone:
+                // the target's number and every id that belonged to it must be gone, and no other
+                // participant may have disappeared or joined in the same window.
+                const candidateIds = new Set([
+                  candidate.participantId,
+                  ...(liveGroup.phoneParticipantIds.get(candidate.phone) || []),
+                ]);
+                const removedOthers = removedIds.filter((id) => !candidateIds.has(id));
                 const confirmedRemoved = remainingIds.length === 0
                   && !verified.participantIds.has(candidate.participantId)
                   && !verified.snapshotParticipants.has(candidate.participantId)
-                  && removedIds.length === 1
-                  && removedIds[0] === candidate.participantId
+                  && [...candidateIds].every((id) => !verified.participantIds.has(id))
+                  && removedOthers.length === 0
                   && addedIds.length === 0;
 
                 if (confirmedRemoved) {
