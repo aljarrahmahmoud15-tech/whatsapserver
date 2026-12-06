@@ -170,6 +170,9 @@ function hashCaptainSharedPinAsync() {
 }
 const CAPTAIN_SESSION_SECRET = JWT_SECRET || ADMIN_TOKEN || crypto.randomBytes(32).toString("hex");
 const CAPTAIN_MIN_BALANCE_CENTS = Number(process.env.CAPTAIN_MIN_BALANCE_CENTS || 0);
+// Owner-approved wallet policy (2026-12-06): every captain keeps a locked 1.00 JOD reserve.
+// The reserve can never be spent on orders, never withdrawn, and cannot be disabled by env vars.
+const CAPTAIN_RESERVE_LOCK_CENTS = 100;
 // Owner-requested temporary pause: keep enabled until the owner explicitly asks to resume.
 // Owner setting gates low-balance «تم» acceptance deletion; captain removal has its own pause below.
 const INSUFFICIENT_BALANCE_ACCEPTANCE_DELETION_SETTING_KEY = "insufficient_balance_acceptance_deletion_enabled";
@@ -2040,7 +2043,7 @@ async function resolveWhatsAppRecipientId(phoneValue) {
 const cents = (value) => Math.round(Number(value || 0) * 100);
 const money = (value) => (Number(value || 0) / 100).toFixed(2);
 function captainWalletMinimumBalanceCents() {
-  return Math.max(CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_MIN_BALANCE_CENTS);
+  return Math.max(CAPTAIN_RESERVE_LOCK_CENTS, CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_MIN_BALANCE_CENTS);
 }
 function walletMinimumBalanceCents(walletOwner) {
   return walletOwner?.role === "captain" && Number(walletOwner.is_bot) !== 1
@@ -8310,7 +8313,7 @@ function acceptanceBalanceGuard(candidate, captain) {
   const company = companyUser();
   const walletOwner = captain.is_bot === 1 && BOT_FINANCIAL_MODE === "company" ? company : captain;
   if (!walletOwner) return { allowed: false, state: "stale" };
-  const minimumBalanceCents = walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner);
+  const minimumBalanceCents = walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? captainWalletMinimumBalanceCents() : walletMinimumBalanceCents(walletOwner);
   const balanceGuard = evaluateBalance({
     balanceCents: Number(walletOwner.wallet_cents || 0),
     requiredCents: Number(settlement.confirmingCaptainFeeCents || 0),

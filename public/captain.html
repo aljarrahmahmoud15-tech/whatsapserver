@@ -184,7 +184,7 @@
       </div>
       <div id="demo-banner" class="demo-banner hidden"><strong>وضع المعاينة التجريبية</strong>الأرقام والرحلات الظاهرة هنا أمثلة توضيحية فقط، وليست بيانات حقيقية ولا تؤثر على حسابات الكباتن.</div>
       <section class="metrics" aria-label="الملخص المالي">
-        <div class="metric balance"><span>الرصيد الإجمالي</span><strong id="balance">—</strong><small>دينار أردني <span class="currency">JOD</span></small><div class="wallet-reserve-row" aria-label="الحد الثابت والرصيد المتاح"><span>الحد الثابت غير القابل للسحب <b id="wallet-fixed">5.00</b> JOD</span><span>المتاح للسحب <b id="wallet-withdrawable">—</b> JOD</span><span>المتاح للعمل <b id="wallet-spendable">—</b> JOD</span></div><div class="rail-meta" id="captain-rail-meta" role="status" aria-live="polite">—</div></div>
+        <div class="metric balance"><span>الرصيد الإجمالي</span><strong id="balance">—</strong><small>دينار أردني <span class="currency">JOD</span></small><div class="wallet-reserve-row" aria-label="المحجوز الثابت والرصيد المتاح"><span>المحجوز الثابت <b id="wallet-reserve">1.00</b> JOD</span><span>حد السحب <b id="wallet-fixed">5.00</b> JOD</span><span>المتاح للسحب <b id="wallet-withdrawable">—</b> JOD</span><span>المتاح للعمل <b id="wallet-spendable">—</b> JOD</span></div><div class="rail-meta" id="captain-rail-meta" role="status" aria-live="polite">—</div></div>
         <div class="metric fees"><span>عمولة الطلبات المخصومة من رصيدك</span><strong id="fees">—</strong><small>إجمالي العمولة المسجلة للطلبات المنفذة</small></div>
       </section>
       <section id="captain-minimal-balance" class="panel captain-minimal-keep captain-minimal-balance" aria-label="رصيد الكابتن">
@@ -323,6 +323,7 @@
       applyCaptainDesign();
       setText('captain-name', data.user?.name || 'كابتن');
       setText('balance', data.wallet?.balance || '0.00');
+      setText('wallet-reserve', data.wallet?.reserve || '1.00');
       setText('wallet-fixed', data.wallet?.withdrawalFixedBalance || '5.00');
       setText('wallet-withdrawable', data.wallet?.withdrawalWithdrawable || '0.00');
       setText('wallet-spendable', data.wallet?.spendable || '0.00');
@@ -331,8 +332,8 @@
       const withdrawalWithdrawable = data.wallet?.withdrawalWithdrawable || '0.00';
       const withdrawalAvailableNote = $('#withdrawal-available-note');
       if (withdrawalAvailableNote) withdrawalAvailableNote.textContent = withdrawalEligible
-        ? `الرصيد الإجمالي ${data.wallet?.balance || '0.00'} JOD · الحد الثابت غير القابل للسحب ${withdrawalMinimum} JOD · المتاح للسحب ${withdrawalWithdrawable} JOD.`
-        : `لا يمكن طلب السحب: يجب أن يتجاوز رصيدك ${withdrawalMinimum} JOD. رصيدك الحالي ${data.wallet?.balance || '0.00'} JOD، والخمسة دنانير تبقى ثابتة ولا تُستخدم إلا عند تثبيت الطلب.`;
+        ? `الرصيد الإجمالي ${data.wallet?.balance || '0.00'} JOD · المحجوز الثابت ${data.wallet?.reserve || '1.00'} JOD (لا يُستخدم في الطلبات ولا يُسحب) · حد السحب ${withdrawalMinimum} JOD · المتاح للسحب ${withdrawalWithdrawable} JOD.`
+        : `لا يمكن طلب السحب: يجب أن يتجاوز رصيدك ${withdrawalMinimum} JOD. رصيدك الحالي ${data.wallet?.balance || '0.00'} JOD، والمحجوز الثابت ${data.wallet?.reserve || '1.00'} JOD يبقى محجوزًا دائمًا ولا يُستخدم في الطلبات ولا يُسحب.`;
       const withdrawalAmountInput = $('#withdrawal-request-value');
       if (withdrawalAmountInput) withdrawalAmountInput.max = withdrawalEligible ? (Number(data.wallet?.withdrawalWithdrawableCents || 0) / 100).toFixed(2) : '0.00';
       const withdrawalButton = $('#withdrawal-request-btn');
