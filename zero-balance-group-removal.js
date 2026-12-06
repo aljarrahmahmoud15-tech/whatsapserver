@@ -590,35 +590,29 @@ function registerZeroBalanceGroupRemovalRoutes(app, dependencies) {
                 const rpcOutcome = await Promise.race([request, timeout]);
                 if (timeoutId) clearTimeout(timeoutId);
 
-                // WhatsApp updates the cached chat participants a moment after removeParticipants resolves,
-                // so the first read can still list the member. Re-read for a short bounded window and
-                // confirm by phone: the target number and every id that belonged to it must be gone,
-                // and no other participant phone may have disappeared or joined meanwhile.
+                // The cached chat model keeps listing the member until WhatsApp pushes a new group
+                // event, so verification reads a forced fresh snapshot straight from the page store
+                // for a bounded window. Removal is confirmed when the target phone and every id that
+                // belonged to it are absent from that fresh snapshot.
                 const candidateIds = new Set([
                   candidate.participantId,
                   ...(liveGroup.phoneParticipantIds.get(candidate.phone) || []),
                 ]);
-                const verifyDeadline = Date.now() + 20000;
-                let verified = null;
-                let remainingIds = [];
+                const verifyDeadline = Date.now() + 45000;
+                let confirmedRemoved = false;
                 for (;;) {
-                  verified = await resolveLiveGroup(operation.groupId);
-                  if (verified.connectionGeneration !== operation.connectionGeneration) throw new Error("تغير اتصال WhatsApp بعد إرسال طلب الإزالة");
-                  remainingIds = verified.phoneParticipantIds.get(candidate.phone) || [];
-                  const stillListed = remainingIds.length > 0 || [...candidateIds].some((id) => verified.participantIds.has(id));
-                  if (!stillListed || Date.now() >= verifyDeadline) break;
-                  await sleep(2000);
+                  if (!isReady() || getConnectionGeneration() !== operation.connectionGeneration) throw new Error("تغير اتصال WhatsApp بعد إرسال طلب الإزالة");
+                  const freshSnapshot = await readGroupSnapshot(operation.groupId, { forceRefresh: true }).catch(() => null);
+                  if (freshSnapshot && freshSnapshot.isGroup && Array.isArray(freshSnapshot.participants)) {
+                    const freshIds = new Set(freshSnapshot.participants.map((p) => serializedWhatsappUserId(p.id)).filter(Boolean));
+                    const freshPhones = new Set(freshSnapshot.participants.map((p) => normalizePhone(p.user)).filter(Boolean));
+                    confirmedRemoved = !freshPhones.has(candidate.phone)
+                      && [...candidateIds].every((id) => !freshIds.has(id));
+                    if (confirmedRemoved) break;
+                  }
+                  if (Date.now() >= verifyDeadline) break;
+                  await sleep(3000);
                 }
-                const beforePhones = new Set(liveGroup.phoneParticipantIds.keys());
-                const afterPhones = new Set(verified.phoneParticipantIds.keys());
-                const phonesGone = [...beforePhones].filter((phone) => phone !== candidate.phone && !afterPhones.has(phone));
-                const phonesNew = [...afterPhones].filter((phone) => !beforePhones.has(phone));
-                const confirmedRemoved = remainingIds.length === 0
-                  && !verified.participantIds.has(candidate.participantId)
-                  && !verified.snapshotParticipants.has(candidate.participantId)
-                  && [...candidateIds].every((id) => !verified.participantIds.has(id))
-                  && phonesGone.length === 0
-                  && phonesNew.length === 0;
 
                 if (confirmedRemoved) {
                   result.status = "removed";
