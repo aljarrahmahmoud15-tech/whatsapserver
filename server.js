@@ -15775,7 +15775,7 @@ app.post("/api/admin/orders/settlement-exempt-selftest", requireOwnerAdmin, admi
       db.prepare("DELETE FROM order_candidate_acceptances WHERE acceptance_message_id=?").run(acceptanceMessageId);
       db.prepare("DELETE FROM order_candidates WHERE source_message_id=?").run(sourceMessageId);
     } catch { /* cleanup best effort */ }
-    return res.status(500).json({ error: "فشل اختبار قاعدة حد التسوية", detail: String(error.message || error).slice(0, 300), stack: String(error.stack || "").split("\n").slice(0, 6) });
+    return res.status(500).json({ error: "فشل اختبار قاعدة حد التسوية", detail: String(error.message || error).slice(0, 300) });
   }
 });
 app.get("/api/admin/settings/min-settlement", requireOwnerAdmin, adminReadLimiter, (req, res) => {
