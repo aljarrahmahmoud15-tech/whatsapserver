@@ -8313,6 +8313,11 @@ function acceptanceBalanceGuard(candidate, captain) {
   const company = companyUser();
   const walletOwner = captain.is_bot === 1 && BOT_FINANCIAL_MODE === "company" ? company : captain;
   if (!walletOwner) return { allowed: false, state: "stale" };
+  const exemption = settlementExemption(candidate.price_cents, candidate.order_kind);
+  if (exemption.exempt) {
+    const balanceCents = Number(walletOwner.wallet_cents || 0);
+    return { allowed: true, exempt: true, exemption, requiredCents: 0, minimumBalanceCents: 0, balanceCents, projectedBalanceCents: balanceCents, walletOwner };
+  }
   const minimumBalanceCents = walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? captainWalletMinimumBalanceCents() : walletMinimumBalanceCents(walletOwner);
   const balanceGuard = evaluateBalance({
     balanceCents: Number(walletOwner.wallet_cents || 0),
@@ -8511,13 +8516,27 @@ async function sendGroupBrandedMessage(groupId, title, lines) {
     return null;
   }
 }
-function finalBookingConfirmationText({ orderNo, executorName }) {
+function finalBookingConfirmationText({ orderNo, executorName, orderId = null, settlementState = null, priceCents = null } = {}) {
   const normalizedOrderNo = String(orderNo || "غير محدد");
-  return [
+  let state = settlementState;
+  let price = Number(priceCents || 0);
+  if (orderId) {
+    const row = db.prepare("SELECT settlement_state, price_cents FROM orders WHERE id=?").get(Number(orderId));
+    if (row) {
+      state = state || row.settlement_state;
+      if (!price) price = Number(row.price_cents || 0);
+    }
+  }
+  const lines = [
     "تم تثبيت الحجز",
     `اسم المنفذ: ${String(executorName || "غير مسجل")}`,
     `رقم الرحلة: ${normalizedOrderNo}`,
-  ].join("\n");
+  ];
+  if (state === ORDER_SETTLEMENT_EXEMPT_STATE) {
+    lines.push(`💰 ${money(price)} JOD — أقل من حد التسوية ${money(orderMinSettlementCents())} JOD`);
+    lines.push("ℹ️ لا تُحسب عمولة ولا خصم على هذا الطلب.");
+  }
+  return lines.join("\n");
 }
 function finalBookingConfirmationOrderNo(body) {
   const text = String(body || "").trim();
@@ -12520,6 +12539,14 @@ function cancelOrderForReactionRemoval(orderId, expectedMessageId, producerPhone
       audit("order.cancelled_downloader_removed_thumb", "order", orderId, { producerId: producer.id, pendingCaptainId: pendingCaptain?.id || null, messageId: expectedMessageId });
       return { state: "cancelled", order: current, producer, captain: pendingCaptain, reversed: false };
     }
+    if (["accepted", "completed"].includes(current.status) && current.accepted_message_id === expectedMessageId && current.settlement_state === ORDER_SETTLEMENT_EXEMPT_STATE) {
+      const changed = db.prepare("UPDATE orders SET status='cancelled',settlement_state='cancelled',updated_at=? WHERE id=? AND status IN ('accepted','completed') AND settlement_state=?").run(stamp, orderId, ORDER_SETTLEMENT_EXEMPT_STATE);
+      if (!changed.changes) return { state: "stale" };
+      db.prepare("UPDATE order_settlements SET status='reversed_exempt',applied_at=COALESCE(applied_at,?) WHERE order_id=? AND status='exempt'").run(stamp, orderId);
+      const exemptCaptain = current.captain_user_id ? db.prepare("SELECT * FROM users WHERE id=?").get(current.captain_user_id) : null;
+      audit("order.cancelled_exempt_no_reversal", "order", orderId, { producerId: producer.id, captainId: exemptCaptain?.id || null, priceCents: current.price_cents, financialMutation: false, reason: "below_minimum_settlement_value" });
+      return { state: "cancelled", order: { ...current, status: "cancelled", settlement_state: "cancelled" }, producer, captain: exemptCaptain, reversed: false, settlementExempt: true };
+    }
     if (!["accepted", "completed"].includes(current.status) || current.accepted_message_id !== expectedMessageId || current.settlement_state !== "settled") return { state: "stale" };
     const settlement = db.prepare("SELECT * FROM order_settlements WHERE order_id=? AND status='applied' LIMIT 1").get(orderId);
     const captain = current.captain_user_id ? db.prepare("SELECT * FROM users WHERE id=?").get(current.captain_user_id) : null;
@@ -12706,6 +12733,44 @@ async function resolveVisibleReactionSenderPhones(messageId, { emoji = "👍" } 
   return phones;
 }
 
+// Owner-approved rule (2026-12-06): a normal request priced below the minimum settlement value
+// is accepted and confirmed but never settled. «أوردر» (order_kind='order') keeps its own policy.
+const ORDER_MIN_SETTLEMENT_SETTING_KEY = "order_min_settlement_cents";
+const ORDER_MIN_SETTLEMENT_ENFORCED_SETTING_KEY = "order_min_settlement_enforced";
+const ORDER_MIN_SETTLEMENT_DEFAULT_CENTS = 500;
+const ORDER_SETTLEMENT_EXEMPT_STATE = "exempt_below_min";
+function orderMinSettlementCents() {
+  const value = Number(getSetting(ORDER_MIN_SETTLEMENT_SETTING_KEY, ORDER_MIN_SETTLEMENT_DEFAULT_CENTS));
+  return Number.isSafeInteger(value) && value >= 0 ? value : ORDER_MIN_SETTLEMENT_DEFAULT_CENTS;
+}
+function orderMinSettlementEnforced() {
+  return String(getSetting(ORDER_MIN_SETTLEMENT_ENFORCED_SETTING_KEY, "1")) !== "0";
+}
+function settlementExemption(priceCents, orderKind) {
+  const minCents = orderMinSettlementCents();
+  const kind = String(orderKind || "normal");
+  const price = Number(priceCents || 0);
+  const enforced = orderMinSettlementEnforced();
+  const exempt = enforced && kind !== "order" && price < minCents;
+  return { exempt, enforced, orderKind: kind, minCents, priceCents: price, reason: price > 0 ? "below_minimum_settlement_value" : "missing_price" };
+}
+function exemptSettlementFields(exemption) {
+  return { exempt: true, exemption, companyCents: 0, producerFeeCents: 0, producerNetCents: 0, confirmingCaptainFeeCents: 0, executorWalletCreditCents: 0 };
+}
+function orderMinSettlementResponse() {
+  const minCents = orderMinSettlementCents();
+  const enforced = orderMinSettlementEnforced();
+  return {
+    enabled: enforced,
+    minSettlementCents: minCents,
+    minSettlement: money(minCents),
+    appliesTo: "normal_orders_only",
+    exemptState: ORDER_SETTLEMENT_EXEMPT_STATE,
+    summary: enforced
+      ? `أي طلب عادي أقل من ${money(minCents)} دينار يُثبَّت دون أي تسوية أو عمولة؛ «أوردر» يبقى كما هو.`
+      : "قاعدة حد التسوية معطّلة مؤقتًا؛ تُسوّى جميع الطلبات المعتادة.",
+  };
+}
 function settlePendingOrder(candidateId, expectedMessageId, confirmerPhone, { adminApproval = false, approvalReactionUserId = null } = {}) {
   return db.transaction(() => {
     const current = db.prepare("SELECT * FROM order_candidates WHERE id=?").get(candidateId);
@@ -12764,6 +12829,8 @@ function settlePendingOrder(candidateId, expectedMessageId, confirmerPhone, { ad
     const company = companyUser();
     const walletOwner = captain.is_bot === 1 && BOT_FINANCIAL_MODE === "company" ? company : captain;
     if (!walletOwner) return { state: "stale" };
+    const exemption = settlementExemption(current.price_cents, current.order_kind);
+    if (exemption.exempt) Object.assign(settlement, exemptSettlementFields(exemption));
     const balanceGuard = evaluateBalance({ balanceCents: Number(walletOwner.wallet_cents || 0), requiredCents: Number(settlement.confirmingCaptainFeeCents || 0), minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner) });
     if (!balanceGuard.allowed) {
       audit("order.candidate_debt_limit_blocked", "order_candidate", candidateId, { captainId: captain.id, chargedWalletId: walletOwner.id, requiredCents: balanceGuard.requiredCents, balanceCents: balanceGuard.balanceCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner), reserveCents: 0, fixedBalanceCents: walletOwner.role === "captain" ? CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS : 0, policy: "order_confirmation_may_use_fixed_five_jod_down_to_zero" });
@@ -12774,12 +12841,13 @@ function settlePendingOrder(candidateId, expectedMessageId, confirmerPhone, { ad
     const ledgerNotes = settlementLedgerNotes(current.order_kind, policy);
     const botEmployeeProducer = producer.is_bot === 1;
     const orderNo = Number(db.prepare("SELECT COALESCE(MAX(order_no),0)+1 AS next FROM orders").get().next);
-    const ledgerDetails = JSON.stringify({ orderNo, sourceMessageId: current.source_message_id, priceCents: current.price_cents, origin: current.origin, destination: current.destination, tripTime: current.trip_time, orderKind: current.order_kind, producerRateBps: policy.producerRateBps, companyRateBps: policy.companyRateBps });
-    const orderInsert = db.prepare("INSERT INTO orders(order_no,source_message_id,group_id,raw_text,price_cents,origin,destination,trip_time,order_kind,producer_user_id,producer_phone_snapshot,producer_name_snapshot,status,captain_user_id,captain_phone_snapshot,captain_name_snapshot,accepted_message_id,accepted_at,confirmed_by_phone,company_cents,producer_cents,captain_cents,settlement_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(orderNo, current.source_message_id, current.group_id, current.raw_text, current.price_cents, current.origin, current.destination, current.trip_time, current.order_kind, producer.id, phoneWithCountry(producer.phone), producer.name || null, "accepted", captain.id, phoneWithCountry(captain.phone), captain.name || null, expectedMessageId, stamp, phoneWithCountry(confirmerPhone), settlement.companyCents, settlement.producerFeeCents, settlement.executorWalletCreditCents, "settled", current.created_at || stamp, stamp);
+    const ledgerDetails = JSON.stringify({ orderNo, sourceMessageId: current.source_message_id, priceCents: current.price_cents, origin: current.origin, destination: current.destination, tripTime: current.trip_time, orderKind: current.order_kind, producerRateBps: policy.producerRateBps, companyRateBps: policy.companyRateBps, settlementExempt: Boolean(settlement.exempt), exemption: settlement.exempt ? exemption : null });
+    const orderInsert = db.prepare("INSERT INTO orders(order_no,source_message_id,group_id,raw_text,price_cents,origin,destination,trip_time,order_kind,producer_user_id,producer_phone_snapshot,producer_name_snapshot,status,captain_user_id,captain_phone_snapshot,captain_name_snapshot,accepted_message_id,accepted_at,confirmed_by_phone,company_cents,producer_cents,captain_cents,settlement_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(orderNo, current.source_message_id, current.group_id, current.raw_text, current.price_cents, current.origin, current.destination, current.trip_time, current.order_kind, producer.id, phoneWithCountry(producer.phone), producer.name || null, "accepted", captain.id, phoneWithCountry(captain.phone), captain.name || null, expectedMessageId, stamp, phoneWithCountry(confirmerPhone), settlement.companyCents, settlement.producerFeeCents, settlement.executorWalletCreditCents, settlement.exempt ? ORDER_SETTLEMENT_EXEMPT_STATE : "settled", current.created_at || stamp, stamp);
     const orderId = orderInsert.lastInsertRowid;
     const settlementKey = `ORDER-${orderNo}-${orderId}`;
     const settlementInsert = db.prepare("INSERT OR IGNORE INTO order_settlements(order_id,status,idempotency_key,captain_user_id,producer_user_id,charged_user_id,price_cents,company_cents,producer_cents,captain_fee_cents,approval_reaction_user_id,approval_method,details_json,created_at) VALUES(?,'pending',?,?,?,?,?,?,?,?,?,?,?,?)").run(orderId, settlementKey, captain.id, producer.id, walletOwner.id, current.price_cents, settlement.companyCents, settlement.producerNetCents, settlement.confirmingCaptainFeeCents, normalizedApprovalReactionUserId, settlementApprovalMethod, ledgerDetails, stamp);
     if (!settlementInsert.changes) throw new Error("Unable to create idempotent settlement record");
+    if (!settlement.exempt) {
     db.prepare("UPDATE users SET wallet_cents=wallet_cents+?,updated_at=? WHERE id=?").run(settlement.companyCents, stamp, company.id);
     const companyBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(company.id).wallet_cents;
     db.prepare("INSERT INTO wallet_ledger(user_id,order_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json) VALUES(?,?,?,?,?,?,?,?,?)").run(company.id, orderId, "commission_company", settlement.companyCents, companyBalance, `ORDER-${orderNo}`, ledgerNotes.company, stamp, ledgerDetails);
@@ -12789,15 +12857,17 @@ function settlePendingOrder(candidateId, expectedMessageId, confirmerPhone, { ad
     db.prepare("UPDATE users SET wallet_cents=wallet_cents-?,updated_at=? WHERE id=?").run(settlement.confirmingCaptainFeeCents, stamp, walletOwner.id);
     const captainBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(walletOwner.id).wallet_cents;
     db.prepare("INSERT INTO wallet_ledger(user_id,order_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json) VALUES(?,?,?,?,?,?,?,?,?)").run(walletOwner.id, orderId, companyWalletCharge ? "company_bot_fee" : "captain_fee", -settlement.confirmingCaptainFeeCents, captainBalance, `ORDER-${orderNo}`, companyWalletCharge ? ledgerNotes.companyBot : ledgerNotes.captain, stamp, ledgerDetails);
-    db.prepare("UPDATE order_settlements SET status='applied',applied_at=? WHERE order_id=? AND status='pending'").run(stamp, orderId);
+    }
+    db.prepare("UPDATE order_settlements SET status=?,applied_at=? WHERE order_id=? AND status='pending'").run(settlement.exempt ? "exempt" : "applied", stamp, orderId);
     db.prepare("UPDATE order_candidate_acceptances SET status='selected',updated_at=? WHERE id=? AND status IN ('pending','selected')").run(stamp, acceptance.id);
     db.prepare("UPDATE order_candidate_acceptances SET status='rejected',updated_at=? WHERE candidate_id=? AND id<>? AND status='pending'").run(stamp, candidateId, acceptance.id);
     db.prepare("UPDATE order_candidates SET status='finalized',final_order_id=?,finalized_at=?,pending_captain_user_id=NULL,pending_message_id=NULL,pending_at=NULL,lifecycle_stage='settled',lifecycle_blocker=NULL,lifecycle_updated_at=?,updated_at=? WHERE id=? AND status='pending' AND pending_message_id=?").run(orderId, stamp, stamp, stamp, candidateId, expectedMessageId);
     if (typeof syncSpecialBookingFromCandidate === "function") syncSpecialBookingFromCandidate(candidateId, { status: "completed", finalOrderId: orderId });
     if (typeof syncCustomerBookingFromCandidate === "function") syncCustomerBookingFromCandidate(candidateId, { status: "completed", finalOrderId: orderId });
     db.prepare("INSERT OR IGNORE INTO order_confirmation_deliveries(order_id,group_id,status,attempts,created_at,updated_at) VALUES(?,?, 'pending',0,?,?)").run(orderId, current.group_id, stamp, stamp);
-    audit("order.accepted", "order", orderId, { captainId: captain.id, producerCaptainId: producer.id, orderKind: current.order_kind, externalOrderValueCents: settlement.externalOrderValueCents, companyCents: settlement.companyCents, producerFeeCents: settlement.producerFeeCents, producerNetCents: settlement.producerNetCents, confirmingCaptainFeeCents: settlement.confirmingCaptainFeeCents, executorWalletCreditCents: settlement.executorWalletCreditCents, confirmedBy: confirmer.phone });
-    logSettlementCompleted({ mode: "live", orderId, orderNo, priceCents: current.price_cents, producer, chargedWallet: walletOwner, settlement, settlementKey });
+    audit("order.accepted", "order", orderId, { captainId: captain.id, producerCaptainId: producer.id, orderKind: current.order_kind, externalOrderValueCents: settlement.externalOrderValueCents, companyCents: settlement.companyCents, producerFeeCents: settlement.producerFeeCents, producerNetCents: settlement.producerNetCents, confirmingCaptainFeeCents: settlement.confirmingCaptainFeeCents, executorWalletCreditCents: settlement.executorWalletCreditCents, confirmedBy: confirmer.phone, settlementExempt: Boolean(settlement.exempt) });
+    if (settlement.exempt) audit("order.settlement_exempt_below_min", "order", orderId, { captainId: captain.id, producerCaptainId: producer.id, orderKind: current.order_kind, priceCents: current.price_cents, minSettlementCents: exemption.minCents, reason: exemption.reason, financialMutation: false, settlementMutation: false });
+    else logSettlementCompleted({ mode: "live", orderId, orderNo, priceCents: current.price_cents, producer, chargedWallet: walletOwner, settlement, settlementKey });
     console.log(`[Order] accepted #${orderNo} group=${current.group_id} captain=${maskSettlementPhone(captain.phone)} confirmedBy=${maskSettlementPhone(confirmer.phone)}`);
     return {
       state: "accepted",
@@ -12809,7 +12879,7 @@ function settlePendingOrder(candidateId, expectedMessageId, confirmerPhone, { ad
         destination: current.destination,
         trip_time: current.trip_time,
         status: "accepted",
-        settlement_state: "settled",
+        settlement_state: settlement.exempt ? ORDER_SETTLEMENT_EXEMPT_STATE : "settled",
       },
       captain: db.prepare("SELECT * FROM users WHERE id=?").get(captain.id),
       chargedWallet: db.prepare("SELECT * FROM users WHERE id=?").get(walletOwner.id),
@@ -12845,13 +12915,15 @@ function settleHistoricalConfirmedOrder({ orderId, captainId, acceptedMessageId,
     const company = companyUser();
     const walletOwner = captain.is_bot === 1 && BOT_FINANCIAL_MODE === "company" ? company : captain;
     if (!walletOwner) return { state: "unlinked" };
+    const exemption = settlementExemption(current.price_cents, current.order_kind);
+    if (exemption.exempt) Object.assign(settlement, exemptSettlementFields(exemption));
     const balanceGuard = evaluateBalance({ balanceCents: Number(walletOwner.wallet_cents || 0), requiredCents: Number(settlement.confirmingCaptainFeeCents || 0), minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner) });
     if (!balanceGuard.allowed) {
       audit("order.history.debt_limit_blocked", "order", orderId, { captainId: captain.id, requiredCents: balanceGuard.requiredCents, balanceCents: balanceGuard.balanceCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner), reserveCents: 0, fixedBalanceCents: walletOwner.role === "captain" ? CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS : 0, policy: "order_confirmation_may_use_fixed_five_jod_down_to_zero" });
       return { state: "insufficient_balance", captain, chargedWallet: walletOwner, balanceCents: balanceGuard.balanceCents, requiredCents: balanceGuard.requiredCents, projectedBalanceCents: balanceGuard.projectedBalanceCents, minimumBalanceCents: walletOwner.role === "captain" && Number(walletOwner.is_bot) !== 1 ? 0 : walletMinimumBalanceCents(walletOwner) };
     }
     const stamp = acceptedAt || now();
-    const details = JSON.stringify({ orderNo: current.order_no, historical: true, priceCents: current.price_cents, origin: current.origin, destination: current.destination, orderKind: current.order_kind, producerRateBps: policy.producerRateBps, companyRateBps: policy.companyRateBps });
+    const details = JSON.stringify({ orderNo: current.order_no, historical: true, priceCents: current.price_cents, origin: current.origin, destination: current.destination, orderKind: current.order_kind, producerRateBps: policy.producerRateBps, companyRateBps: policy.companyRateBps, settlementExempt: Boolean(settlement.exempt), exemption: settlement.exempt ? exemption : null });
     const ledgerNotes = settlementLedgerNotes(current.order_kind, policy);
     const settlementKey = `HISTORY-${current.order_no}-${orderId}`;
     const normalizedApprovalMethod = approvalMethod === "reaction" ? "reaction" : "non_reaction";
@@ -12860,7 +12932,8 @@ function settleHistoricalConfirmedOrder({ orderId, captainId, acceptedMessageId,
       : null;
     const inserted = db.prepare("INSERT OR IGNORE INTO order_settlements(order_id,status,idempotency_key,captain_user_id,producer_user_id,charged_user_id,price_cents,company_cents,producer_cents,captain_fee_cents,approval_reaction_user_id,approval_method,details_json,created_at) VALUES(?,'pending',?,?,?,?,?,?,?,?,?,?,?,?)").run(orderId, settlementKey, captain.id, producer.id, walletOwner.id, current.price_cents, settlement.companyCents, settlement.producerNetCents, settlement.confirmingCaptainFeeCents, normalizedApprovalReactionUserId, normalizedApprovalMethod, details, now());
     if (!inserted.changes) return { state: "already_settled", order: current, captain };
-    db.prepare("UPDATE orders SET status='accepted',archive_state='active',archived_at=NULL,archive_reason=NULL,captain_user_id=?,captain_phone_snapshot=?,captain_name_snapshot=?,accepted_message_id=?,accepted_at=?,confirmed_by_phone=?,company_cents=?,producer_cents=?,captain_cents=?,settlement_state='settled',import_source=?,pending_captain_user_id=NULL,pending_message_id=NULL,pending_at=NULL,updated_at=? WHERE id=?").run(captain.id, captain.phone, captain.name, acceptedMessageId, stamp, phoneWithCountry(confirmedByPhone) || null, settlement.companyCents, settlement.producerFeeCents, settlement.executorWalletCreditCents, importSource, now(), orderId);
+    db.prepare("UPDATE orders SET status='accepted',archive_state='active',archived_at=NULL,archive_reason=NULL,captain_user_id=?,captain_phone_snapshot=?,captain_name_snapshot=?,accepted_message_id=?,accepted_at=?,confirmed_by_phone=?,company_cents=?,producer_cents=?,captain_cents=?,settlement_state=?,import_source=?,pending_captain_user_id=NULL,pending_message_id=NULL,pending_at=NULL,updated_at=? WHERE id=?").run(captain.id, captain.phone, captain.name, acceptedMessageId, stamp, phoneWithCountry(confirmedByPhone) || null, settlement.companyCents, settlement.producerFeeCents, settlement.executorWalletCreditCents, settlement.exempt ? ORDER_SETTLEMENT_EXEMPT_STATE : "settled", importSource, now(), orderId);
+    if (!settlement.exempt) {
     db.prepare("UPDATE users SET wallet_cents=wallet_cents+?,updated_at=? WHERE id=?").run(settlement.companyCents, now(), company.id);
     const companyBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(company.id).wallet_cents;
     db.prepare("INSERT INTO wallet_ledger(user_id,order_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json) VALUES(?,?,?,?,?,?,?,?,?)").run(company.id, orderId, "commission_company", settlement.companyCents, companyBalance, `ORDER-${current.order_no}`, ledgerNotes.company, now(), details);
@@ -12870,10 +12943,12 @@ function settleHistoricalConfirmedOrder({ orderId, captainId, acceptedMessageId,
     db.prepare("UPDATE users SET wallet_cents=wallet_cents-?,updated_at=? WHERE id=?").run(settlement.confirmingCaptainFeeCents, now(), walletOwner.id);
     const captainBalance = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(walletOwner.id).wallet_cents;
     db.prepare("INSERT INTO wallet_ledger(user_id,order_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json) VALUES(?,?,?,?,?,?,?,?,?)").run(walletOwner.id, orderId, captain.is_bot === 1 ? "company_bot_fee" : "captain_fee", -settlement.confirmingCaptainFeeCents, captainBalance, `ORDER-${current.order_no}`, captain.is_bot === 1 ? ledgerNotes.companyBot : ledgerNotes.captain, now(), details);
-    db.prepare("UPDATE order_settlements SET status='applied',applied_at=? WHERE order_id=?").run(now(), orderId);
+    }
+    db.prepare("UPDATE order_settlements SET status=?,applied_at=? WHERE order_id=?").run(settlement.exempt ? "exempt" : "applied", now(), orderId);
     db.prepare("INSERT OR IGNORE INTO order_confirmation_deliveries(order_id,group_id,status,attempts,created_at,updated_at) VALUES(?,?, 'pending',0,?,?)").run(orderId, current.group_id, stamp, stamp);
-    audit("order.history.settled", "order", orderId, { captainId, acceptedMessageId, confirmedByPhone, settlementKey });
-    logSettlementCompleted({ mode: "historical", orderId, orderNo: current.order_no, priceCents: current.price_cents, producer, chargedWallet: walletOwner, settlement, settlementKey });
+    audit("order.history.settled", "order", orderId, { captainId, acceptedMessageId, confirmedByPhone, settlementKey, settlementExempt: Boolean(settlement.exempt) });
+    if (settlement.exempt) audit("order.settlement_exempt_below_min", "order", orderId, { captainId, orderKind: current.order_kind, priceCents: current.price_cents, minSettlementCents: exemption.minCents, reason: exemption.reason, financialMutation: false, settlementMutation: false });
+    else logSettlementCompleted({ mode: "historical", orderId, orderNo: current.order_no, priceCents: current.price_cents, producer, chargedWallet: walletOwner, settlement, settlementKey });
     const chargedWallet = db.prepare("SELECT * FROM users WHERE id=?").get(walletOwner.id);
     return { state: "accepted", order: db.prepare("SELECT * FROM orders WHERE id=?").get(orderId), captain: db.prepare("SELECT * FROM users WHERE id=?").get(captain.id), chargedWallet, settlement };
   })();
@@ -15414,7 +15489,7 @@ app.get("/api/admin/whatsapp/send-diagnostics", requireAdmin, adminReadLimiter, 
 });
 app.get("/api/admin/settings", requireOwnerAdmin, adminReadLimiter, v27AdminReadCache("owner-settings", 2000), (req, res) => {
   res.setHeader("Cache-Control", "private, max-age=2, stale-while-revalidate=2");
-  res.json({ success: true, policy: settlementPolicyResponse(), farePricing: farePolicyResponse(), specialBooking: specialBookingPolicyResponse(currentSpecialBookingPolicy()), customerBooking: customerBookingPolicyResponse(currentCustomerBookingPolicy()), notifications: notificationSettingsResponse(), acceptanceDeletion: insufficientBalanceAcceptanceDeletionResponse(), voiceMessageDeletion: voiceMessageDeletionPolicyResponse(), voiceBookingIntake: voiceBookingIntakePolicyResponse(), generalMessageDeletion: generalMessageDeletionPolicyResponse(), ownerOnly: true, passwordPolicy: { minLength: 16, requiresUppercase: true, requiresLowercase: true, requiresNumber: true, requiresSymbol: true } });
+  res.json({ success: true, policy: settlementPolicyResponse(), farePricing: farePolicyResponse(), specialBooking: specialBookingPolicyResponse(currentSpecialBookingPolicy()), customerBooking: customerBookingPolicyResponse(currentCustomerBookingPolicy()), notifications: notificationSettingsResponse(), minSettlement: orderMinSettlementResponse(), acceptanceDeletion: insufficientBalanceAcceptanceDeletionResponse(), voiceMessageDeletion: voiceMessageDeletionPolicyResponse(), voiceBookingIntake: voiceBookingIntakePolicyResponse(), generalMessageDeletion: generalMessageDeletionPolicyResponse(), ownerOnly: true, passwordPolicy: { minLength: 16, requiresUppercase: true, requiresLowercase: true, requiresNumber: true, requiresSymbol: true } });
 });
 app.get("/api/admin/group-discovery-candidates", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   const candidates = db.prepare(`
@@ -15634,6 +15709,99 @@ app.patch("/api/admin/settings/settlement", requireOwnerAdmin, (req, res) => {
   } catch (error) {
     console.error("[Settings] settlement policy update failed:", error.message);
     res.status(500).json({ error: "تعذر حفظ إعدادات التسوية" });
+  }
+});
+app.post("/api/admin/orders/settlement-exempt-selftest", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  if (String(req.body?.confirmation || "") !== "RUN_SETTLEMENT_EXEMPT_TEST") return res.status(400).json({ error: "أرسل تأكيد الاختبار confirmation=RUN_SETTLEMENT_EXEMPT_TEST" });
+  const priceCents = Number.isSafeInteger(Number(req.body?.priceCents)) ? Number(req.body.priceCents) : 450;
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId) return res.status(409).json({ error: "لا توجد مجموعة رسمية مهيأة" });
+  if (priceCents <= 0 || priceCents >= orderMinSettlementCents()) return res.status(400).json({ error: "سعر الاختبار يجب أن يكون أقل من حد التسوية الحالي" });
+  const captains = db.prepare("SELECT id,name,phone,wallet_cents,role,is_bot,active,account_status FROM users WHERE active=1 AND account_status='active' AND COALESCE(is_bot,0)<>1 AND role IN ('captain','producer') ORDER BY id LIMIT 50").all();
+  const producer = req.body?.producerId ? captains.find((item) => item.id === Number(req.body.producerId)) : captains[0];
+  const captain = req.body?.captainId ? captains.find((item) => item.id === Number(req.body.captainId)) : captains.find((item) => item.id !== producer?.id);
+  if (!producer || !captain) return res.status(409).json({ error: "لا يوجد منزّل ومنفّذ مناسبين للاختبار" });
+  const company = companyUser();
+  const stamp = now();
+  const sourceMessageId = `SELFTEST-${Date.now()}`;
+  const acceptanceMessageId = `SELFTEST-ACC-${Date.now()}`;
+  const snapshot = () => ({
+    company: Number(db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(company.id)?.wallet_cents || 0),
+    producer: Number(db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(producer.id)?.wallet_cents || 0),
+    captain: Number(db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(captain.id)?.wallet_cents || 0),
+  });
+  try {
+    const before = snapshot();
+    const result = db.transaction(() => {
+      const candidate = db.prepare("INSERT INTO order_candidates(source_message_id,group_id,raw_text,price_cents,origin,destination,trip_time,order_kind,producer_user_id,producer_phone_snapshot,producer_name_snapshot,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'candidate',?,?)").run(sourceMessageId, groupId, `اختبار قاعدة حد التسوية ${money(priceCents)} JOD`, priceCents, "اختبار", "اختبار", "اختبار", "normal", producer.id, phoneWithCountry(producer.phone), producer.name || null, stamp, stamp);
+      db.prepare("INSERT INTO order_candidate_acceptances(candidate_id,captain_user_id,acceptance_message_id,status,created_at,updated_at) VALUES(?,?,?,'pending',?,?)").run(candidate.lastInsertRowid, captain.id, acceptanceMessageId, stamp, stamp);
+      return { candidateId: Number(candidate.lastInsertRowid), settlementResult: settlePendingOrder(Number(candidate.lastInsertRowid), acceptanceMessageId, connectedBotPhone(), { adminApproval: true }) };
+    })();
+    const after = snapshot();
+    const orderId = Number(result.settlementResult?.order?.id || 0);
+    const settlementRow = orderId ? db.prepare("SELECT status,company_cents,producer_cents,captain_fee_cents FROM order_settlements WHERE order_id=?").get(orderId) : null;
+    const ledgerRows = orderId ? db.prepare("SELECT COUNT(*) AS count FROM wallet_ledger WHERE order_id=?").get(orderId).count : 0;
+    const checks = {
+      accepted: result.settlementResult?.state === "accepted",
+      exemptFlag: result.settlementResult?.settlement?.exempt === true,
+      orderStateExempt: result.settlementResult?.order?.settlement_state === ORDER_SETTLEMENT_EXEMPT_STATE,
+      settlementStatusExempt: settlementRow?.status === "exempt",
+      zeroAmounts: Number(settlementRow?.company_cents || 0) === 0 && Number(settlementRow?.producer_cents || 0) === 0 && Number(settlementRow?.captain_fee_cents || 0) === 0,
+      noLedgerRows: Number(ledgerRows) === 0,
+      walletsUnchanged: before.company === after.company && before.producer === after.producer && before.captain === after.captain,
+    };
+    const passed = Object.values(checks).every(Boolean);
+    const cleanup = orderId ? db.transaction(() => {
+      db.prepare("DELETE FROM order_confirmation_deliveries WHERE order_id=?").run(orderId);
+      db.prepare("DELETE FROM order_settlements WHERE order_id=?").run(orderId);
+      db.prepare("DELETE FROM orders WHERE id=?").run(orderId);
+      db.prepare("DELETE FROM order_candidate_acceptances WHERE candidate_id=?").run(result.candidateId);
+      db.prepare("DELETE FROM order_candidates WHERE id=?").run(result.candidateId);
+      return { removedOrderId: orderId, removedCandidateId: result.candidateId };
+    })() : db.transaction(() => {
+      db.prepare("DELETE FROM order_candidate_acceptances WHERE candidate_id=?").run(result.candidateId);
+      db.prepare("DELETE FROM order_candidates WHERE id=?").run(result.candidateId);
+      return { removedOrderId: null, removedCandidateId: result.candidateId };
+    })();
+    audit("admin.settlement_exempt_selftest", "system", "settlement_exempt_selftest", { priceCents, producerId: producer.id, captainId: captain.id, state: result.settlementResult?.state, checks, passed, before, after, cleanup, financialMutation: false, settlementMutation: false });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: passed, passed, priceCents, minSettlementCents: orderMinSettlementCents(), state: result.settlementResult?.state, settlement: result.settlementResult?.settlement ? { exempt: result.settlementResult.settlement.exempt, companyCents: result.settlementResult.settlement.companyCents, producerNetCents: result.settlementResult.settlement.producerNetCents, confirmingCaptainFeeCents: result.settlementResult.settlement.confirmingCaptainFeeCents } : null, checks, before, after, cleanup });
+  } catch (error) {
+    console.error("[Selftest] settlement exempt test failed:", error.message);
+    try {
+      db.prepare("DELETE FROM order_candidate_acceptances WHERE acceptance_message_id=?").run(acceptanceMessageId);
+      db.prepare("DELETE FROM order_candidates WHERE source_message_id=?").run(sourceMessageId);
+    } catch { /* cleanup best effort */ }
+    return res.status(500).json({ error: "فشل اختبار قاعدة حد التسوية", detail: String(error.message || error).slice(0, 300) });
+  }
+});
+app.get("/api/admin/settings/min-settlement", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, minSettlement: orderMinSettlementResponse() });
+});
+app.patch("/api/admin/settings/min-settlement", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const before = orderMinSettlementResponse();
+  const supplied = (value) => !(value === undefined || value === null || value === "");
+  if (!supplied(req.body?.enabled) && !supplied(req.body?.minSettlementCents) && !supplied(req.body?.minSettlement)) {
+    return res.status(400).json({ error: "أرسل قيمة الحد بالدينار أو حالة التفعيل." });
+  }
+  let minCents = before.minSettlementCents;
+  if (supplied(req.body?.minSettlementCents)) minCents = Number(req.body.minSettlementCents);
+  else if (supplied(req.body?.minSettlement)) minCents = Math.round(Number(req.body.minSettlement) * 100);
+  if (!Number.isSafeInteger(minCents) || minCents < 0 || minCents > 100000) return res.status(400).json({ error: "حد التسوية يجب أن يكون مبلغًا صحيحًا بين 0 و1000 دينار." });
+  const enabled = supplied(req.body?.enabled) ? req.body.enabled === true || req.body.enabled === "true" || req.body.enabled === 1 || req.body.enabled === "1" : before.enabled;
+  try {
+    db.transaction(() => {
+      setSetting(ORDER_MIN_SETTLEMENT_SETTING_KEY, String(minCents));
+      setSetting(ORDER_MIN_SETTLEMENT_ENFORCED_SETTING_KEY, enabled ? "1" : "0");
+      audit("admin.min_settlement_policy.changed", "system", "min_settlement_policy", { before, after: orderMinSettlementResponse(), financialMutation: false, settlementMutation: false });
+    })();
+    const after = orderMinSettlementResponse();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.json({ success: true, minSettlement: after, message: after.summary });
+  } catch (error) {
+    console.error("[Settings] min settlement policy update failed:", error.message);
+    res.status(500).json({ error: "تعذر حفظ إعداد حد التسوية" });
   }
 });
 app.post("/api/admin/change-password", requireOwnerAdmin, (req, res) => {
