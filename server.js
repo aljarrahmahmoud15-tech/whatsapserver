@@ -8063,7 +8063,9 @@ function scheduleOfficialGroupWalletSweep(trigger = "official_group_message") {
 function parseOrder(text) {
   const normalized = String(text || "").replace(/\u200f|\u200e/g, "").trim();
   const digitPattern = "[0-9٠-٩۰-۹]";
-  const normalizeDigits = (value) => String(value || "").replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
+  // Owner decision 2026-12-07: a keycap emoji such as 5️⃣ is a valid price digit.
+  // Strip the variation selector and the combining keycap before digit normalisation.
+  const normalizeDigits = (value) => String(value || "").replace(/[\uFE0F\u20E3]/g, "").replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
   const numberPattern = digitPattern + "+(?:[.,٫]" + digitPattern + "{1,2})?";
   const numberValue = (value) => Number(normalizeDigits(value).replace(/[٫,]/g, "."));
   const wordValues = Object.freeze({
@@ -8090,12 +8092,14 @@ function parseOrder(text) {
       price = (minimum + maximum) / 2;
     }
   };
-  const priceKeyword = "(?:الأجرة|الاجرة|أجرة|اجرة|أجار|اجار|السعر|سعر|القيمة|قيمة|المبلغ|مبلغ|price)";
+  // Owner decision 2026-12-07: the approved price dictionary. Longer forms come first
+  // so that «عصفورة» never degrades into «عصفور», and «الايجار» never into «ايجار».
+  const priceKeyword = "(?:الايجار|الإيجار|ايجار|إيجار|الأجرة|الاجرة|أجرة|اجرة|أجار|اجار|عصفورة|عصفور|عصافير|الحمل|حمولة|حمل|راكبة|راكب|ركاب|السعر|سعر|القيمة|قيمة|المبلغ|مبلغ|price|passenger)";
   const priceLabel = priceKeyword + "(?:\\s+(?:الرحلة|الطلب|المشوار))?";
   const rangeMatch = normalized.match(new RegExp(priceLabel + "\\s*[:：]?\\s*(?:من\\s*)?(" + amountPattern + ")\\s*(?:إلى|الى|ل|[-–—])\\s*(" + amountPattern + ")", "i"));
   const singleMatch = normalized.match(new RegExp(priceLabel + "\\s*[:：]?\\s*(" + amountPattern + ")", "i"));
   const currencyMatch = normalized.match(new RegExp("(" + amountPattern + ")\\s*(?:د\\.?\\s*أ|د\\.?ا|دينار(?:\\s+أردني)?|دنانير|jod)", "i"));
-  const requestKindMatch = normalized.match(/(?:راكب(?:ة)?|ركاب|حمولة|سيارة(?:\s+كاملة)?|سياره(?:\s+كامله)?|استقبال\s+مطار|أ?وردر|order)/i);
+  const requestKindMatch = normalized.match(/(?:عصفورة|عصفور|عصافير|راكب(?:ة)?|ركاب|الحمل|حمولة|حمل|سيارة(?:\s+كاملة)?|سياره(?:\s+كامله)?|استقبال\s+مطار|أ?وردر|order)/i);
   const requestAmountMatch = requestKindMatch
     ? normalized.slice(requestKindMatch.index + requestKindMatch[0].length).match(new RegExp("^\\s*[:：-]?\\s*(" + amountPattern + ")", "i"))
     : null;
@@ -8107,6 +8111,20 @@ function parseOrder(text) {
     setPrice(amountValue(currencyMatch[1]));
   } else if (requestAmountMatch) {
     setPrice(amountValue(requestAmountMatch[1]));
+  }
+  // Owner-approved value guards: never create a booking from a missing or absurd amount.
+  // A normal request below 1.00 JOD or above 300.00 JOD is refused instead of being
+  // settled on a wrong number; the explicit «order» kind keeps its own rules.
+  const explicitOrderKind = /(?:^|\s)(?:أ?وردر|order)(?:$|\s)/i.test(normalized);
+  let invalidPriceReason = null;
+  if (price !== null) {
+    if (!(price >= 1)) {
+      invalidPriceReason = "price_below_minimum";
+      price = null; priceMin = null; priceMax = null;
+    } else if (price > 300 && !explicitOrderKind) {
+      invalidPriceReason = "price_above_cap";
+      price = null; priceMin = null; priceMax = null;
+    }
   }
   const lines = normalized.split(/\n+/).map((line) => line.trim()).filter(Boolean);
   const routeLine = lines.find((line) => /من\s+.+\s+(?:إلى|الى)\s+|من\s+.+\s+ل(?:ـ)?\s*/i.test(line)) || "";
@@ -8121,6 +8139,7 @@ function parseOrder(text) {
     priceMin,
     priceMax,
     requestKind: requestKindMatch ? requestKindMatch[0].trim() : null,
+    invalidPriceReason,
     origin: route ? route[1].trim() : null,
     destination: route ? route[2].trim() : null,
     tripTime: null,
