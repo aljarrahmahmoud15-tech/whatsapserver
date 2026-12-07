@@ -2652,7 +2652,21 @@ async function notifyCaptainInsufficientAcceptanceBalance({ captain, balanceCent
     const deliveryStatus = result.status === "sent" ? "sent" : result.status === "uncertain" ? "uncertain" : "failed";
     const messageId = result.message?.id?._serialized || null;
     db.prepare("UPDATE notifications SET delivery_status=?,message_id=?,message=? WHERE id=?").run(deliveryStatus, messageId, message, notificationId);
-    audit("captain.acceptance.insufficient_balance_notified", "user", captain.id, { sourceMessageId: sourceKey, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, deliveryStatus, idempotencyKey, financialMutation: false, groupNotification: false });
+    audit("captain.acceptance.insufficient_balance_notified", "user", captain.id, { sourceMessageId: sourceKey, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, deliveryStatus, idempotencyKey, financialMutation: false, groupNotification: "requested" });
+    // Owner decision 2026-12-07: the official group also names the captain whose «تم» was
+    // deleted and states the amount needed to finish the operation. Fire-and-forget: a
+    // group delivery problem never blocks the private notice or the rejection itself.
+    void notifyOfficialGroupInsufficientAcceptanceBalance({
+      groupId: configuredRuntimeGroupId(),
+      sourceMessageId: sourceKey,
+      messageId: sourceKey,
+      deletionStatus,
+      publicTripNo,
+      captainName: captain?.name,
+      captainPhone: captain?.phone,
+      captainBalanceAmount: balanceCents,
+      tripRequiredAmount: requiredCents,
+    }).catch((error) => { console.warn(`[WhatsApp] insufficient-balance group notice failed: ${String(error?.message || error).slice(0, 200)}`); });
     return { status: deliveryStatus, notificationId, messageId };
   } catch (error) {
     db.prepare("UPDATE notifications SET delivery_status='failed' WHERE id=?").run(notificationId);
@@ -2664,7 +2678,7 @@ async function notifyCaptainInsufficientAcceptanceBalance({ captain, balanceCent
 }
 
 const insufficientBalanceGroupNotificationInFlight = new Set();
-async function notifyOfficialGroupInsufficientAcceptanceBalance({ groupId, sourceMessageId, messageId, deletionStatus, deletionResult, publicTripNo, captainName, captainBalanceAmount, tripRequiredAmount }) {
+async function notifyOfficialGroupInsufficientAcceptanceBalance({ groupId, sourceMessageId, messageId, deletionStatus, deletionResult, publicTripNo, captainName, captainPhone = null, captainBalanceAmount, tripRequiredAmount }) {
   const targetGroupId = String(groupId || "").trim();
   const sourceKey = String(sourceMessageId || messageId || "").trim();
   const sourceCore = messageIdCore(sourceKey);
@@ -2700,6 +2714,10 @@ async function notifyOfficialGroupInsufficientAcceptanceBalance({ groupId, sourc
     return { status: existingStatus, duplicate: true, notificationId: existing.id, messageId: existing.message_id || null, idempotencyKey };
   }
   const title = "حذف قبول «تم» لعدم كفاية الرصيد";
+  if (!notificationEnabled("balanceAlerts")) {
+    audit("official_group.acceptance.insufficient_balance_deleted.suppressed", "chat", targetGroupId, { sourceMessageId: sourceKey, reason: "owner_notification_setting_disabled", category: "balanceAlerts", financialMutation: false });
+    return { status: "suppressed", reason: "balance_alerts_disabled" };
+  }
   // Owner-approved 2026-11-24 («عندما يتم حذف رسالة تم لعدم كفاية الرصيد، يتم إظهار رصيد الكابتن»): the group
   // card now shows the current captain amount and what the trip needs, so the reason is visible in the group
   // without opening the dashboard. The two amounts arrive from the acceptance path in cents and are display-only:
@@ -2712,12 +2730,32 @@ async function notifyOfficialGroupInsufficientAcceptanceBalance({ groupId, sourc
   const amountText = (value) => (
     value === null || value === undefined || value === "" || !Number.isFinite(Number(value)) ? null : money(Number(value))
   );
+  const maskPhone = (value) => {
+    const digits = String(value || "").replace(/\D/g, "");
+    return digits.length >= 8 ? `${digits.slice(0, 4)}••••${digits.slice(-4)}` : digits;
+  };
   const balanceText = amountText(captainBalanceAmount);
   const requiredText = amountText(tripRequiredAmount);
-  const balanceClause = balanceText === null
-    ? ""
-    : ` الرصيد الحالي للكابتن ${balanceText}${requiredText === null ? "" : `، ويحتاج تثبيت الرحلة ${requiredText}`}.`;
-  const message = `تم حذف رسالة «تم» للكابتن ${String(captainName || "غير محدد")} لعدم كفاية الرصيد. رقم الرحلة: ${String(publicTripNo || "غير محدد")}.${balanceClause}`;
+  const minimumCents = Number(captainWalletMinimumBalanceCents());
+  const availableText = balanceText === null ? null : amountText(Math.max(0, Number(captainBalanceAmount) - minimumCents));
+  const shortfallText = balanceText === null || requiredText === null
+    ? null
+    : amountText(Math.max(0, Number(tripRequiredAmount) - Math.max(0, Number(captainBalanceAmount) - minimumCents)));
+  // Owner-approved wording 2026-12-07. Amounts stay bare (no د.أ / دينار suffix) and no
+  // parseOrder keyword is used, so the bot's own group card can never be read as a new
+  // price message by the recovery scan.
+  const lines = [
+    "⚠️ حذف رد «تم» — رصيد غير كافٍ",
+    `الكابتن: ${String(captainName || "غير محدد")}${captainPhone ? ` · ${maskPhone(captainPhone)}` : ""}`,
+    `رقم الرحلة: ${String(publicTripNo || "غير محدد")}`,
+    balanceText === null
+      ? null
+      : `الرصيد الحالي: ${balanceText} · المتاح للتثبيت: ${availableText} · المطلوب للتثبيت: ${requiredText === null ? "غير محدد" : requiredText}`,
+    shortfallText === null ? null : `المطلوب شحنه لإتمام العملية: ${shortfallText}`,
+    "أرسل «محفظة» لتعليمات الشحن أو اطلب بطاقة 5 من بوابة الكابتن.",
+    "حُذف ردك على هذه الرحلة فقط، وهي ما زالت متاحة لكابتن آخر.",
+  ].filter(Boolean);
+  const message = lines.join("\n");
   let inserted;
   let receipt;
   try {
