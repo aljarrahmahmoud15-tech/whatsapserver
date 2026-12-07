@@ -8819,9 +8819,33 @@ async function sendFinalBookingConfirmation(groupId, details, options = {}) {
   }
   try {
     const message = finalBookingConfirmationText(details);
-    const sendPromise = deliveryMode === "fallback"
-      ? sendFinalBookingConfirmationViaConfiguredChat(groupId, message)
-      : sendFinalBookingConfirmationDirect(groupId, message);
+    // Owner decision 2026-12-07: the pin confirmation is delivered privately to the
+    // executing captain instead of being posted to the official group. The group
+    // path stays only as a fallback when no captain phone can be resolved, so a
+    // confirmation is never lost silently.
+    const executorPhone = (() => {
+      const direct = String(details?.executorPhone || "").trim();
+      if (direct) return phoneWithCountry(direct);
+      if (!orderId) return "";
+      try {
+        const row = db.prepare("SELECT u.phone FROM orders o JOIN users u ON u.id=o.captain_user_id WHERE o.id=?").get(orderId);
+        return row?.phone ? phoneWithCountry(row.phone) : "";
+      } catch (_) {
+        return "";
+      }
+    })();
+    const sendPromise = executorPhone
+      ? (async () => {
+        const recipient = await resolveWhatsAppRecipientId(executorPhone);
+        if (!recipient) throw new Error("captain_private_recipient_unresolved");
+        const result = await sendWhatsAppAtMostOnce(recipient, message, undefined, 30000);
+        if (result?.status !== "sent") throw new Error(`captain_private_confirmation_${result?.status || "failed"}`);
+        audit("notification.order.confirmation_card.private", "order", orderId || null, { recipientLast4: String(executorPhone).slice(-4), deliveryStatus: "sent", financialMutation: false });
+        return result.message || { id: { _serialized: `private-${orderId || Date.now()}` } };
+      })()
+      : deliveryMode === "fallback"
+        ? sendFinalBookingConfirmationViaConfiguredChat(groupId, message)
+        : sendFinalBookingConfirmationDirect(groupId, message);
     const sendTimeoutMarker = {};
     const sendTimeoutMs = immediateReaction ? IMMEDIATE_CONFIRMATION_SEND_TIMEOUT_MS : ADMIN_SEND_TIMEOUT_MS;
     const sent = await withTimeoutStrict(sendPromise, sendTimeoutMs, sendTimeoutMarker);
