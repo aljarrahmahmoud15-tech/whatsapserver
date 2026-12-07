@@ -3145,6 +3145,39 @@ async function sendCaptainSettlementReceipt({ order, captain, chargedWallet, set
     maxLength: CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH,
   });
 }
+function producerSettlementNoticeText() {
+  return "تم تنفيذ الرحلة بنجاح.";
+}
+async function sendProducerSettlementNotice({ order, captain, settlement }) {
+  try {
+    if (!order?.id || !settlement || settlement.exempt) return { status: "skipped", reason: "no_financial_settlement" };
+    const producer = db.prepare("SELECT id,phone,name,role,is_bot FROM users WHERE id=?").get(order.producer_user_id);
+    if (!producer || producer.role !== "captain" || Number(producer.is_bot) === 1) return { status: "skipped", reason: "not_human_producer" };
+    return sendCaptainStatusText({
+      phone: producer.phone,
+      event: "producer.order_settlement.share_credited",
+      title: "تم تنفيذ الرحلة بنجاح",
+      text: producerSettlementNoticeText(),
+      idempotencyKey: `ORDER-EXECUTED-PRODUCER-${order.id}-${producer.id}`,
+      sourceMessageId: order.accepted_message_id || null,
+      allowWhenCaptainStatusDisabled: true,
+      maxLength: CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH,
+    });
+  } catch (error) {
+    console.warn("[WhatsApp] producer settlement notice failed:", error?.message || error);
+    return { status: "failed", reason: String(error?.message || error).slice(0, 160) };
+  }
+}
+async function sendSettlementNotices({ order, captain, chargedWallet, settlement }) {
+  const [captainResult, producerResult] = await Promise.allSettled([
+    sendCaptainSettlementReceipt({ order, captain, chargedWallet, settlement }),
+    sendProducerSettlementNotice({ order, captain, settlement }),
+  ]);
+  return {
+    captain: captainResult.status === "fulfilled" ? captainResult.value : { status: "failed" },
+    producer: producerResult.status === "fulfilled" ? producerResult.value : { status: "failed" },
+  };
+}
 const customerStatusNotificationInFlight = new Set();
 async function sendCustomerStatusText({ phone, event, title, text, idempotencyKey, sourceMessageId = null }) {
   const recipientPhone = phoneWithCountry(phone);
@@ -11736,7 +11769,7 @@ async function approveBotOwnedAcceptance({ groupId, message, candidateId, accept
   const result = settlePendingOrder(candidateId, acceptanceMessageId, connectedBotPhone());
   if (result.state === "insufficient_balance") await rejectPendingAcceptanceAfterBalanceFailure({ candidateId, messageId: acceptanceMessageId, result, message });
   if (result.state === "accepted") {
-    if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+    if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
     const confirmationDetails = {
       orderNo: result.order?.order_no, orderId: result.order?.id, executorName: result.captain?.name, downloaderName: result.producer?.name, priceCents: result.order?.price_cents, origin: result.order?.origin, destination: result.order?.destination, tripTime: result.order?.trip_time,
     };
@@ -13706,7 +13739,7 @@ async function handleMessageReactionUnlocked(reaction) {
     console.warn(`[Order] reaction approval blocked candidate=${pending.id} state=${result.state}`);
     return;
   }
-  if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+  if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
   const confirmationDetails = {
     orderNo: result.order?.order_no,
     orderId: result.order?.id,
@@ -21231,7 +21264,7 @@ app.post("/api/admin/group/confirm-one", requireAdmin, async (req, res) => {
   const confirmedByPhone = recoveryPhoneMatches(evidence.producerPhone, connectedBotPhone()) ? connectedBotPhone() : evidence.producerPhone;
   const result = settleHistoricalConfirmedOrder({ orderId: order.id, captainId: evidence.captain.id, acceptedMessageId: acceptanceMessageId, acceptedAt: evidence.acceptedAt, confirmedByPhone, importSource: "admin_exact_group_recovery" });
   if (result.state === "accepted") {
-    if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+    if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
     const confirmationDetails = {
       orderId: result.order?.id,
       orderNo: result.order?.order_no,
@@ -21292,7 +21325,7 @@ app.post("/api/admin/group/confirm-verified-bot-booking", requireAdmin, async (r
         audit("order.verified_bot_booking.blocked", "order", order.id, { state: result.state, sourceMessageId: verified.sourceMessageId, acceptanceMessageId: verified.acceptanceMessageId });
         return;
       }
-      if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+      if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
       const confirmationDetails = {
         orderId: result.order?.id,
         orderNo: result.order?.order_no,
@@ -21404,7 +21437,7 @@ app.post("/api/admin/group/import-confirmed-orders", requireAdmin, async (req, r
     }
     const result = settleHistoricalConfirmedOrder({ orderId: order.id, captainId: captain.id, acceptedMessageId: acceptanceMessageId, acceptedAt, confirmedByPhone });
     if (result.state === "accepted") {
-      if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+      if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
       imported.push({ orderNo: order.order_no, captainId: captain.id, captainPhone: captain.phone });
     }
     else skipped.push({ orderNo: order.order_no, reason: result.state });
@@ -23044,7 +23077,7 @@ app.post("/api/admin/unconfirmed-bookings/candidate/:id/confirm", requireAdmin, 
       const status = result.state === "unauthorized" ? 403 : ["insufficient_balance", "stale", "already_registered", "already_settled"].includes(result.state) ? 409 : 422;
       return res.status(status).json({ success: false, state: result.state, mutation: result.state === "insufficient_balance" ? "acceptance_rejected" : "none", financialMutation: false, evidence: { candidateId, sourceMessageId: candidate.source_message_id, acceptanceMessageId: acceptance.acceptance_message_id } });
     }
-    if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+    if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
     const confirmationDetails = {
       orderId: result.order?.id,
       orderNo: result.order?.order_no,
@@ -23362,7 +23395,7 @@ app.post("/api/admin/orders/:id/link-captain", requireAdmin, (req, res) => {
     db.prepare("UPDATE orders SET captain_user_id=?,captain_phone_snapshot=?,captain_name_snapshot=?,settlement_state=CASE WHEN settlement_state='unlinked' THEN 'pending' ELSE settlement_state END,updated_at=? WHERE id=?").run(captain.id, captain.phone, captain.name, now(), orderId);
   }
   if (settlement?.state === "accepted") {
-    if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: settlement.order, captain: settlement.captain, chargedWallet: settlement.chargedWallet, settlement: settlement.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+    if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: settlement.order, captain: settlement.captain, chargedWallet: settlement.chargedWallet, settlement: settlement.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
   }
   audit("order.captain.linked", "order", orderId, { captainId, applySettlement, settlementState: settlement?.state || "not_applied", reason });
   res.json({ success: true, orderId, captainId, settlement: settlement?.state || "not_applied" });
@@ -23379,7 +23412,7 @@ app.post("/api/admin/orders/reconcile-captains", requireAdmin, (req, res) => {
       if (["accepted", "already_settled"].includes(result.state)) {
         settled.push({ orderNo: order.order_no, captainId: captain.id, state: result.state });
         if (result.state === "accepted") {
-          if (typeof sendCaptainSettlementReceipt === "function") void sendCaptainSettlementReceipt({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
+          if (typeof sendSettlementNotices === "function") void sendSettlementNotices({ order: result.order, captain: result.captain, chargedWallet: result.chargedWallet, settlement: result.settlement }).catch((error) => { console.warn(`[Order] captain settlement receipt failed: ${String(error?.message || error).slice(0, 240)}`); });
         }
         if (result.state === "accepted" && result.chargedWallet) void enforceCaptainWalletThresholds({ captainId: captain.id, balanceCents: result.chargedWallet.wallet_cents, reason: "خصم حصة تسوية طلب تاريخي", reference: `ORDER-${order.order_no}` });
       } else skipped.push({ orderNo: order.order_no, reason: result.state });
