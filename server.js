@@ -1101,23 +1101,6 @@ function sendPanelFile(res, filePath) {
   if (branded === null) return res.sendFile(filePath);
   return res.type("text/html; charset=utf-8").send(branded);
 }
-app.use((req, res, next) => {
-  if (!BRAND_HTML_OVERRIDE_ACTIVE) return next();
-  if (req.method !== "GET" && req.method !== "HEAD") return next();
-  const requestPath = (req.path || "/").replace(/^\/+/, "");
-  if (!requestPath) return next();
-  const candidates = path.extname(requestPath) ? [requestPath] : [`${requestPath}.html`, requestPath];
-  for (const candidate of candidates) {
-    if (!candidate.toLowerCase().endsWith(".html")) continue;
-    const resolved = path.resolve(PUBLIC_STATIC_DIR, candidate);
-    if (!resolved.startsWith(PUBLIC_STATIC_DIR + path.sep)) continue;
-    if (!fs.existsSync(resolved)) continue;
-    applyStaticCacheHeaders(res, resolved);
-    res.setHeader("Cache-Control", "no-cache");
-    return sendPanelFile(res, resolved);
-  }
-  return next();
-});
 // Owner request 2026-12-07: a temporary, reversible pause switch for the captain portal.
 // CAPTAIN_PORTAL_PAUSED=true stops serving /captain (and /captain/register redirects)
 // with a clear Arabic notice. Clearing the variable restores the portal with no code
@@ -1142,6 +1125,23 @@ app.use((req, res, next) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   if (requestPath === "/captain/register") return res.redirect(302, "/captain");
   return res.status(503).type("text/html; charset=utf-8").send(CAPTAIN_PORTAL_PAUSE_HTML);
+});
+app.use((req, res, next) => {
+  if (!BRAND_HTML_OVERRIDE_ACTIVE) return next();
+  if (req.method !== "GET" && req.method !== "HEAD") return next();
+  const requestPath = (req.path || "/").replace(/^\/+/, "");
+  if (!requestPath) return next();
+  const candidates = path.extname(requestPath) ? [requestPath] : [`${requestPath}.html`, requestPath];
+  for (const candidate of candidates) {
+    if (!candidate.toLowerCase().endsWith(".html")) continue;
+    const resolved = path.resolve(PUBLIC_STATIC_DIR, candidate);
+    if (!resolved.startsWith(PUBLIC_STATIC_DIR + path.sep)) continue;
+    if (!fs.existsSync(resolved)) continue;
+    applyStaticCacheHeaders(res, resolved);
+    res.setHeader("Cache-Control", "no-cache");
+    return sendPanelFile(res, resolved);
+  }
+  return next();
 });
 app.use(
   express.static(PUBLIC_STATIC_DIR, {
