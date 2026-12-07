@@ -1118,6 +1118,31 @@ app.use((req, res, next) => {
   }
   return next();
 });
+// Owner request 2026-12-07: a temporary, reversible pause switch for the captain portal.
+// CAPTAIN_PORTAL_PAUSED=true stops serving /captain (and /captain/register redirects)
+// with a clear Arabic notice. Clearing the variable restores the portal with no code
+// change, and no data, wallet or WhatsApp behaviour is touched while it is paused.
+const CAPTAIN_PORTAL_PAUSED = ["true", "1", "yes", "on"].includes(String(process.env.CAPTAIN_PORTAL_PAUSED || "").trim().toLowerCase());
+const CAPTAIN_PORTAL_PAUSE_HTML = `<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>بوابة الكابتن متوقفة مؤقتاً</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b141a;color:#e9edef;font-family:'Noto Sans Arabic',system-ui,sans-serif;padding:24px}
+.card{max-width:520px;background:#111b21;border:1px solid #1f2c34;border-radius:20px;padding:36px 28px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+.ico{font-size:56px;margin-bottom:14px}h1{font-size:26px;margin:0 0 14px;color:#00a884}p{font-size:18px;line-height:1.8;color:#aebac1;margin:0 0 10px}
+.note{margin-top:18px;font-size:15px;color:#8696a0}</style></head>
+<body><div class="card"><div class="ico">⏸️</div><h1>بوابة الكابتن متوقفة مؤقتاً</h1>
+<p>نُجري الآن أعمال صيانة وتحديث على البوابة.</p>
+<p>الطلبات في القروب الرسمي تعمل كالمعتاد دون توقف.</p>
+<p class="note">يرجى المحاولة لاحقاً. شكراً لتفهمك.</p></div></body></html>`;
+app.use((req, res, next) => {
+  if (!CAPTAIN_PORTAL_PAUSED) return next();
+  const requestPath = String(req.path || "").replace(/\/+$/, "") || "/";
+  const isCaptainPage = requestPath === "/captain" || requestPath === "/captain.html" || requestPath === "/captain/register";
+  if (!isCaptainPage) return next();
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  if (requestPath === "/captain/register") return res.redirect(302, "/captain");
+  return res.status(503).type("text/html; charset=utf-8").send(CAPTAIN_PORTAL_PAUSE_HTML);
+});
 app.use(
   express.static(PUBLIC_STATIC_DIR, {
     extensions: ["html"],
