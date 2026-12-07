@@ -3149,11 +3149,18 @@ function producerSettlementNoticeText() {
   return "تم تنفيذ الرحلة بنجاح.";
 }
 async function sendProducerSettlementNotice({ order, captain, settlement }) {
+  const trace = (reason, extra = {}) => {
+    console.log(`[ProducerNotice] order=${order?.id || "-"} result=${reason} ${JSON.stringify(extra)}`);
+    return { status: "skipped", reason };
+  };
   try {
-    if (!order?.id || !settlement || settlement.exempt) return { status: "skipped", reason: "no_financial_settlement" };
+    if (!order?.id || !settlement) return trace("no_financial_settlement", { hasOrder: Boolean(order?.id), hasSettlement: Boolean(settlement) });
+    if (settlement.exempt) return trace("exempt_order", { exempt: settlement.exempt });
     const producer = db.prepare("SELECT id,phone,name,role,is_bot FROM users WHERE id=?").get(order.producer_user_id);
-    if (!producer || producer.role !== "captain" || Number(producer.is_bot) === 1) return { status: "skipped", reason: "not_human_producer" };
-    return sendCaptainStatusText({
+    if (!producer) return trace("producer_missing", { producerUserId: order.producer_user_id ?? null });
+    if (producer.role !== "captain") return trace("producer_not_captain", { producerId: producer.id, role: producer.role });
+    if (Number(producer.is_bot) === 1) return trace("producer_is_bot", { producerId: producer.id });
+    const result = await sendCaptainStatusText({
       phone: producer.phone,
       event: "producer.order_settlement.share_credited",
       title: "تم تنفيذ الرحلة بنجاح",
@@ -3163,6 +3170,8 @@ async function sendProducerSettlementNotice({ order, captain, settlement }) {
       allowWhenCaptainStatusDisabled: true,
       maxLength: CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH,
     });
+    console.log(`[ProducerNotice] order=${order.id} producer=${producer.id} delivery=${result?.status || "unknown"} ${result?.reason ? `reason=${result.reason}` : ""}`);
+    return result;
   } catch (error) {
     console.warn("[WhatsApp] producer settlement notice failed:", error?.message || error);
     return { status: "failed", reason: String(error?.message || error).slice(0, 160) };
@@ -8128,7 +8137,28 @@ function parseOrder(text) {
   }
   const lines = normalized.split(/\n+/).map((line) => line.trim()).filter(Boolean);
   const routeLine = lines.find((line) => /من\s+.+\s+(?:إلى|الى)\s+|من\s+.+\s+ل(?:ـ)?\s*/i.test(line)) || "";
-  const route = routeLine.match(/من\s+(.+?)\s+إلى\s+(.+)/i) || routeLine.match(/من\s+(.+?)\s+الى\s+(.+)/i) || routeLine.match(/من\s+(.+?)\s+ل(?:ـ)?\s*(.+)/i);
+  let route = routeLine.match(/من\s+(.+?)\s+إلى\s+(.+)/i) || routeLine.match(/من\s+(.+?)\s+الى\s+(.+)/i) || routeLine.match(/من\s+(.+?)\s+ل(?:ـ)?\s*(.+)/i);
+  if (!route) {
+    // Owner-approved relaxed route forms (2026-12-07): «اربد ← عمان», «اربد - عمان»
+    // and a plain two-word line such as «اربد عمان». Lines carrying digits (times,
+    // prices) or operational keywords are never read as a route.
+    const isRouteSafe = (line) => Boolean(line) && !/[0-9٠-٩۰-۹]/.test(line) && !/(?:السعر|سعر|المبلغ|مبلغ|القيمة|قيمة|تم|أوردر|order|عصفور|حمل|إيجار|ايجار|أجرة|اجرة|أجار|اجار)/i.test(line);
+    const arrowLine = lines.find((line) => isRouteSafe(line) && /(?:←|→|->|<-|—|–|\s-\s)/.test(line));
+    const arrowParts = arrowLine ? arrowLine.split(/(?:←|→|->|<-|—|–|\s-\s)/).map((part) => part.trim()).filter(Boolean) : [];
+    if (arrowParts.length === 2 && arrowParts.every((part) => part.length <= 60)) {
+      route = [arrowLine, arrowParts[0], arrowParts[1]];
+    } else if (price !== null) {
+      const plainLine = lines.find((line) => {
+        if (!isRouteSafe(line)) return false;
+        const tokens = line.split(/\s+/).filter(Boolean);
+        return tokens.length === 2 && tokens.every((token) => token.length <= 30);
+      });
+      if (plainLine) {
+        const [originWord, destinationWord] = plainLine.split(/\s+/).filter(Boolean);
+        route = [plainLine, originWord, destinationWord];
+      }
+    }
+  }
   const requestKind = Boolean(requestKindMatch);
   return {
     // الصيغة التشغيلية المعتمدة: تُستخرج الأجرة قبل فحص قبول الكابتن؛ ثم يستخدم
