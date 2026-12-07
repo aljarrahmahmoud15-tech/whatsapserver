@@ -3156,8 +3156,19 @@ async function sendProducerSettlementNotice({ order, captain, settlement }) {
   try {
     if (!order?.id || !settlement) return trace("no_financial_settlement", { hasOrder: Boolean(order?.id), hasSettlement: Boolean(settlement) });
     if (settlement.exempt) return trace("exempt_order", { exempt: settlement.exempt });
-    const producer = db.prepare("SELECT id,phone,name,role,is_bot FROM users WHERE id=?").get(order.producer_user_id);
-    if (!producer) return trace("producer_missing", { producerUserId: order.producer_user_id ?? null });
+    // The settlement path returns an order projection that drops producer_user_id, so the
+    // producer is resolved from the persisted row, then from the phone snapshot as a last
+    // resort. Verified live on order #38 where the projection carried producer_user_id=null.
+    const producerUserId = order.producer_user_id ?? order.producer_id
+      ?? db.prepare("SELECT producer_user_id FROM orders WHERE id=?").get(order.id)?.producer_user_id
+      ?? null;
+    let producer = producerUserId
+      ? db.prepare("SELECT id,phone,name,role,is_bot FROM users WHERE id=?").get(producerUserId)
+      : null;
+    if (!producer && order.producer_phone_snapshot) {
+      producer = db.prepare("SELECT id,phone,name,role,is_bot FROM users WHERE phone=?").get(phoneWithCountry(order.producer_phone_snapshot)) || null;
+    }
+    if (!producer) return trace("producer_missing", { producerUserId });
     if (producer.role !== "captain") return trace("producer_not_captain", { producerId: producer.id, role: producer.role });
     if (Number(producer.is_bot) === 1) return trace("producer_is_bot", { producerId: producer.id });
     const result = await sendCaptainStatusText({
