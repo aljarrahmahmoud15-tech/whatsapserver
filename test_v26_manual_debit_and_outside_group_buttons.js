@@ -7,8 +7,16 @@ const page = fs.readFileSync('./public/admin-v26.html', 'utf8');
 // --- manual debit -----------------------------------------------------------------
 assert.match(server, /function handleAdminDirectWalletDebit\(req, res\)/, 'V26 has an owner-only manual debit handler');
 assert.match(server, /app\.post\("\/api\/admin\/captains\/:id\/direct-debit", requireOwnerAdmin, adminMutationLimiter, handleAdminDirectWalletDebit\)/, 'the debit route is owner-only and rate limited');
-assert.ok(server.includes('WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD'), 'a debit may never consume the fixed 5.00 JOD');
-assert.ok(server.includes('amountCents > withdrawal.withdrawableCents'), 'the debit is capped at the balance above the fixed 5.00 JOD');
+const debitStart = server.indexOf('function handleAdminDirectWalletDebit(req, res)');
+const debitEnd = server.indexOf('function buildCaptainCommissionWithdrawalPreview(', debitStart);
+assert.ok(debitStart > 0 && debitEnd > debitStart, 'the manual debit handler has a bounded source range');
+const debit = server.slice(debitStart, debitEnd);
+assert.ok(debit.includes('amountCents > currentBalance'), 'the manual debit is capped at the current wallet balance');
+assert.ok(debit.includes('DEBIT_EXCEEDS_BALANCE'), 'a debit above the balance is rejected explicitly');
+assert.ok(debit.includes('const nextBalance = currentBalance - amountCents;'), 'the debit subtracts only from the available balance');
+assert.equal(debit.includes('captainWithdrawalEligibility'), false, 'the manual debit does not apply the 5.00 JOD withdrawal floor');
+assert.equal(debit.includes('WITHDRAWAL_MINIMUM_BALANCE_NOT_MET'), false, 'a captain below 5.00 JOD remains eligible for an owner manual debit');
+assert.equal(debit.includes('WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD'), false, 'the manual debit has no fixed 5.00 JOD reserve');
 assert.ok(server.includes('"admin_debit"'), 'the debit is written to the wallet ledger');
 assert.ok(server.includes('captain.wallet.debited_direct'), 'the debit is audited and notified');
 assert.ok(server.includes('balanceBeforeCents: currentBalance'), 'the ledger records the balance before the debit');

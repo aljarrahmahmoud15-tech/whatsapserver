@@ -58,9 +58,10 @@ const debitStart = server.indexOf('function handleAdminDirectWalletDebit');
 const debitEnd = server.indexOf('function buildCaptainCommissionWithdrawalPreview', debitStart);
 assert.ok(debitStart >= 0 && debitEnd > debitStart);
 const debitBlock = server.slice(debitStart, debitEnd);
-assert.match(debitBlock, /captainWithdrawalEligibility\(currentBalance\)/);
-assert.match(debitBlock, /WITHDRAWAL_MINIMUM_BALANCE_NOT_MET/);
-assert.match(debitBlock, /withdrawal\.withdrawableCents/);
+assert.doesNotMatch(debitBlock, /captainWithdrawalEligibility/, 'owner manual debit is not a captain withdrawal');
+assert.doesNotMatch(debitBlock, /WITHDRAWAL_MINIMUM_BALANCE_NOT_MET/, 'the 5.00 JOD withdrawal floor does not block an owner manual debit');
+assert.match(debitBlock, /amountCents > currentBalance/, 'a manual debit cannot exceed the current balance');
+assert.match(debitBlock, /DEBIT_EXCEEDS_BALANCE/, 'a debit above the balance is rejected explicitly');
 
 const poolStart = server.indexOf('function captainWalletPoolAllocations');
 const poolEnd = server.indexOf('function captainWalletPoolPreview', poolStart);

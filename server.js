@@ -18132,12 +18132,8 @@ function handleAdminDirectWalletDebit(req, res) {
     return res.json({ success: true, mode: "direct", alreadyApplied: true, ledgerId: existing.id, reference: existing.reference, balance: money(existing.balance_after_cents), balanceCents: existing.balance_after_cents, debited: money(amountCents), delivery: "wallet_only" });
   }
   const currentBalance = Number(captain.wallet_cents) || 0;
-  const withdrawal = captainWithdrawalEligibility(currentBalance);
-  if (!withdrawal.eligible) {
-    return res.status(409).json({ error: `لا يمكن خصم أي رصيد إلا عندما يتجاوز رصيد الكابتن ${money(withdrawal.minimumBalanceCents)} دينار؛ الرصيد الحالي ${money(currentBalance)} دينار`, code: "WITHDRAWAL_MINIMUM_BALANCE_NOT_MET", balance: money(currentBalance), balanceCents: currentBalance, withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents), withdrawalMinimumBalanceCents: withdrawal.minimumBalanceCents, withdrawalEligible: false, financialMutation: false });
-  }
-  if (amountCents > withdrawal.withdrawableCents) {
-    return res.status(409).json({ error: `المبلغ يتجاوز الزائد القابل للخصم فوق الحد الثابت ${money(withdrawal.fixedBalanceCents)} دينار؛ المتاح ${money(withdrawal.withdrawableCents)} دينار`, code: "WITHDRAWAL_EXCEEDS_FIXED_FIVE_JOD", balance: money(currentBalance), balanceCents: currentBalance, requested: money(amountCents), withdrawable: money(withdrawal.withdrawableCents), withdrawableCents: withdrawal.withdrawableCents, fixedBalance: money(withdrawal.fixedBalanceCents), fixedBalanceCents: withdrawal.fixedBalanceCents, financialMutation: false });
+  if (amountCents > currentBalance) {
+    return res.status(409).json({ error: `المبلغ يتجاوز الرصيد الحالي ${money(currentBalance)} دينار؛ لا يمكن أن يصبح رصيد الكابتن سالبًا`, code: "DEBIT_EXCEEDS_BALANCE", balance: money(currentBalance), balanceCents: currentBalance, requested: money(amountCents), requestedCents: amountCents, financialMutation: false });
   }
   const nextBalance = currentBalance - amountCents;
   const reference = "ADMIN-DEBIT-" + Date.now() + "-" + crypto.randomBytes(4).toString("hex");
