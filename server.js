@@ -2677,21 +2677,9 @@ async function notifyCaptainInsufficientAcceptanceBalance({ captain, balanceCent
     const deliveryStatus = result.status === "sent" ? "sent" : result.status === "uncertain" ? "uncertain" : "failed";
     const messageId = result.message?.id?._serialized || null;
     db.prepare("UPDATE notifications SET delivery_status=?,message_id=?,message=? WHERE id=?").run(deliveryStatus, messageId, message, notificationId);
-    audit("captain.acceptance.insufficient_balance_notified", "user", captain.id, { sourceMessageId: sourceKey, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, deliveryStatus, idempotencyKey, financialMutation: false, groupNotification: "requested" });
-    // Owner decision 2026-12-07: the official group also names the captain whose «تم» was
-    // deleted and states the amount needed to finish the operation. Fire-and-forget: a
-    // group delivery problem never blocks the private notice or the rejection itself.
-    void notifyOfficialGroupInsufficientAcceptanceBalance({
-      groupId: configuredRuntimeGroupId(),
-      sourceMessageId: sourceKey,
-      messageId: sourceKey,
-      deletionStatus,
-      publicTripNo,
-      captainName: captain?.name,
-      captainPhone: captain?.phone,
-      captainBalanceAmount: balanceCents,
-      tripRequiredAmount: requiredCents,
-    }).catch((error) => { console.warn(`[WhatsApp] insufficient-balance group notice failed: ${String(error?.message || error).slice(0, 200)}`); });
+    audit("captain.acceptance.insufficient_balance_notified", "user", captain.id, { sourceMessageId: sourceKey, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, deliveryStatus, idempotencyKey, financialMutation: false, groupNotification: "not_sent_private_only" });
+    // Owner decision 2026-12-09: the rejection and top-up details are private to the
+    // captain. Do not name the captain or publish the balance in the official group.
     return { status: deliveryStatus, notificationId, messageId };
   } catch (error) {
     db.prepare("UPDATE notifications SET delivery_status='failed' WHERE id=?").run(notificationId);
@@ -4605,10 +4593,11 @@ const GENERAL_MESSAGE_DELETION_EMERGENCY_STOP_KEY = "official_group_unapproved_m
 // acceptance sent by a captain whose wallet cannot cover the order. General text and audio
 // deletions stay disabled even if an old setting row says otherwise, so a stored flag or a
 // retired panel can never resurrect the «تم حذف الغير معتمد» notices.
-// Owner decision 2026-12-05 (later instruction): re-enable deletion of unapproved
-// general messages. The exact low-balance acceptance path remains available and the
-// owner/admin/approved-marker exclusions stay enforced by the general policy.
-const LOW_BALANCE_ONLY_DELETION_LOCK = false;
+// Owner decision 2026-12-09: only the exact rejected «تم» message for an insufficient
+// order commission may be deleted. General unapproved-message deletion, voice deletion,
+// and every other WhatsApp message-deletion path stay locked even if their stored flags
+// are enabled. The low-balance path keeps its exact identity and financial guards.
+const LOW_BALANCE_ONLY_DELETION_LOCK = true;
 const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance";
 function voiceMessageDeletionEnabled() {
   return LOW_BALANCE_ONLY_DELETION_LOCK ? false : readBooleanSetting(VOICE_MESSAGE_DELETION_SETTING_KEY, false);

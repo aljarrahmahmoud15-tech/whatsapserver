@@ -42,9 +42,12 @@ assert.equal(/(?:د\.?\s*أ|دينار|JOD)/i.test(clauseLine), false, "no curre
 assert.match(source, /deletionResult\?\.revoked !== true/, "the card still needs a confirmed revoke-for-everyone");
 assert.match(source, /const idempotencyKey = `GROUP-ACCEPTANCE-INSUFFICIENT-BALANCE-\$\{targetGroupId\}-\$\{sourceCore\}`;/,
   "one card per deleted acceptance, unchanged");
-// Both callers pass the balances.
-assert.equal((source.match(/balanceCents: acceptanceResult\.balanceCents,\n      requiredCents: acceptanceResult\.requiredCents,/).length || 0), 1);
-assert.equal((source.match(/balanceCents: unquotedResult\.balanceCents,\n        requiredCents: unquotedResult\.requiredCents,/).length || 0), 1);
+// Owner decision 2026-12-09: the notice is private to the captain. The historical group
+// helper may remain for defense-in-depth tests, but no live path may call it.
+assert.doesNotMatch(source, /void notifyOfficialGroupInsufficientAcceptanceBalance\(\{/,
+  "the rejection notice must never be published in the official group");
+assert.match(source, /groupNotification: "not_sent_private_only"/);
+assert.match(source, /notifyCaptainInsufficientAcceptanceBalance\(\{/);
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "insufficient-balance-notice-"));
 const db = new Database(path.join(tempDir, "notice.sqlite"));

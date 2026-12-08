@@ -41,7 +41,9 @@ function rejectAcceptanceForBalance(db, { groupId, candidateId, captainId, messa
   })();
 }
 
-function insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCents, minimumBalanceCents, deletionStatus }) {
+const WALLET_TOPUP_INSTRUCTIONS = 'Orange Money — عمر الشرمان — 0775200256';
+
+function insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, walletInstructions = WALLET_TOPUP_INSTRUCTIONS }) {
   if (![balanceCents, requiredCents, minimumBalanceCents].every(Number.isSafeInteger)) throw new TypeError('notice amounts must be integer cents');
   const money = (value) => (value / 100).toFixed(2);
   const availableCents = Math.max(0, balanceCents - minimumBalanceCents);
@@ -52,7 +54,8 @@ function insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCent
     `الرصيد المتاح للعمولة: ${money(availableCents)} د.أ.`,
     deletionStatus === 'deleted' ? 'تم حذف رسالة «تم» الخاصة بهذا الطلب فقط.' : 'لم يتأكد حذف رسالة «تم»، لكنها مرفوضة داخل النظام ولا تثبّت الطلب.',
     'الطلب يبقى متاحًا لكابتن آخر. لم تُخصم منك عمولة لهذا القبول.',
+    `للشحن عبر المحفظة: ${String(walletInstructions || WALLET_TOPUP_INSTRUCTIONS)}`,
   ].join('\n');
 }
 
-module.exports = { rejectAcceptanceForBalance, insufficientAcceptanceNotice };
+module.exports = { rejectAcceptanceForBalance, insufficientAcceptanceNotice, WALLET_TOPUP_INSTRUCTIONS };

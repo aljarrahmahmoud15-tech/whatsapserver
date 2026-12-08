@@ -1,8 +1,8 @@
 "use strict";
 
-// Owner decision 2026-12-05 (later instruction): «فعل الحذف الغير معتمد». The lock is
-// released so the owner can enable general unapproved-message deletion again, while the
-// exact rejected «تم» path for insufficient balance stays available and unchanged.
+// Owner decision 2026-12-09: only the exact rejected «تم» message for an insufficient
+// order commission may be deleted. General, voice, and every other message-deletion
+// path stay locked even when their stored owner flags are enabled.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
@@ -14,7 +14,7 @@ const slice = (startMarker, endMarker) => {
   return source.slice(start, end);
 };
 
-assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK = false/);
+assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK = true/);
 assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance"/);
 
 const voiceEnabled = slice("function voiceMessageDeletionEnabled()", "\nfunction voiceMessageDeletionEmergencyStopped()");
@@ -74,4 +74,4 @@ const acceptancePolicy = slice("function insufficientBalanceAcceptanceDeletionRe
 assert.match(acceptancePolicy, /scope: "exact_rejected_acceptance_only"/);
 assert.match(acceptancePolicy, /notificationMode: "captain_private_only"/);
 
-console.log("deletion policy: lock released for owner-enabled general deletion; exact rejected «تم» path remains protected");
+console.log("deletion policy: only the exact rejected «تم» path for insufficient balance is permitted");
