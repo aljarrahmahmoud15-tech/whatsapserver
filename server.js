@@ -3600,6 +3600,27 @@ async function officialGroupCaptainRecipients(groupId) {
     members,
   };
 }
+function phonesAlreadySentGroupInvite(inviteUrl) {
+  const code = String(inviteUrl || "").split("/").pop();
+  if (!code) return new Set();
+  const rows = db.prepare("SELECT DISTINCT recipient_phone FROM notifications WHERE message LIKE ? AND delivery_status IN ('sent','delivered','uncertain')").all(`%${code}%`);
+  return new Set(rows.map((row) => phoneWithCountry(row.recipient_phone)).filter(Boolean));
+}
+async function outsideGroupCaptainRecipients(groupId, inviteUrl = "") {
+  const inGroup = await officialGroupCaptainRecipients(groupId);
+  const excludedPhones = new Set(inGroup.members.map((member) => member.phone));
+  const alreadySent = phonesAlreadySentGroupInvite(inviteUrl);
+  const all = allActiveCaptainRecipients();
+  const members = all.members.filter((member) => !excludedPhones.has(member.phone) && !alreadySent.has(member.phone));
+  return {
+    groupId: inGroup.groupId,
+    groupName: inGroup.groupName,
+    memberCount: inGroup.memberCount,
+    registeredCaptainCount: all.registeredCaptainCount,
+    alreadySentCount: alreadySent.size,
+    members,
+  };
+}
 async function runCaptainGoodMorningBroadcast({ runKey, members }) {
   const run = captainGoodMorningBroadcasts.get(runKey);
   if (!run) return;
@@ -3689,9 +3710,10 @@ const CAPTAIN_GROUP_LINK_MIN_DELAY_MS = 9000;
 const CAPTAIN_GROUP_LINK_MAX_DELAY_MS = 13000;
 function captainGroupLinkMessage(inviteUrl) {
   return [
-    "تم تجهيز قروب الوطن الجديد.",
+    "🌹 أهلًا وسهلًا فيكم.",
+    "هذا رابط القروب الرسمي المعتمد لشبكة «إبشر | عزوة الشمال»:",
     `رابط الانضمام: ${inviteUrl}`,
-    "يرجى الانضمام من حساب واتساب المسجل في النظام.",
+    "يرجى الانضمام من نفس رقم الواتساب المسجل في النظام.",
   ].join("\n");
 }
 function normalizeCaptainGroupLinkCustomMessage(value, inviteUrl) {
@@ -18875,12 +18897,14 @@ app.get("/api/admin/captains/group-link/preview", requireOwnerAdmin, adminReadLi
     return res.status(400).json({ success: false, mutation: "none", error: "نص الرسالة يجب ألا يتجاوز 600 حرف وأن يحتوي رابط القروب" });
   }
   const scope = String(req.query.scope || "official-group").trim();
-  if (!["official-group", "all"].includes(scope)) return res.status(400).json({ success: false, mutation: "none", error: "نطاق الإرسال غير صالح" });
+  if (!["official-group", "outside-group", "all"].includes(scope)) return res.status(400).json({ success: false, mutation: "none", error: "نطاق الإرسال غير صالح" });
   let recipients;
   try {
     recipients = scope === "all"
       ? { ...allActiveCaptainRecipients(), groupId: null, groupName: null, memberCount: null }
-      : await officialGroupCaptainRecipients(configuredRuntimeGroupId());
+      : scope === "outside-group"
+        ? await outsideGroupCaptainRecipients(configuredRuntimeGroupId(), inviteUrl)
+        : await officialGroupCaptainRecipients(configuredRuntimeGroupId());
   } catch (error) {
     return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
   }
@@ -18912,18 +18936,21 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
     return res.status(400).json({ success: false, mutation: "none", error: "نص الرسالة يجب ألا يتجاوز 600 حرف وأن يحتوي رابط القروب" });
   }
   const scope = String(req.body?.scope || "official-group").trim();
-  if (!["official-group", "all"].includes(scope)) return res.status(400).json({ success: false, mutation: "none", error: "نطاق الإرسال غير صالح" });
+  if (!["official-group", "outside-group", "all"].includes(scope)) return res.status(400).json({ success: false, mutation: "none", error: "نطاق الإرسال غير صالح" });
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "WhatsApp غير جاهز حاليًا" });
   let recipients;
   try {
     recipients = scope === "all"
       ? { ...allActiveCaptainRecipients(), groupId: null, groupName: null, memberCount: null }
-      : await officialGroupCaptainRecipients(configuredRuntimeGroupId());
+      : scope === "outside-group"
+        ? await outsideGroupCaptainRecipients(configuredRuntimeGroupId(), inviteUrl)
+        : await officialGroupCaptainRecipients(configuredRuntimeGroupId());
   } catch (error) {
     return res.status(error.statusCode || 502).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 240) });
   }
   if (recipients.members.length !== expectedCount) {
-    return res.status(409).json({ success: false, mutation: "none", error: scope === "all" ? "تغير عدد الكباتن النشطين منذ المعاينة؛ أعد المعاينة" : "تغير عدد كباتن القروب الرسمي منذ المعاينة؛ أعد المعاينة", expectedCount, currentCount: recipients.members.length, scope });
+    const scopeLabel = scope === "all" ? "الكباتن النشطين" : scope === "outside-group" ? "الكباتن المسجلين خارج القروب" : "كباتن القروب الرسمي";
+    return res.status(409).json({ success: false, mutation: "none", error: `تغير عدد ${scopeLabel} منذ المعاينة؛ أعد المعاينة`, expectedCount, currentCount: recipients.members.length, scope });
   }
   const existing = captainGroupLinkBroadcasts.get(runKey);
   if (existing && existing.status === "running") return res.status(202).json({ success: true, started: true, resumed: false, ...existing });
