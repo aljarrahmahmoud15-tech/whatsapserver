@@ -11595,14 +11595,23 @@ function createClient() {
   officialGroupAdminPhones = new Set();
   officialGroupAdminSnapshotGroupId = null;
   officialGroupAdminSnapshotAt = null;
+  // WHATSAPP_WEB_VERSION=auto loads the live WhatsApp Web build instead of a cached one.
+  // WhatsApp now rejects device linking on older builds ("تعذر ربط الأجهزة"), so the owner
+  // can switch between the pinned build and the live build without a code change.
+  const webVersionSetting = String(process.env.WHATSAPP_WEB_VERSION || "").trim();
+  const webVersionOptions = webVersionSetting.toLowerCase() === "auto"
+    ? {}
+    : {
+        // WhatsApp Web 2.3000.1057… logs a freshly linked device out with post_logout=1
+        // within seconds of the ready event. Pin a known-stable build from a local cache;
+        // the former remote URL was removed upstream (404), so the remote cache silently
+        // fell back to the latest build and the immediate LOGOUT returned.
+        webVersion: webVersionSetting || "2.3000.1058029178-alpha",
+        webVersionCache: { type: "local", path: path.join(__dirname, "wa-version-cache"), strict: true },
+      };
   const instance = new Client({
     authStrategy: new LocalAuth({ clientId: WHATSAPP_CLIENT_ID, dataPath: AUTH_PATH }),
-    // WhatsApp Web 2.3000.1057… logs a freshly linked device out with post_logout=1
-    // within seconds of the ready event. Pin a known-stable build from a local cache;
-    // the former remote URL was removed upstream (404), so the remote cache silently
-    // fell back to the latest build and the immediate LOGOUT returned.
-    webVersion: process.env.WHATSAPP_WEB_VERSION || "2.3000.1058029178-alpha",
-    webVersionCache: { type: "local", path: path.join(__dirname, "wa-version-cache"), strict: true },
+    ...webVersionOptions,
     // Bounded replacement for the library's hardcoded 30 s authentication wait, so a slow
     // Render CPU can reach the UNPAIRED state that emits a scannable QR.
     authTimeoutMs: operationalSettings().authTimeoutMs,
