@@ -327,7 +327,7 @@ test("current-generation direct reaction handler remains uncapped and keeps imme
   // session strategy, the auth timeout, the browser config, the pinned web build and the
   // persistent-storage page shim only, never a pairing shortcut.
   assert.ok(Object.keys(instance.options).every((key) => ["authStrategy", "authTimeoutMs", "puppeteer", "evalOnNewDoc", "webVersion", "webVersionCache"].includes(key)), "createClient must not add other client options");
-  assert.equal(instance.options.webVersion, "2.3000.1049748952-alpha", "the pinned build is a known-stable WhatsApp Web release");
+  assert.equal(instance.options.webVersion, "2.3000.1058029178-alpha", "the pinned build is a known-stable WhatsApp Web release");
   assert.equal(instance.options.webVersionCache.type, "local", "the pinned web build is served locally");
   assert.equal(instance.options.webVersionCache.strict, true, "the local cache cannot fall back to the latest build");
   assert.equal(typeof instance.options.evalOnNewDoc, "function", "evalOnNewDoc is only the page shim");

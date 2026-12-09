@@ -11231,7 +11231,7 @@ function createClient() {
     // within seconds of the ready event. Pin a known-stable build from a local cache;
     // the former remote URL was removed upstream (404), so the remote cache silently
     // fell back to the latest build and the immediate LOGOUT returned.
-    webVersion: process.env.WHATSAPP_WEB_VERSION || "2.3000.1049748952-alpha",
+    webVersion: process.env.WHATSAPP_WEB_VERSION || "2.3000.1058029178-alpha",
     webVersionCache: { type: "local", path: path.join(__dirname, "wa-version-cache"), strict: true },
     // Bounded replacement for the library's hardcoded 30 s authentication wait, so a slow
     // Render CPU can reach the UNPAIRED state that emits a scannable QR.

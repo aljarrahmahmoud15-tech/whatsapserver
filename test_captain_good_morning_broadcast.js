@@ -32,7 +32,7 @@ assert.match(server, /member\.recipientId && \/@\(c\\\.us\|lid\)\$\/i\.test\(mem
 assert.match(server, /GROUP-LINK-\$\{runKey\}-\$\{member\.id\}/, 'group-link broadcast has a stable per-captain idempotency key');
 assert.match(server, /function normalizeCaptainGroupLinkCustomMessage\(value, inviteUrl\)/, 'group-link accepts an owner-provided message only when it contains the invite link');
 assert.match(groupLinkRoutes, /req\.body\?\.message/, 'the send route accepts an optional custom message');
-assert.match(server, /webVersion: process\.env\.WHATSAPP_WEB_VERSION \|\| "2\.3000\.1049748952-alpha"/, 'the WhatsApp client pins an explicit known-stable web build');
+assert.match(server, /webVersion: process\.env\.WHATSAPP_WEB_VERSION \|\| "2\.3000\.1058029178-alpha"/, 'the WhatsApp client pins an explicit known-stable web build');
 assert.match(server, /webVersionCache: \{ type: "local", path: path\.join\(__dirname, "wa-version-cache"\), strict: true \}/, 'the pinned web build is served from a bundled local cache and cannot fall back to latest');
 assert.match(server, /process\.env\.WHATSAPP_SET_DISPLAY_NAME === "true"/, 'automatic display-name updates stay opt-in because they can reload a fresh session');
 assert.match(server, /function shouldIgnoreTransientBrowserLifecycleError\(\)/, 'transient page-navigation errors must not destroy a freshly paired session');
