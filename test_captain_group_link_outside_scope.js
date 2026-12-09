@@ -17,7 +17,7 @@ const messageEnd = server.indexOf("function normalizeCaptainGroupLinkCustomMessa
 assert.ok(messageStart > 0 && messageEnd > messageStart, "group link message builder exists");
 const message = server.slice(messageStart, messageEnd);
 assert.match(message, /"🌹 أهلًا وسهلًا فيكم\."/);
-assert.match(message, /«إبشر \| عزوة الشمال»/);
+assert.match(message, /«\$\{BOT_SIGNATURE\}»/);
 assert.match(message, /`رابط الانضمام: \$\{inviteUrl\}`/);
 assert.match(message, /"يرجى الانضمام من نفس رقم الواتساب المسجل في النظام\."/);
 

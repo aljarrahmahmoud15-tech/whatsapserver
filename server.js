@@ -253,6 +253,14 @@ const CAPTAIN_MANUAL_WALLET_CHANGES_ENABLED = CAPTAIN_DEBT_POLICY_ENABLED && Str
 const DEFAULT_COMPANY_BRAND_NAME = "وصلني الآن";
 const DEFAULT_COMPANY_BRAND_ENGLISH = "WASLNI NOW";
 const COMPANY_BRAND_NAME = String(process.env.BRAND_NAME || "").trim() || DEFAULT_COMPANY_BRAND_NAME;
+// Owner-approved default signature for every outgoing bot message.
+const BOT_SIGNATURE = "وصلني الآن";
+function botSignedText(text) {
+  const body = String(text ?? "").trim();
+  if (!body) return text;
+  if (body.endsWith(BOT_SIGNATURE)) return body;
+  return `${body}\n\n${BOT_SIGNATURE}`;
+}
 const COMPANY_BRAND_ENGLISH = String(process.env.BRAND_NAME_EN || "").trim() || DEFAULT_COMPANY_BRAND_ENGLISH;
 const BRAND_HTML_OVERRIDE_ACTIVE = COMPANY_BRAND_NAME !== DEFAULT_COMPANY_BRAND_NAME || COMPANY_BRAND_ENGLISH !== DEFAULT_COMPANY_BRAND_ENGLISH;
 // The operational bot is always settled through the internal company wallet.
@@ -2646,7 +2654,10 @@ async function sendWhatsAppAtMostOnce(to, content, options = undefined, timeoutM
   if (!isServer2OutboundTargetAllowed(to)) return { status: "blocked", message: null, error: "server2_target_not_allowed", errorCode: "server2_target_not_allowed" };
   if (!client || !isReady || typeof client.sendMessage !== "function") return { status: "unavailable", message: null, error: "whatsapp_not_ready", errorCode: "whatsapp_not_ready" };
   try {
-    const promise = options === undefined ? client.sendMessage(to, content) : client.sendMessage(to, content, options);
+    const signedOptions = options ? { ...options } : undefined;
+    if (signedOptions) delete signedOptions.noSignature;
+    const payload = typeof content === "string" && !options?.noSignature ? botSignedText(content) : content;
+    const promise = options === undefined ? client.sendMessage(to, payload) : client.sendMessage(to, payload, signedOptions);
     const message = await withTimeoutStrict(promise, timeoutMs, WHATSAPP_SEND_TIMEOUT);
     if (message === WHATSAPP_SEND_TIMEOUT) return { status: "uncertain", message: null, error: "send_timeout_no_retry", errorCode: "send_timeout_no_retry" };
     return { status: "sent", message: message || null, error: null, errorCode: null };
@@ -2980,7 +2991,8 @@ async function sendServer2DirectAtMostOnce(to, content, options = undefined, tim
   if (!isServer2OutboundTargetAllowed(to)) return null;
   if (!client || !isReady || typeof client.sendMessage !== "function") return null;
   try {
-    const promise = options === undefined ? client.sendMessage(to, content) : client.sendMessage(to, content, options);
+    const payload = typeof content === "string" ? botSignedText(content) : content;
+    const promise = options === undefined ? client.sendMessage(to, payload) : client.sendMessage(to, payload, options);
     return await withTimeout(promise, timeoutMs, null);
   } catch (error) {
     console.error(`[WhatsApp] guarded direct send blocked/failed for ${String(to || "")}:`, error.message);
@@ -3001,7 +3013,7 @@ async function sendBotTextRaw(to, text) {
   if (!isServer2OutboundTargetAllowed(to)) return false;
   if (!client || !isReady) return false;
   try {
-    const sent = await withTimeout(client.sendMessage(to, text), 20000, null);
+    const sent = await withTimeout(client.sendMessage(to, botSignedText(text)), 20000, null);
     return Boolean(sent);
   } catch (error) {
     console.error("[WhatsApp] raw message fallback:", error.message);
@@ -3574,7 +3586,7 @@ const CAPTAIN_GOOD_MORNING_CONFIRMATION = "SEND_GOOD_MORNING_TO_OFFICIAL_GROUP_C
 const CAPTAIN_GOOD_MORNING_MESSAGE = [
   "صباح الرزق والبركة.",
   "نسأل الله أن يرزقكم من واسع فضله، وأن يبارك لكم في أرزاقكم وأعمالكم، ويجعل يومكم مليئًا بالخير والتوفيق.",
-  "فريق وصلني الآن",
+  BOT_SIGNATURE,
 ].join("\n");
 const CAPTAIN_GOOD_MORNING_MIN_DELAY_MS = 4500;
 const CAPTAIN_GOOD_MORNING_MAX_DELAY_MS = 7500;
@@ -3741,7 +3753,7 @@ const CAPTAIN_GROUP_LINK_MAX_DELAY_MS = 13000;
 function captainGroupLinkMessage(inviteUrl) {
   return [
     "🌹 أهلًا وسهلًا فيكم.",
-    "هذا رابط القروب الرسمي المعتمد لشبكة «إبشر | عزوة الشمال»:",
+    `هذا رابط القروب الرسمي المعتمد لشبكة «${BOT_SIGNATURE}»:`,
     `رابط الانضمام: ${inviteUrl}`,
     "يرجى الانضمام من نفس رقم الواتساب المسجل في النظام.",
   ].join("\n");
@@ -8765,6 +8777,7 @@ function brandedMessage(title, lines = []) {
     ...lines.map((line) => `┃ ${line}`),
     "┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫",
     "┃ نقل أسرع • تنظيم أدق • سجل موثّق",
+    `┃ ${BOT_SIGNATURE}`,
     "╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯",
   ].join("\n");
 }
@@ -24396,7 +24409,7 @@ app.post("/api/admin/group/send-test-text", requireAdmin, async (req, res) => {
   const officialGroupId = configuredRuntimeGroupId();
   const groupId = String(req.body?.groupId || "").trim();
   const operationId = String(req.body?.operationId || req.get("X-Idempotency-Key") || "").trim().slice(0, 120);
-  const message = String(req.body?.message || "").trim() || "🧪 رسالة تجريبية من البوت — اختبار إرسال فقط، لا تتضمن أي طلب ولا أي خصم رصيد.\nإدارة إبشر | عزوة الشمال";
+  const message = String(req.body?.message || "").trim() || "🧪 رسالة تجريبية من البوت — اختبار إرسال فقط، لا تتضمن أي طلب ولا أي خصم رصيد.\n" + BOT_SIGNATURE;
   if (groupId !== officialGroupId || !isConfiguredGroup(groupId) || !isServer2OutboundTargetAllowed(groupId)) return res.status(403).json({ error: "Only the verified official group is allowed", mutation: "none" });
   if (req.body?.confirm !== true || operationId.length < 16) return res.status(400).json({ error: "Owner confirmation and operation id are required", mutation: "none" });
   if (message.length > 1500) return res.status(400).json({ error: "Test message is too long", mutation: "none" });
