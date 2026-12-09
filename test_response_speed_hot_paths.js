@@ -9,14 +9,14 @@ test('storage inventory walk never blocks the event loop in request handlers', (
   assert.match(source, /fs\.promises\.readdir\(directory, \{ withFileTypes: true \}\)/);
   const botStatus = source.slice(source.indexOf('app.get("/api/admin/bot/status"'), source.indexOf('app.get("/api/admin/bot/status"') + 400);
   assert.match(botStatus, /async \(req, res\)/);
-  assert.match(botStatus, /await storageInventoryAsync\(\)/);
+  assert.match(botStatus, /storageInventorySnapshot\(\)/);
   assert.doesNotMatch(botStatus, /storageInventory\(\)/);
   const storageRoute = source.slice(source.indexOf('app.get("/api/admin/system/storage"'), source.indexOf('app.get("/api/admin/system/storage"') + 400);
   assert.match(storageRoute, /await storageInventoryAsync\(\)/);
 });
 
 test('inventory cache is single-flight and bounded', () => {
-  assert.match(source, /const STORAGE_INVENTORY_CACHE_MS = 60000;/);
+  assert.match(source, /const STORAGE_INVENTORY_CACHE_MS = 600000;/);
   assert.match(source, /if \(storageInventoryInflight\) return storageInventoryInflight;/);
   assert.match(source, /storageInventoryInflight = null;/);
 });
@@ -52,7 +52,7 @@ test('event loop lag variable is declared before the health route uses it', () =
 
 test('storage inventory is warmed in the background so no request pays the walk', () => {
   assert.match(source, /function startStorageInventoryWarmup\(\)/);
-  assert.match(source, /setInterval\(refresh, 45000\)\.unref\?\.\(\);/);
+  assert.match(source, /setInterval\(refresh, 300000\)\.unref\?\.\(\);/);
   assert.match(source, /^startStorageInventoryWarmup\(\);$/m);
 });
 

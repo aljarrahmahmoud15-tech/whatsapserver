@@ -5554,7 +5554,7 @@ function storageInventory() {
 // Performance: the full data-directory walk used to run synchronously on every
 // bot-status poll, blocking the event loop for seconds while WhatsApp messages
 // waited. It now runs off the loop (fs.promises), single-flight, cached for 60s.
-const STORAGE_INVENTORY_CACHE_MS = 60000;
+const STORAGE_INVENTORY_CACHE_MS = 600000;
 let storageInventoryCache = { value: null, at: 0 };
 let storageInventoryInflight = null;
 async function walkStorageDirectory(directory, relative, depth, files, directories) {
@@ -5562,20 +5562,27 @@ async function walkStorageDirectory(directory, relative, depth, files, directori
   let entries = [];
   try { entries = await fs.promises.readdir(directory, { withFileTypes: true }); } catch { return 0; }
   let totalBytes = 0;
-  for (const entry of entries) {
-    const absolute = path.join(directory, entry.name);
-    const childRelative = relative ? path.join(relative, entry.name) : entry.name;
-    let stat;
-    try { stat = await fs.promises.lstat(absolute); } catch { continue; }
-    if (stat.isSymbolicLink()) continue;
-    if (stat.isDirectory()) {
-      directories.push({ path: childRelative, bytes: 0 });
-      totalBytes += await walkStorageDirectory(absolute, childRelative, depth + 1, files, directories);
-      continue;
+  // Stat a chunk in parallel, then recurse serially so the walk finishes in a
+  // fraction of the time without flooding the disk with pending I/O.
+  for (let offset = 0; offset < entries.length; offset += 32) {
+    const chunk = entries.slice(offset, offset + 32);
+    const stats = await Promise.all(chunk.map(async (entry) => {
+      try { return { entry, stat: await fs.promises.lstat(path.join(directory, entry.name)) }; } catch { return null; }
+    }));
+    for (const item of stats) {
+      if (!item) continue;
+      const { entry, stat } = item;
+      if (stat.isSymbolicLink()) continue;
+      const childRelative = relative ? path.join(relative, entry.name) : entry.name;
+      if (stat.isDirectory()) {
+        directories.push({ path: childRelative, bytes: 0 });
+        totalBytes += await walkStorageDirectory(path.join(directory, entry.name), childRelative, depth + 1, files, directories);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      totalBytes += stat.size;
+      files.push({ path: childRelative, bytes: stat.size, modifiedAt: stat.mtime.toISOString() });
     }
-    if (!stat.isFile()) continue;
-    totalBytes += stat.size;
-    files.push({ path: childRelative, bytes: stat.size, modifiedAt: stat.mtime.toISOString() });
   }
   return totalBytes;
 }
@@ -5606,8 +5613,23 @@ async function computeStorageInventory() {
 }
 function startStorageInventoryWarmup() {
   const refresh = () => { void storageInventoryAsync().catch(() => null); };
-  setTimeout(refresh, 8000).unref?.();
-  setInterval(refresh, 45000).unref?.();
+  setTimeout(refresh, 15000).unref?.();
+  setInterval(refresh, 300000).unref?.();
+}
+function storageInventorySnapshot() {
+  if (storageInventoryCache.value) return storageInventoryCache.value;
+  void storageInventoryAsync().catch(() => null);
+  return {
+    dataDir: DATA_DIR,
+    totalBytes: 0,
+    fileCount: 0,
+    directoryCount: 0,
+    filesystem: null,
+    topLevel: [],
+    largestFiles: [],
+    protectedPaths: ["aljarah.sqlite", "aljarah.sqlite-wal", "aljarah.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
+    warming: true,
+  };
 }
 function storageInventoryAsync() {
   const nowMs = Date.now();
@@ -16550,7 +16572,7 @@ app.get("/api/admin/v27/bootstrap", requireAdmin, async (req, res) => {
 });
 app.get("/api/admin/bot/status", requireAdmin, adminReadLimiter, v27AdminReadCache("bot-status", 1000), async (req, res) => {
   const health = runtimeHealth();
-  const inventory = (await storageInventoryAsync()) || { totalBytes: 0 };
+  const inventory = storageInventorySnapshot();
   const botPhone = connectedBotPhone();
   const botPhoneDisplay = displayPhone(botPhone);
   const whatsappLink = isValidJordanPhone(botPhone) ? `https://wa.me/${botPhone}` : null;
