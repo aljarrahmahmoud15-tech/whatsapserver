@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const page = fs.readFileSync('public/admin-v26.html', 'utf8');
 const script = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1] || '';
 
-assert.match(script, /async function loadBootstrap\(\)[\s\S]*?api\('\/api\/admin\/v27\/bootstrap'\)/);
+assert.match(script, /async function loadBootstrap\(prefetched\)[\s\S]*?prefetched\?await prefetched:await api\('\/api\/admin\/v27\/bootstrap'\)/);
+assert.match(script, /async function bootstrap\(\)[\s\S]*?const prefetched=\(async\(\)=>\{[\s\S]*?api\/admin\/v27\/bootstrap[\s\S]*?await loadBootstrap\(prefetched\)/);
 assert.match(script, /async function login\(\)[\s\S]*?await loadBootstrap\(\)/);
 assert.doesNotMatch(script, /async function login\(\)[\s\S]*?await loadData\(\)/);
 assert.match(script, /if\(screen!==\'admin\'\)void loadScreenData\(screen\)/);

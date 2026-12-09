@@ -1057,6 +1057,9 @@ const CACHEABLE_STATIC_ASSET = /\.(png|jpe?g|webp|avif|svg|ico|gif|woff2?|ttf|ot
 function applyStaticCacheHeaders(res, filePath) {
   if (CACHEABLE_STATIC_ASSET.test(filePath)) {
     res.setHeader("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
+  } else if (/[\\/]public[\\/]fonts[\\/].*\.css$/i.test(String(filePath || ""))) {
+    // Local font stylesheet: small, versioned by name, safe to cache for a day.
+    res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
   } else {
     res.setHeader("Cache-Control", "no-cache");
   }
@@ -24934,8 +24937,14 @@ function startReadinessMonitor() {
 }
 reconcileConfiguredGroupFromEnvironment();
 
-app.listen(PORT, () => {
+const httpServer = app.listen(PORT, () => {
   console.log(`[HTTP] listening on ${PORT}`);
+  // Keep origin connections alive longer than the CDN/proxy idle window so that
+  // page loads and panel API calls reuse one TCP connection instead of paying a
+  // new handshake (and a new Oregon round trip) on every request.
+  httpServer.keepAliveTimeout = 65000;
+  httpServer.headersTimeout = 66000;
+  httpServer.requestTimeout = 300000;
   console.log(`[Config] phone=${BOT_PHONE_INTL || BOT_PHONE} data=${DATA_DIR}`);
   startRuntimeMemoryCleanup();
   startRuntimeMemoryWatchdog();
