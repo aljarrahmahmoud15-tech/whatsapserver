@@ -15,7 +15,7 @@ const textBuilder = slice("function finalBookingConfirmationText(", "function fi
 const orderNumberParser = slice("function finalBookingConfirmationOrderNo(", "function finalBookingCancellationText(");
 const orderParser = slice("function parseOrder(text)", "\nfunction ");
 const acceptanceParser = slice("function isCaptainAcceptance(text)", "\nfunction ");
-const sandbox = {};
+const sandbox = { ORDER_SETTLEMENT_EXEMPT_STATE: "exempt", money: (cents) => (Number(cents || 0) / 100).toFixed(2), orderMinSettlementCents: () => 500 };
 vm.createContext(sandbox);
 vm.runInContext(`${textBuilder}\n${orderNumberParser}\n${orderParser}\n${acceptanceParser}\nthis.api = { finalBookingConfirmationText, finalBookingConfirmationOrderNo, parseOrder, isCaptainAcceptance };`, sandbox);
 
@@ -29,7 +29,7 @@ const message = sandbox.api.finalBookingConfirmationText({
   destination: "مكان ب",
   tripTime: "وقت تجريبي",
 });
-assert.equal(message, "تم تثبيت الحجز\nاسم المنفذ: منفذ تجريبي\nرقم الرحلة: 4");
+assert.equal(message, "✅ تم تثبيت الحجز\n👤 اسم المنفذ: منفذ تجريبي\n🚕 رقم الرحلة: 4");
 assert.equal(sandbox.api.finalBookingConfirmationOrderNo(message), 4);
 assert.equal(sandbox.api.finalBookingConfirmationOrderNo("🟢 تثبيت الطلب #17"), 17, "الصيغة السابقة تبقى قابلة للتعرف");
 assert.equal(sandbox.api.finalBookingConfirmationOrderNo("رقم الرحلة: #23"), 23, "الصيغة القديمة ذات # تبقى قابلة للتعرف");

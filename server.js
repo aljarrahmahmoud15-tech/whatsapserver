@@ -8846,9 +8846,9 @@ function finalBookingConfirmationText({ orderNo, executorName, orderId = null, s
     }
   }
   const lines = [
-    "تم تثبيت الحجز",
-    `اسم المنفذ: ${String(executorName || "غير مسجل")}`,
-    `رقم الرحلة: ${normalizedOrderNo}`,
+    "✅ تم تثبيت الحجز",
+    `👤 اسم المنفذ: ${String(executorName || "غير مسجل")}`,
+    `🚕 رقم الرحلة: ${normalizedOrderNo}`,
   ];
   if (state === ORDER_SETTLEMENT_EXEMPT_STATE) {
     lines.push(`💰 ${money(price)} JOD — أقل من حد التسوية ${money(orderMinSettlementCents())} JOD`);
@@ -9104,33 +9104,12 @@ async function sendFinalBookingConfirmation(groupId, details, options = {}) {
   }
   try {
     const message = finalBookingConfirmationText(details);
-    // Owner decision 2026-12-07: the pin confirmation is delivered privately to the
-    // executing captain instead of being posted to the official group. The group
-    // path stays only as a fallback when no captain phone can be resolved, so a
-    // confirmation is never lost silently.
-    const executorPhone = (() => {
-      const direct = String(details?.executorPhone || "").trim();
-      if (direct) return phoneWithCountry(direct);
-      if (!orderId) return "";
-      try {
-        const row = db.prepare("SELECT u.phone FROM orders o JOIN users u ON u.id=o.captain_user_id WHERE o.id=?").get(orderId);
-        return row?.phone ? phoneWithCountry(row.phone) : "";
-      } catch (_) {
-        return "";
-      }
-    })();
-    const sendPromise = executorPhone
-      ? (async () => {
-        const recipient = await resolveWhatsAppRecipientId(executorPhone);
-        if (!recipient) throw new Error("captain_private_recipient_unresolved");
-        const result = await sendWhatsAppAtMostOnce(recipient, message, undefined, 30000);
-        if (result?.status !== "sent") throw new Error(`captain_private_confirmation_${result?.status || "failed"}`);
-        audit("notification.order.confirmation_card.private", "order", orderId || null, { recipientLast4: String(executorPhone).slice(-4), deliveryStatus: "sent", financialMutation: false });
-        return result.message || { id: { _serialized: `private-${orderId || Date.now()}` } };
-      })()
-      : deliveryMode === "fallback"
-        ? sendFinalBookingConfirmationViaConfiguredChat(groupId, message)
-        : sendFinalBookingConfirmationDirect(groupId, message);
+    // Owner decision 2026-12-09: the pin confirmation is posted to the official
+    // group instead of being sent privately to the executing captain, so the
+    // whole group sees the same settled booking card.
+    const sendPromise = deliveryMode === "fallback"
+      ? sendFinalBookingConfirmationViaConfiguredChat(groupId, message)
+      : sendFinalBookingConfirmationDirect(groupId, message);
     const sendTimeoutMarker = {};
     const sendTimeoutMs = immediateReaction ? IMMEDIATE_CONFIRMATION_SEND_TIMEOUT_MS : ADMIN_SEND_TIMEOUT_MS;
     const sent = await withTimeoutStrict(sendPromise, sendTimeoutMs, sendTimeoutMarker);
@@ -9153,6 +9132,7 @@ async function sendFinalBookingConfirmation(groupId, details, options = {}) {
       return null;
     }
     if (orderId) db.prepare("UPDATE order_confirmation_deliveries SET status='sent',message_id=?,ack_status=NULL,ack_at=NULL,sent_at=?,updated_at=? WHERE order_id=?").run(sent.id?._serialized || null, now(), now(), orderId);
+    audit("notification.order.confirmation_card.group", "order", orderId || null, { groupId, deliveryStatus: "sent", financialMutation: false });
     if (orderId) void enforceConfirmedOrderDebtRemoval({ orderId, reason: "خصم حصة تسوية طلب", reference: `ORDER-${details?.orderNo || orderId}` }).catch(() => null);
     return sent;
   } catch (error) {
