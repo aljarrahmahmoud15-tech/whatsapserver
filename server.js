@@ -661,6 +661,15 @@ if (!activeAdminToken) {
 }
 app.disable("x-powered-by");
 app.use(compression({ threshold: 1024, level: 1 }));
+app.use((req, res, next) => {
+  const startedNs = process.hrtime.bigint();
+  res.on("finish", () => {
+    const elapsedMs = Number(process.hrtime.bigint() - startedNs) / 1e6;
+    if (elapsedMs > 1500) console.warn(`[Perf] slow request ${req.method} ${req.path} ${elapsedMs.toFixed(0)}ms status=${res.statusCode}`);
+  });
+  next();
+});
+
 const publicStatusCors = cors({
   credentials: false,
   methods: ["GET", "HEAD", "OPTIONS"],
@@ -723,7 +732,7 @@ app.get("/health", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Server-Timing", `app;dur=${publicStatusTimingMs(startedAt)}`);
   // Liveness must remain independent of SQLite, Redis, filesystem scans, and WhatsApp calls.
-  return res.status(200).json({ ok: true, service: "whatsapserver", buildCommit: BUILD_COMMIT, ready: Boolean(isReady), lastBackupAt: backupState.lastDatabaseBackup ? backupState.lastDatabaseBackup.at : null, insufficientBalanceAcceptanceDeletionPaused: !insufficientBalanceAcceptanceDeletionEnabled(), captainRemovalPaused: CAPTAIN_REMOVAL_PAUSED });
+  return res.status(200).json({ ok: true, service: "whatsapserver", eventLoopLagMs, buildCommit: BUILD_COMMIT, ready: Boolean(isReady), lastBackupAt: backupState.lastDatabaseBackup ? backupState.lastDatabaseBackup.at : null, insufficientBalanceAcceptanceDeletionPaused: !insufficientBalanceAcceptanceDeletionEnabled(), captainRemovalPaused: CAPTAIN_REMOVAL_PAUSED });
 });
 app.get("/api/meta/build", (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
@@ -1107,7 +1116,22 @@ function brandedPanelHtml(filePath) {
   brandPanelCache.set(filePath, branded);
   return branded;
 }
+const PANEL_EARLY_HINTS = {
+  "admin-v26.html": ["</fonts/cairo.css>; rel=preload; as=style", "</fonts/cairo-arabic.woff2>; rel=preload; as=font; type=font/woff2; crossorigin", "</api/admin/v27/bootstrap>; rel=preload; as=fetch; crossorigin"],
+  "captain.html": ["</fonts/cairo.css>; rel=preload; as=style", "</fonts/cairo-arabic.woff2>; rel=preload; as=font; type=font/woff2; crossorigin"],
+  "join.html": ["</fonts/cairo.css>; rel=preload; as=style", "</fonts/cairo-arabic.woff2>; rel=preload; as=font; type=font/woff2; crossorigin"],
+  "support.html": ["</fonts/cairo.css>; rel=preload; as=style", "</fonts/cairo-arabic.woff2>; rel=preload; as=font; type=font/woff2; crossorigin"],
+};
+function applyPanelEarlyHints(res, filePath) {
+  const links = PANEL_EARLY_HINTS[path.basename(String(filePath || "")).toLowerCase()];
+  if (!links) return;
+  res.setHeader("Link", links.join(", "));
+  if (typeof res.writeEarlyHints === "function") {
+    try { res.writeEarlyHints({ link: links }); } catch {}
+  }
+}
 function sendPanelFile(res, filePath) {
+  applyPanelEarlyHints(res, filePath);
   const branded = brandedPanelHtml(filePath);
   if (branded === null) return res.sendFile(filePath);
   return res.type("text/html; charset=utf-8").send(branded);
@@ -1157,7 +1181,7 @@ app.use((req, res, next) => {
 app.use(
   express.static(PUBLIC_STATIC_DIR, {
     extensions: ["html"],
-    setHeaders: applyStaticCacheHeaders,
+    setHeaders: (res, filePath) => { applyStaticCacheHeaders(res, filePath); applyPanelEarlyHints(res, filePath); },
     maxAge: 0,
   })
 );
@@ -1168,6 +1192,13 @@ db.pragma("foreign_keys = ON");
 // Keep short-lived HTTP reads from failing during a concurrent WhatsApp write.
 // WAL remains authoritative; this only bounds SQLite lock waiting.
 db.pragma("busy_timeout = 2500");
+// Read-path tuning: keep the hot pages of the 172MB database in memory and let
+// SQLite memory-map reads, so panel and captain queries never wait on disk.
+db.pragma("cache_size = -65536");
+db.pragma("mmap_size = 268435456");
+db.pragma("temp_store = MEMORY");
+db.pragma("synchronous = NORMAL");
+db.pragma("wal_autocheckpoint = 2000");
 // This is a separate, non-authoritative owner-control projection. It never replaces
 // or mutates the production database, WhatsApp auth folders, or group configuration.
 const ownerControlStore = createOwnerControlStore({ dataDir: DATA_DIR });
@@ -1839,6 +1870,10 @@ if (!existingSettlementColumns.includes("charged_user_id")) db.exec("ALTER TABLE
 if (!existingSettlementColumns.includes("approval_reaction_user_id")) db.exec("ALTER TABLE order_settlements ADD COLUMN approval_reaction_user_id INTEGER REFERENCES users(id)");
 if (!existingSettlementColumns.includes("approval_method")) db.exec("ALTER TABLE order_settlements ADD COLUMN approval_method TEXT");
 db.exec("CREATE INDEX IF NOT EXISTS idx_order_settlements_charged_user ON order_settlements(charged_user_id)");
+// Hot panel and settlement reads: newest settlements per status and newest orders per group.
+db.exec("CREATE INDEX IF NOT EXISTS idx_order_settlements_status_applied ON order_settlements(status, applied_at DESC)");
+db.exec("CREATE INDEX IF NOT EXISTS idx_orders_group_created ON orders(group_id, created_at DESC)");
+db.exec("CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC)");
 const existingUserColumns = db.prepare("PRAGMA table_info(users)").all().map((column) => column.name);
 if (!existingUserColumns.includes("registration_name")) db.exec("ALTER TABLE users ADD COLUMN registration_name TEXT");
 if (!existingUserColumns.includes("vehicle_type")) db.exec("ALTER TABLE users ADD COLUMN vehicle_type TEXT");
@@ -5489,6 +5524,69 @@ function storageInventory() {
     largestFiles: files.sort((a, b) => b.bytes - a.bytes).slice(0, 100),
     protectedPaths: ["aljarah.sqlite", "aljarah.sqlite-wal", "aljarah.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
   };
+}
+// Performance: the full data-directory walk used to run synchronously on every
+// bot-status poll, blocking the event loop for seconds while WhatsApp messages
+// waited. It now runs off the loop (fs.promises), single-flight, cached for 60s.
+const STORAGE_INVENTORY_CACHE_MS = 60000;
+let storageInventoryCache = { value: null, at: 0 };
+let storageInventoryInflight = null;
+async function walkStorageDirectory(directory, relative, depth, files, directories) {
+  if (depth > 12) return 0;
+  let entries = [];
+  try { entries = await fs.promises.readdir(directory, { withFileTypes: true }); } catch { return 0; }
+  let totalBytes = 0;
+  for (const entry of entries) {
+    const absolute = path.join(directory, entry.name);
+    const childRelative = relative ? path.join(relative, entry.name) : entry.name;
+    let stat;
+    try { stat = await fs.promises.lstat(absolute); } catch { continue; }
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isDirectory()) {
+      directories.push({ path: childRelative, bytes: 0 });
+      totalBytes += await walkStorageDirectory(absolute, childRelative, depth + 1, files, directories);
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    totalBytes += stat.size;
+    files.push({ path: childRelative, bytes: stat.size, modifiedAt: stat.mtime.toISOString() });
+  }
+  return totalBytes;
+}
+async function computeStorageInventory() {
+  const files = [];
+  const directories = [];
+  const totalBytes = await walkStorageDirectory(DATA_DIR, "", 0, files, directories);
+  const topLevel = new Map();
+  for (const file of files) {
+    const key = file.path.split(path.sep)[0];
+    topLevel.set(key, (topLevel.get(key) || 0) + file.bytes);
+  }
+  let filesystem = null;
+  try {
+    const stat = fs.statfsSync(DATA_DIR);
+    filesystem = { totalBytes: stat.blocks * stat.bsize, freeBytes: stat.bavail * stat.bsize, availableBytes: stat.bfree * stat.bsize };
+  } catch {}
+  return {
+    dataDir: DATA_DIR,
+    totalBytes,
+    fileCount: files.length,
+    directoryCount: directories.length,
+    filesystem,
+    topLevel: [...topLevel.entries()].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => b.bytes - a.bytes),
+    largestFiles: files.sort((a, b) => b.bytes - a.bytes).slice(0, 100),
+    protectedPaths: ["aljarah.sqlite", "aljarah.sqlite-wal", "aljarah.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
+  };
+}
+function storageInventoryAsync() {
+  const nowMs = Date.now();
+  if (storageInventoryCache.value && nowMs - storageInventoryCache.at < STORAGE_INVENTORY_CACHE_MS) return Promise.resolve(storageInventoryCache.value);
+  if (storageInventoryInflight) return storageInventoryInflight;
+  storageInventoryInflight = computeStorageInventory()
+    .then((value) => { storageInventoryCache = { value, at: Date.now() }; return value; })
+    .catch(() => storageInventoryCache.value)
+    .finally(() => { storageInventoryInflight = null; });
+  return storageInventoryInflight;
 }
 function runtimeHealth() {
   const memory = process.memoryUsage();
@@ -16419,9 +16517,9 @@ app.get("/api/admin/v27/bootstrap", requireAdmin, async (req, res) => {
   res.setHeader('X-V27-Bootstrap-Cache', forceFresh ? 'FORCED-FRESH' : 'MISS');
   return res.json(payload);
 });
-app.get("/api/admin/bot/status", requireAdmin, adminReadLimiter, v27AdminReadCache("bot-status", 1000), (req, res) => {
+app.get("/api/admin/bot/status", requireAdmin, adminReadLimiter, v27AdminReadCache("bot-status", 1000), async (req, res) => {
   const health = runtimeHealth();
-  const inventory = storageInventory();
+  const inventory = (await storageInventoryAsync()) || { totalBytes: 0 };
   const botPhone = connectedBotPhone();
   const botPhoneDisplay = displayPhone(botPhone);
   const whatsappLink = isValidJordanPhone(botPhone) ? `https://wa.me/${botPhone}` : null;
@@ -16475,9 +16573,9 @@ app.get("/api/admin/bot/status", requireAdmin, adminReadLimiter, v27AdminReadCac
     checkedAt: new Date().toISOString(),
   });
 });
-app.get("/api/admin/system/storage", requireAdmin, (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  res.json({ success: true, inventory: storageInventory() });
+app.get("/api/admin/system/storage", requireAdmin, async (req, res) => {
+  res.setHeader("Cache-Control", "private, max-age=30, stale-while-revalidate=120");
+  res.json({ success: true, inventory: (await storageInventoryAsync()) || { totalBytes: 0 } });
 });
 app.get("/api/admin/system/settings", requireAdmin, adminReadLimiter, v27AdminReadCache("system-settings", 2000), (req, res) => {
   res.setHeader("Cache-Control", "private, max-age=2, stale-while-revalidate=2");
@@ -24942,7 +25040,25 @@ const httpServer = app.listen(PORT, () => {
   // Keep origin connections alive longer than the CDN/proxy idle window so that
   // page loads and panel API calls reuse one TCP connection instead of paying a
   // new handshake (and a new Oregon round trip) on every request.
-  httpServer.keepAliveTimeout = 65000;
+  // Performance instrumentation: measure real event-loop stalls (the cause of the
+// occasional multi-second health delay) and log any request slower than 1.5s.
+let eventLoopLagMs = 0;
+let eventLoopLagPeakMs = 0;
+(function monitorEventLoopLag() {
+  let lastNs = process.hrtime.bigint();
+  const timer = setInterval(() => {
+    const nowNs = process.hrtime.bigint();
+    const driftMs = Number(nowNs - lastNs) / 1e6 - 1000;
+    lastNs = nowNs;
+    eventLoopLagMs = Math.max(0, Math.round(driftMs));
+    if (eventLoopLagMs > 400) {
+      eventLoopLagPeakMs = Math.max(eventLoopLagPeakMs, eventLoopLagMs);
+      console.warn(`[Perf] event-loop lag ${eventLoopLagMs}ms (peak ${eventLoopLagPeakMs}ms)`);
+    }
+  }, 1000);
+  timer.unref?.();
+})();
+httpServer.keepAliveTimeout = 65000;
   httpServer.headersTimeout = 66000;
   httpServer.requestTimeout = 300000;
   console.log(`[Config] phone=${BOT_PHONE_INTL || BOT_PHONE} data=${DATA_DIR}`);
