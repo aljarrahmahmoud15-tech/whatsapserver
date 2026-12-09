@@ -24392,6 +24392,35 @@ app.post("/api/admin/group/send-captain-welcome-test", requireAdmin, async (req,
   }
 });
 app.post("/api/admin/send-captain-welcome-direct-test", requireAdmin, async (req, res) => {
+app.post("/api/admin/group/send-test-text", requireAdmin, async (req, res) => {
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 10)) return res.status(429).json({ error: "Too many administrative actions; try again later", mutation: "none" });
+  const officialGroupId = configuredRuntimeGroupId();
+  const groupId = String(req.body?.groupId || "").trim();
+  const operationId = String(req.body?.operationId || req.get("X-Idempotency-Key") || "").trim().slice(0, 120);
+  const message = String(req.body?.message || "").trim() || "🧪 رسالة تجريبية من البوت — اختبار إرسال فقط، لا تتضمن أي طلب ولا أي خصم رصيد.\nإدارة إبشر | عزوة الشمال";
+  if (groupId !== officialGroupId || !isConfiguredGroup(groupId) || !isServer2OutboundTargetAllowed(groupId)) return res.status(403).json({ error: "Only the verified official group is allowed", mutation: "none" });
+  if (req.body?.confirm !== true || operationId.length < 16) return res.status(400).json({ error: "Owner confirmation and operation id are required", mutation: "none" });
+  if (message.length > 1500) return res.status(400).json({ error: "Test message is too long", mutation: "none" });
+  if (!client || !isReady) return res.status(503).json({ error: "Bot not ready", mutation: "none" });
+  if (isWhatsAppStorageSendBlocked()) return res.status(503).json({ error: "WhatsApp sending paused بسبب ضغط IndexedDB", code: "WHATSAPP_INDEXEDDB_SEND_PAUSED", mutation: "none", storagePressure: { ...whatsappStoragePressure } });
+  const registration = registerAdminSend({ operationId, chatId: groupId, message });
+  if (!registration.created) return res.status(registration.state.sendState === "pending" ? 202 : 200).json({ ...adminSendResponse(registration.state), mutation: "none", walletChanged: false });
+  try {
+    const result = await sendWhatsAppAtMostOnce(groupId, message, undefined, ADMIN_SEND_TIMEOUT_MS);
+    if (result?.status === "sent") {
+      const completed = completeAdminSend({ operationId, chatId: groupId, message, sent: result.message, confirmationSource: "group_test_text" });
+      audit("message.group_test_text.sent", "chat", groupId, { operationId, messageId: serializedMessageId(result.message), mutation: "none", walletChanged: false });
+      return res.json({ ...adminSendResponse(completed), messageId: serializedMessageId(result.message), body: message, mutation: "none", walletChanged: false });
+    }
+    failAdminSend(operationId, new Error(result?.error || `delivery_${result?.status || "unknown"}`));
+    audit("message.group_test_text.failed", "chat", groupId, { operationId, error: String(result?.error || result?.status || "unknown").slice(0, 240), mutation: "none", walletChanged: false });
+    return res.status(502).json({ success: false, operationId, sendState: result?.status === "uncertain" ? "uncertain" : "failed", error: result?.error || result?.status || "unknown", mutation: "none", walletChanged: false });
+  } catch (error) {
+    failAdminSend(operationId, error);
+    audit("message.group_test_text.failed", "chat", groupId, { operationId, error: String(error?.message || error).slice(0, 240), mutation: "none", walletChanged: false });
+    return res.status(502).json({ success: false, operationId, sendState: "failed", error: String(error?.message || error).slice(0, 240), mutation: "none", walletChanged: false });
+  }
+});
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 10)) return res.status(429).json({ error: "Too many administrative actions; try again later" });
   const phone = phoneWithCountry(String(req.body?.phone || "").trim());
   const chatId = phone ? `${phone}@c.us` : "";
