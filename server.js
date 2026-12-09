@@ -16570,7 +16570,7 @@ app.get("/api/admin/v27/bootstrap", requireAdmin, async (req, res) => {
   res.setHeader('X-V27-Bootstrap-Cache', forceFresh ? 'FORCED-FRESH' : 'MISS');
   return res.json(payload);
 });
-app.get("/api/admin/bot/status", requireAdmin, adminReadLimiter, v27AdminReadCache("bot-status", 1000), async (req, res) => {
+app.get("/api/admin/bot/status", requireAdmin, adminReadLimiter, v27AdminReadCache("bot-status", 5000), async (req, res) => {
   const health = runtimeHealth();
   const inventory = storageInventorySnapshot();
   const botPhone = connectedBotPhone();
