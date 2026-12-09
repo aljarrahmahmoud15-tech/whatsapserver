@@ -727,6 +727,24 @@ app.use("/api", (req, res, next) => {
   }
   next();
 });
+// Performance instrumentation: measure real event-loop stalls (the cause of the
+// occasional multi-second health delay) and log any request slower than 1.5s.
+let eventLoopLagMs = 0;
+let eventLoopLagPeakMs = 0;
+(function monitorEventLoopLag() {
+  let lastNs = process.hrtime.bigint();
+  const timer = setInterval(() => {
+    const nowNs = process.hrtime.bigint();
+    const driftMs = Number(nowNs - lastNs) / 1e6 - 1000;
+    lastNs = nowNs;
+    eventLoopLagMs = Math.max(0, Math.round(driftMs));
+    if (eventLoopLagMs > 400) {
+      eventLoopLagPeakMs = Math.max(eventLoopLagPeakMs, eventLoopLagMs);
+      console.warn(`[Perf] event-loop lag ${eventLoopLagMs}ms (peak ${eventLoopLagPeakMs}ms)`);
+    }
+  }, 1000);
+  timer.unref?.();
+})();
 app.get("/health", (req, res) => {
   const startedAt = process.hrtime.bigint();
   res.setHeader("Cache-Control", "no-store");
@@ -25035,24 +25053,6 @@ function startReadinessMonitor() {
 }
 reconcileConfiguredGroupFromEnvironment();
 
-// Performance instrumentation: measure real event-loop stalls (the cause of the
-// occasional multi-second health delay) and log any request slower than 1.5s.
-let eventLoopLagMs = 0;
-let eventLoopLagPeakMs = 0;
-(function monitorEventLoopLag() {
-  let lastNs = process.hrtime.bigint();
-  const timer = setInterval(() => {
-    const nowNs = process.hrtime.bigint();
-    const driftMs = Number(nowNs - lastNs) / 1e6 - 1000;
-    lastNs = nowNs;
-    eventLoopLagMs = Math.max(0, Math.round(driftMs));
-    if (eventLoopLagMs > 400) {
-      eventLoopLagPeakMs = Math.max(eventLoopLagPeakMs, eventLoopLagMs);
-      console.warn(`[Perf] event-loop lag ${eventLoopLagMs}ms (peak ${eventLoopLagPeakMs}ms)`);
-    }
-  }, 1000);
-  timer.unref?.();
-})();
 const httpServer = app.listen(PORT, () => {
   console.log(`[HTTP] listening on ${PORT}`);
   // Keep origin connections alive longer than the CDN/proxy idle window so that
