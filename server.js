@@ -3514,11 +3514,9 @@ function sendCaptainOperationsCard(to, title, lines) {
 // Keep this fixed in code instead of an environment override so a stale Render variable cannot
 // reintroduce the second number or the old multi-line instructions.
 const CAPTAIN_WALLET_PORTAL_LINK = "https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login";
-// Owner-approved format 2026-12-09: one wallet line plus the approved captain portal link.
-const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
-  "💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256",
-  `🔗 بوابة الكباتن: ${CAPTAIN_WALLET_PORTAL_LINK}`,
-].join("\n");
+// Owner-approved format 2026-12-10: the wallet reply carries one line only — the approved
+// Omar Al-Sharaman Orange Money number. No portal link, no second number.
+const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "عمر الشرمان Orange Money 0775969880";
 const CAPTAIN_WALLET_REPLY_COOLDOWN_MS = 10 * 60 * 1000;
 const CAPTAIN_WALLET_GROUP_REPLY_TTL_MS = 2 * 60 * 1000;
 const captainWalletGroupReplyAt = new Map();

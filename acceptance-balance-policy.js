@@ -41,7 +41,7 @@ function rejectAcceptanceForBalance(db, { groupId, candidateId, captainId, messa
   })();
 }
 
-const WALLET_TOPUP_INSTRUCTIONS = 'Orange Money — عمر الشرمان — 0775200256';
+const WALLET_TOPUP_INSTRUCTIONS = 'عمر الشرمان Orange Money 0775969880';
 
 function insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, walletInstructions = WALLET_TOPUP_INSTRUCTIONS }) {
   if (![balanceCents, requiredCents, minimumBalanceCents].every(Number.isSafeInteger)) throw new TypeError('notice amounts must be integer cents');

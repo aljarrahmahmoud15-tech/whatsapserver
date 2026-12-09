@@ -5,16 +5,11 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync('server.js', 'utf8');
 
-const APPROVED_WALLET_TEXT = [
-  '💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256',
-  '🔗 بوابة الكباتن: https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login',
-].join('\n');
+const APPROVED_WALLET_TEXT = 'عمر الشرمان Orange Money 0775969880';
 
 function walletInstructionsFromSource() {
-  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[/, 'wallet instruction constant exists');
-  assert.match(source, /"💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256",/);
-  assert.match(source, /const CAPTAIN_WALLET_PORTAL_LINK = "https:\/\/alwatan-vip-frankfurt-dvlp\.onrender\.com\/captain\?mode=login";/);
-  assert.match(source, /`🔗 بوابة الكباتن: \$\{CAPTAIN_WALLET_PORTAL_LINK\}`/);
+  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "/, 'wallet instruction constant exists');
+  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "عمر الشرمان Orange Money 0775969880";/);
   return APPROVED_WALLET_TEXT;
 }
 
@@ -61,10 +56,10 @@ test('wallet instructions are fixed to the approved Omar account only', () => {
   const configured = walletInstructionsFromSource();
   assert.equal(configured, APPROVED_WALLET_TEXT);
   assert.equal((configured.match(/Orange Money/g) || []).length, 1);
-  assert.equal(configured.split('\n').length, 2, 'wallet line plus the approved captain portal link');
-  assert.match(configured, /0775200256/);
-  assert.match(configured, /https:\/\/alwatan-vip-frankfurt-dvlp\.onrender\.com\/captain\?mode=login/);
-  assert.doesNotMatch(configured, /0779110123|فادي الجراح/);
+  assert.equal(configured.split('\n').length, 1, 'the wallet reply is a single line');
+  assert.match(configured, /0775969880/);
+  assert.doesNotMatch(configured, /captain\?mode=login/, 'the portal link is not part of the wallet reply');
+  assert.doesNotMatch(configured, /0779110123|0775200256/);
   assert.doesNotMatch(source, /process\.env\.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS/,
     'a stale environment variable must not override the approved single-account reply');
 });

@@ -8,7 +8,7 @@ const sw = fs.readFileSync('./public/captain-sw.js', 'utf8');
 const server = fs.readFileSync('./server.js', 'utf8');
 const packageJson = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
 
-assert.equal(manifest.short_name, 'V27');
+assert.equal(manifest.short_name, 'وصلني الآن');
 assert.equal(manifest.start_url, '/captain?mode=login');
 assert.equal(manifest.display, 'standalone');
 assert.match(captain, /rel="manifest" href="\/captain-manifest\.json"/);
