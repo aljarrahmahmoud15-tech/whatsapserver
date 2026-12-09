@@ -41,6 +41,9 @@ assert.match(snapshotCode, /reason: "forced_snapshot_deadline" \}\), 6000/, 'a f
 assert.match(snapshotCode, /if \(forceRefresh && \(!result \|\| !result\.ok\) && allowDegraded\)/, 'the live chat fallback is limited to the bounded post-ready window');
 assert.match(snapshotCode, /withTimeout\(clientAtStart\.getChatById\(groupId\), 5000, null\)/, 'the live chat fallback is itself time-bounded');
 assert.match(snapshotCode, /liveSnapshot\.freshness = "live_chat_model"/, 'the live chat fallback is labelled so diagnostics stay honest');
+assert.match(snapshotCode, /const networkCold = Date\.now\(\) - lastNetworkGroupSnapshotAt > 5 \* 60 \* 1000/, 'the live model only competes while the network path is cold');
+assert.match(snapshotCode, /const allowLiveModel = allowDegraded && networkCold/, 'the live model race is doubly gated');
+assert.match(snapshotCode, /if \(result\.snapshot\.freshness === "network_refreshed"\) lastNetworkGroupSnapshotAt = Date\.now\(\)/, 'successful network refreshes are remembered');
 assert.doesNotMatch(snapshotCode, /if \(!chat \|\| !chat\.groupMetadata\) return \{ ok: false, reason: "group_chat_metadata_unavailable"[\s\S]{0,200}queryAndUpdateGroupMetadataById/, 'the cold-chat guard no longer runs before the metadata query');
 
 const membershipStart = server.indexOf('async function getCaptainOfficialGroupMembership(');

@@ -6567,6 +6567,11 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
   // mandatory.
   const readyAtMs = Date.parse(String(lastReadyAt || ""));
   const allowDegraded = forceRefresh && Number.isFinite(readyAtMs) && Date.now() - readyAtMs < 15 * 60 * 1000;
+  // Only race the live chat model while the network path is cold (no real
+  // refresh in the last five minutes); once warm, the network refresh gates
+  // membership as before.
+  const networkCold = Date.now() - lastNetworkGroupSnapshotAt > 5 * 60 * 1000;
+  const allowLiveModel = allowDegraded && networkCold;
   const flight = createGroupSnapshotFlight(key, () => pageAtStart.evaluate(async (requestedId, requireFresh, allowDegraded) => {
     const compactError = (error) => String(error?.message || error || "unknown").slice(0, 180);
     const withStageTimeout = async (stage, timeoutMs, operation) => {
@@ -6706,8 +6711,31 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
     const handle = setTimeout(() => resolve({ ok: false, reason: "forced_snapshot_deadline" }), 6000);
     if (handle && typeof handle.unref === "function") handle.unref();
   });
-  const result = forceRefresh ? await Promise.race([flight.timed, forcedDeadline]) : await flight.timed;
+  const liveModelResult = allowLiveModel
+    ? withTimeout(clientAtStart.getChatById(groupId), 4000, null)
+      .then((liveChat) => {
+        const liveSnapshot = snapshotFromGroupChat(groupId, liveChat);
+        return liveSnapshot ? { ok: true, snapshot: liveSnapshot, liveModel: true } : { ok: false, reason: "live_model_unavailable" };
+      })
+      .catch(() => ({ ok: false, reason: "live_model_failed" }))
+    : Promise.resolve({ ok: false, reason: "live_model_disabled" });
+  const result = forceRefresh ? await Promise.race([flight.timed, forcedDeadline, liveModelResult]) : await flight.timed;
   if (generationAtStart !== connectionGeneration || client !== clientAtStart) return null;
+  if (forceRefresh && result && result.ok && result.liveModel && result.snapshot) {
+    result.snapshot.freshness = "live_chat_model";
+    lastGroupHydrationDiagnostic = {
+      status: "ready",
+      at: now(),
+      reason: null,
+      stage: null,
+      detail: "live_chat_model",
+      participantCount: result.snapshot.participants.length,
+      participantSource: "chat",
+    };
+    updateOfficialGroupAdminSnapshot(groupId, result.snapshot);
+    console.warn(`[WhatsApp][GroupHydration] using live chat model: participants=${result.snapshot.participants.length}`);
+    return result.snapshot;
+  }
   // During the bounded post-ready window, a stalled network refresh must not
   // block captain login: use the live chat model (kept current by group events)
   // while the page flight keeps warming the metadata in the background.
@@ -6762,12 +6790,13 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
     console.warn(`[WhatsApp][GroupHydration] failed: ${lastGroupHydrationDiagnostic.reason} stage=${lastGroupHydrationDiagnostic.stage || "unknown"} detail=${lastGroupHydrationDiagnostic.detail}`);
     return null;
   }
+  if (result.snapshot.freshness === "network_refreshed") lastNetworkGroupSnapshotAt = Date.now();
   lastGroupHydrationDiagnostic = {
     status: "ready",
     at: now(),
     reason: null,
     stage: null,
-    detail: null,
+    detail: result.snapshot.freshness === "live_chat_model" ? "live_chat_model" : null,
     participantCount: result.snapshot.participants.length,
     participantSource: result.snapshot.participantSource || null,
   };
@@ -9296,6 +9325,7 @@ let officialGroupSnapshotGeneration = null;
 let lastOfficialGroupMessageTelemetry = null;
 let lastIgnoredGroupEventGroupId = null;
 let lastIgnoredGroupMessageTelemetry = null;
+let lastNetworkGroupSnapshotAt = 0;
 let lastGroupHydrationDiagnostic = {
   status: "unknown",
   at: null,
