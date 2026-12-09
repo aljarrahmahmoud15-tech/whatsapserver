@@ -7,7 +7,7 @@ services:
     runtime: docker
     plan: 1c-2g
     region: frankfurt
-    branch: alwatan-vip
+    branch: waslni-now
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
