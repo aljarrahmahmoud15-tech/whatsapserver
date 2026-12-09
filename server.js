@@ -6560,16 +6560,12 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
     }
   }
   const key = `${generationAtStart}:${groupId}:${forceRefresh ? "fresh" : "cached"}`;
-  // Right after pairing the WhatsApp sync window can stall group metadata
-  // queries for a few minutes even though the local chat model is live and
-  // updated by group events. Allow that live model only inside a bounded
-  // window after the client became ready; afterwards a network refresh is
-  // mandatory.
-  const readyAtMs = Date.parse(String(lastReadyAt || ""));
-  const allowDegraded = forceRefresh && Number.isFinite(readyAtMs) && Date.now() - readyAtMs < 15 * 60 * 1000;
-  // Only race the live chat model while the network path is cold (no real
-  // refresh in the last five minutes); once warm, the network refresh gates
-  // membership as before.
+  // WhatsApp group metadata queries can stall on this host even though the
+  // local chat model is live and kept current by group events. A forced read
+  // may therefore use that live model, but only while the network path is
+  // cold; a successful network refresh always takes precedence for five
+  // minutes.
+  const allowDegraded = forceRefresh;
   const networkCold = Date.now() - lastNetworkGroupSnapshotAt > 5 * 60 * 1000;
   const allowLiveModel = allowDegraded && networkCold;
   const flight = createGroupSnapshotFlight(key, () => pageAtStart.evaluate(async (requestedId, requireFresh, allowDegraded) => {

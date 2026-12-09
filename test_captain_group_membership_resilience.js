@@ -34,7 +34,7 @@ assert.match(server, /readGroupSnapshot\(groupId, \{ forceRefresh: true \}\)\.th
 assert.match(server, /\[WhatsApp\]\[GroupWarmup\] ready participants=/, 'the warm-up result is logged');
 assert.match(server, /warmOfficialGroupSnapshot\(generation\);/, 'the ready handler starts the group warm-up');
 
-assert.match(snapshotCode, /allowDegraded = forceRefresh && Number\.isFinite\(readyAtMs\) && Date\.now\(\) - readyAtMs < 15 \* 60 \* 1000/, 'the live chat model is only allowed inside a bounded post-ready window');
+assert.match(snapshotCode, /const allowDegraded = forceRefresh;/, 'forced reads may use the live chat model');
 assert.match(snapshotCode, /freshness: metadataRefreshed \? "network_refreshed" : "live_chat_model"/, 'each snapshot records whether it was network-refreshed');
 assert.match(snapshotCode, /queryAndUpdateGroupMetadataById\(\{ id: requestedId \}\)/, 'metadata is queried by id even when the chat model is cold');
 assert.match(snapshotCode, /reason: "forced_snapshot_deadline" \}\), 6000/, 'a forced snapshot is bounded on the Node side so a throttled page timer cannot stall login');
