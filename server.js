@@ -6702,8 +6702,34 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
       return { ok: false, reason: "group_snapshot_evaluation_failed", detail: compactError(error) };
     }
   }, groupId, forceRefresh, allowDegraded));
-  const result = await flight.timed;
+  const forcedDeadline = new Promise((resolve) => {
+    const handle = setTimeout(() => resolve({ ok: false, reason: "forced_snapshot_deadline" }), 6000);
+    if (handle && typeof handle.unref === "function") handle.unref();
+  });
+  const result = forceRefresh ? await Promise.race([flight.timed, forcedDeadline]) : await flight.timed;
   if (generationAtStart !== connectionGeneration || client !== clientAtStart) return null;
+  // During the bounded post-ready window, a stalled network refresh must not
+  // block captain login: use the live chat model (kept current by group events)
+  // while the page flight keeps warming the metadata in the background.
+  if (forceRefresh && (!result || !result.ok) && allowDegraded) {
+    const liveChat = await withTimeout(clientAtStart.getChatById(groupId), 5000, null);
+    const liveSnapshot = snapshotFromGroupChat(groupId, liveChat);
+    if (liveSnapshot) {
+      liveSnapshot.freshness = "live_chat_model";
+      lastGroupHydrationDiagnostic = {
+        status: "ready",
+        at: now(),
+        reason: null,
+        stage: null,
+        detail: "live_chat_model",
+        participantCount: liveSnapshot.participants.length,
+        participantSource: "chat",
+      };
+      updateOfficialGroupAdminSnapshot(groupId, liveSnapshot);
+      console.warn(`[WhatsApp][GroupHydration] using live chat model: ${boundedDiagnosticText(result?.reason || "unknown", 120)} participants=${liveSnapshot.participants.length}`);
+      return liveSnapshot;
+    }
+  }
   if (!result?.ok || !result.snapshot) {
     if (forceRefresh) {
       lastGroupHydrationDiagnostic = {
@@ -6819,8 +6845,12 @@ function warmOfficialGroupSnapshot(generation = connectionGeneration) {
       if (groupSnapshotWarmupDoneGeneration === generation) return;
       void readGroupSnapshot(groupId, { forceRefresh: true }).then((snapshot) => {
         if (!snapshot || !Array.isArray(snapshot.participants) || !snapshot.participants.length) return;
+        if (snapshot.freshness !== "network_refreshed") {
+          console.log(`[WhatsApp][GroupWarmup] degraded participants=${snapshot.participants.length} freshness=${snapshot.freshness || "unknown"} (retrying)`);
+          return;
+        }
         groupSnapshotWarmupDoneGeneration = generation;
-        console.log(`[WhatsApp][GroupWarmup] ready participants=${snapshot.participants.length} freshness=${snapshot.freshness || "unknown"}`);
+        console.log(`[WhatsApp][GroupWarmup] ready participants=${snapshot.participants.length} freshness=network_refreshed`);
       }).catch(() => {});
     }, delay).unref();
   }
