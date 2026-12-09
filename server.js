@@ -16899,6 +16899,30 @@ app.get("/api/admin/group/link-state", requireAdmin, async (req, res) => {
     generatedAt: now(),
   });
 });
+// Read-only lookup used when the official group changes: the owner supplies the new invite
+// link and the operator needs its real group id for WHATSAPP_GROUP_ID. Nothing is mutated.
+app.get("/api/admin/group/resolve-invite", requireAdmin, async (req, res) => {
+  const raw = String(req.query.code || req.query.inviteUrl || "").trim();
+  const code = raw.includes("/") ? raw.split("/").filter(Boolean).pop().split("?")[0] : raw;
+  if (!code) return res.status(400).json({ success: false, error: "invite code required" });
+  if (!client || !isReady) return res.status(503).json({ success: false, error: "Bot not ready" });
+  try {
+    const info = await withTimeout(client.getInviteInfo(code), 20000, null);
+    if (!info) return res.status(502).json({ success: false, error: "invite_lookup_failed" });
+    const groupId = String(info.id?._serialized || info.id || "").trim();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.json({
+      success: true,
+      mutation: "none",
+      groupId,
+      subject: info.subject || null,
+      size: info.size ?? null,
+      matchesConfigured: Boolean(WHATSAPP_GROUP_ID && groupId === WHATSAPP_GROUP_ID),
+    });
+  } catch (error) {
+    return res.status(502).json({ success: false, error: boundedDiagnosticText(error?.message || error, 200) });
+  }
+});
 app.patch("/api/admin/group/invite-link", requireOwnerAdmin, async (req, res) => {
   const inviteUrl = normalizeOfficialGroupInviteUrl(req.body?.inviteUrl || req.body?.groupInviteUrl);
   if (!inviteUrl) return res.status(400).json({ success: false, error: "A valid https://chat.whatsapp.com invite URL is required" });
@@ -17328,6 +17352,29 @@ app.get("/pair.png", async (req, res) => {
     res.status(500).end();
   }
 });
+// On a profile that has never been paired, WhatsApp Web 2.3000.x renders the pairing code
+// only on its canvas and never hands the library a QR string, so /pair used to sit on
+// "جاري تجهيز رمز الربط" forever. This endpoint returns the live canvas crop instead, so the
+// owner sees the scannable code as soon as WhatsApp draws it.
+app.get("/pair-live.png", async (req, res) => {
+  if (String(req.query.key || "") !== PAIR_PAGE_KEY) return res.status(401).end();
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  try {
+    const capture = await captureLiveWhatsAppQrPng({ force: req.query.force === "1" });
+    if (!capture.ok || !liveQrPngLooksValid(capture.png)) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      return res.status(409).json({ success: false, reason: capture.reason || "unknown", state: whatsappState, ready: Boolean(isReady) });
+    }
+    res.setHeader("Content-Type", "image/png");
+    return res.end(capture.png);
+  } catch (error) {
+    console.error("[WhatsApp][QrLive] pair capture failed:", boundedDiagnosticText(error?.message || error, 160));
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    return res.status(500).json({ success: false, error: "live_qr_capture_failed" });
+  }
+});
 app.get("/pair", (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   res.setHeader("Referrer-Policy", "no-referrer");
@@ -17337,7 +17384,7 @@ app.get("/pair", (req, res) => {
     return res.send(`<html dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font-family:system-ui;background:#09111f;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0"><main style="text-align:center;background:#14243a;padding:28px;border-radius:18px"><h2>البوت متصل</h2><p style="font-size:22px">${phone}</p><p style="color:#9fd6a0">لا حاجة لرمز الربط الآن</p></main></body></html>`);
   }
   if (!qrCodeData) {
-    return res.send('<html dir="rtl"><meta charset="utf-8"><meta http-equiv="refresh" content="3"><body style="font-family:system-ui;background:#09111f;color:#fff;text-align:center;padding:50px"><h2>جاري تجهيز رمز الربط…</h2><p>تُعاد المحاولة تلقائيًا</p></body></html>');
+    return res.send(`<html dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><body style="font-family:system-ui;background:#09111f;color:#fff;text-align:center;margin:0;padding:16px"><main style="display:inline-block;background:#14243a;padding:18px;border-radius:18px;max-width:460px"><h2 style="margin:6px 0">امسح رمز الربط</h2><p style="margin:4px 0;color:#8fb3d9">رقم البوت ${phone}</p><img id="liveQr" alt="رمز الربط الحي" src="/pair-live.png?key=${encodeURIComponent(PAIR_PAGE_KEY)}&force=1&t=${Date.now()}" style="width:min(88vw,340px);background:#fff;padding:10px;border-radius:12px"><p id="liveNote" style="color:#9fd6a0;margin:6px 0">جارٍ عرض نافذة الاقتران مباشرة…</p><p style="color:#8fb3d9;margin:4px 0">واتساب ← الأجهزة المرتبطة ← ربط جهاز ← امسح</p><p style="color:#8fb3d9;font-size:13px;margin:4px 0">هذه لقطة حيّة لنافذة اقتران واتساب، وتتحدث تلقائيًا حتى تُمسح.</p></main><script>(function(){var base="/pair-live.png?key=${encodeURIComponent(PAIR_PAGE_KEY)}";var img=document.getElementById("liveQr");var note=document.getElementById("liveNote");var attempts=0;function tick(){img.src=base+"&t="+Date.now();}img.onload=function(){attempts=0;note.textContent="الرمز جاهز الآن؛ امسحه من واتساب ← الأجهزة المرتبطة.";setTimeout(tick,1500);};img.onerror=function(){attempts+=1;note.textContent=attempts<20?"جارٍ رسم نافذة الاقتران داخل واتساب…":"الخدمة لا تزال تُجهّز جلسة واتساب؛ تُعاد المحاولة تلقائيًا.";setTimeout(tick,2000);};setTimeout(function(){location.reload();},60000);})();</script></body></html>`);
   }
   res.send(`<html dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><body style="font-family:system-ui;background:#09111f;color:#fff;text-align:center;margin:0;padding:16px"><main style="display:inline-block;background:#14243a;padding:18px;border-radius:18px;max-width:460px"><h2 style="margin:6px 0">امسح رمز الربط</h2><p style="margin:4px 0;color:#8fb3d9">رقم البوت ${phone}</p><img id="pairQr" alt="رمز الربط" src="/pair.png?key=${encodeURIComponent(PAIR_PAGE_KEY)}&t=${Date.now()}" style="width:min(88vw,340px);background:#fff;padding:10px;border-radius:12px"><p style="color:#9fd6a0;margin:6px 0">يتجدد تلقائيًا كل 4 ثوانٍ</p><p style="color:#8fb3d9;margin:4px 0">واتساب ← الأجهزة المرتبطة ← ربط جهاز ← امسح</p></main><script>(function(){var base="/pair.png?key=${encodeURIComponent(PAIR_PAGE_KEY)}";var img=document.getElementById("pairQr");function tick(){img.src=base+"&t="+Date.now();}img.onerror=function(){img.style.opacity=.3;};img.onload=function(){img.style.opacity=1;};setInterval(tick,4000);setTimeout(function(){location.reload();},30000);})();</script></body></html>`);
 });
