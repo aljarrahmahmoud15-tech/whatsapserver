@@ -315,7 +315,7 @@ test('private notice truthfully distinguishes confirmed deletion from failed del
   assert.match(deleted, /1\.24/);
   assert.match(deleted, /تم حذف رسالة/);
   assert.match(deleted, /لم تُخصم منك عمولة/);
-  assert.match(deleted, /عمر الشرمان Orange Money 0775969880/);
+  assert.match(deleted, /للشحن عبر المحفظة: https:\/\/alwatan-vip-frankfurt-dvlp\.onrender\.com\/captain\?mode=login\nOrange Money 0775200256\n🌹عمر الشرمان 🌹/);
   assert.match(deleted, /للشحن عبر المحفظة/);
 
   const failed = insufficientAcceptanceNotice({
@@ -332,7 +332,7 @@ test('private notice truthfully distinguishes confirmed deletion from failed del
   assert.match(failed, /لم يتأكد حذف رسالة/);
   assert.doesNotMatch(failed, /تم حذف رسالة «تم» الخاصة بهذا الطلب فقط/);
   assert.match(failed, /الطلب يبقى متاحًا لكابتن آخر/);
-  assert.match(failed, /عمر الشرمان Orange Money 0775969880/);
+  assert.match(failed, /captain\?mode=login\nOrange Money 0775200256\n🌹عمر الشرمان 🌹$/);
 });
 
 console.log('acceptance balance policy: durable rejection, pending release, source/final protection, reserve threshold, and truthful private notice verified');

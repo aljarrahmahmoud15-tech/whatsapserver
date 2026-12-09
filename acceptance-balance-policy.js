@@ -41,7 +41,12 @@ function rejectAcceptanceForBalance(db, { groupId, candidateId, captainId, messa
   })();
 }
 
-const WALLET_TOPUP_INSTRUCTIONS = 'عمر الشرمان Orange Money 0775969880';
+// Owner-approved format 2026-12-10 (final): captain link, Orange Money number, account name.
+const WALLET_TOPUP_INSTRUCTIONS = [
+  'https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login',
+  'Orange Money 0775200256',
+  '🌹عمر الشرمان 🌹',
+].join('\n');
 
 function insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, walletInstructions = WALLET_TOPUP_INSTRUCTIONS }) {
   if (![balanceCents, requiredCents, minimumBalanceCents].every(Number.isSafeInteger)) throw new TypeError('notice amounts must be integer cents');

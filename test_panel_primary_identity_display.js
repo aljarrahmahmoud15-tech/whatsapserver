@@ -29,8 +29,5 @@ assert.doesNotMatch(index, /function localPhone\(/);
 const server = fs.readFileSync('server.js', 'utf8');
 assert.match(server, /const BOT_PHONE = process\.env\.BOT_PHONE\?\.trim\(\) \|\| ""/);
 assert.match(server, /const BOT_PHONE_INTL = process\.env\.BOT_PHONE_INTL\?\.trim\(\) \|\| ""/);
-// The approved wallet line is the only place the wallet number may appear; it is a
-// payment account, not a bot identity, so it is stripped before the identity check.
-const serverWithoutWallet = server.replace(/const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "[^"]*";/g, '');
-assert.doesNotMatch(serverWithoutWallet, retired);
+assert.doesNotMatch(server, retired);
 console.log('panel primary bot identity is dynamic and zero-hardcoded verified');

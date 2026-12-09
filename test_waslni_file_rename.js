@@ -61,6 +61,6 @@ test('the approved captain portal link points at the live Frankfurt host', () =>
 
 test('the captain top-up card shows only the approved wallet', () => {
   const captain = fs.readFileSync('public/captain.html', 'utf8');
-  assert.match(captain, /عمر الشرمان — <b dir="ltr">0775969880<\/b>/);
+  assert.match(captain, /عمر الشرمان — <b dir="ltr">0775200256<\/b>/);
   assert.doesNotMatch(captain, /FADI137137/);
 });
