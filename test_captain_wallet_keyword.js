@@ -5,10 +5,17 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync('server.js', 'utf8');
 
+const APPROVED_WALLET_TEXT = [
+  '💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256',
+  '🔗 بوابة الكباتن: https://alwatan-vip.onrender.com/captain?mode=login',
+].join('\n');
+
 function walletInstructionsFromSource() {
-  const match = source.match(/const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "([^"]+)";/);
-  assert.ok(match, 'wallet instruction constant exists');
-  return match[1];
+  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[/, 'wallet instruction constant exists');
+  assert.match(source, /"💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256",/);
+  assert.match(source, /const CAPTAIN_WALLET_PORTAL_LINK = "https:\/\/alwatan-vip\.onrender\.com\/captain\?mode=login";/);
+  assert.match(source, /`🔗 بوابة الكباتن: \$\{CAPTAIN_WALLET_PORTAL_LINK\}`/);
+  return APPROVED_WALLET_TEXT;
 }
 
 async function runGroupInstruction({ groupId, instructions }) {
@@ -52,9 +59,11 @@ async function runGroupInstruction({ groupId, instructions }) {
 
 test('wallet instructions are fixed to the approved Omar account only', () => {
   const configured = walletInstructionsFromSource();
-  assert.equal(configured, 'Orange Money — عمر الشرمان — 0775200256');
+  assert.equal(configured, APPROVED_WALLET_TEXT);
   assert.equal((configured.match(/Orange Money/g) || []).length, 1);
-  assert.equal(configured.split('\n').length, 1);
+  assert.equal(configured.split('\n').length, 2, 'wallet line plus the approved captain portal link');
+  assert.match(configured, /0775200256/);
+  assert.match(configured, /https:\/\/alwatan-vip\.onrender\.com\/captain\?mode=login/);
   assert.doesNotMatch(configured, /0779110123|فادي الجراح/);
   assert.doesNotMatch(source, /process\.env\.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS/,
     'a stale environment variable must not override the approved single-account reply');
@@ -67,7 +76,7 @@ test('captain wallet keyword sends configured instructions only to the approved 
   assert.equal(allowed.result.status, 'sent');
   assert.equal(allowed.sentMessages.length, 1);
   assert.equal(allowed.sentMessages[0].to, 'approved-group@g.us');
-  assert.equal(allowed.sentMessages[0].text, 'Orange Money — عمر الشرمان — 0775200256');
+  assert.equal(allowed.sentMessages[0].text, APPROVED_WALLET_TEXT);
   assert.equal((allowed.sentMessages[0].text.match(/Orange Money/g) || []).length, 1);
   assert.equal(allowed.sqlStatements.every((sql) => /notifications/i.test(sql)), true);
   assert.equal(allowed.sqlStatements.some((sql) => /UPDATE\s+users\s+SET\s+wallet_cents|INSERT\s+INTO\s+wallet_ledger/i.test(sql)), false);
@@ -83,7 +92,7 @@ test('captain wallet keyword sends configured instructions only to the approved 
 test('wallet trigger wiring remains captain-only and uses the official-group sender', () => {
   assert.match(source, /const captain = findActiveRegisteredUser\(phone\);/);
   assert.match(source, /if \(captain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/\.test\(normalized\)\)/);
-  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null \}\)/);
+  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null, senderPhone = null, captainName = null \}\)/);
   assert.match(source, /const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget\(groupId\);/);
   assert.match(source, /if \(officialGroupTarget && groupCaptain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/\.test\(normalizedGroupBody\)/);
   assert.match(source, /await sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId:/);
@@ -103,7 +112,7 @@ test('wallet trigger wiring remains captain-only and uses the official-group sen
 test('wallet keyword is captain-only and does not mutate wallet or group state', () => {
   assert.match(source, /const captain = findActiveRegisteredUser\(phone\);/);
   assert.match(source, /if \(captain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/.test\(normalized\)\)/);
-  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null \}\)/);
+  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null, senderPhone = null, captainName = null \}\)/);
   assert.match(source, /const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget\(groupId\);/);
   assert.match(source, /if \(officialGroupTarget && groupCaptain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/.test\(normalizedGroupBody\)/);
   assert.match(source, /group\.captain\.wallet\.topup_instructions/);

@@ -3362,7 +3362,27 @@ function sendCaptainOperationsCard(to, title, lines) {
 // Owner decision 2026-12-05: the captain wallet keyword must return one approved account only.
 // Keep this fixed in code instead of an environment override so a stale Render variable cannot
 // reintroduce the second number or the old multi-line instructions.
-const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = "Orange Money — عمر الشرمان — 0775200256";
+const CAPTAIN_WALLET_PORTAL_LINK = "https://alwatan-vip.onrender.com/captain?mode=login";
+// Owner-approved format 2026-12-09: one wallet line plus the approved captain portal link.
+const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
+  "💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256",
+  `🔗 بوابة الكباتن: ${CAPTAIN_WALLET_PORTAL_LINK}`,
+].join("\n");
+const CAPTAIN_WALLET_REPLY_COOLDOWN_MS = 10 * 60 * 1000;
+const CAPTAIN_WALLET_GROUP_REPLY_TTL_MS = 2 * 60 * 1000;
+const captainWalletGroupReplyAt = new Map();
+function captainWalletGroupReplyAllowed(phone) {
+  const key = phoneWithCountry(phone);
+  if (!key) return false;
+  const last = Number(captainWalletGroupReplyAt.get(key) || 0);
+  if (Date.now() - last < CAPTAIN_WALLET_REPLY_COOLDOWN_MS) return false;
+  captainWalletGroupReplyAt.set(key, Date.now());
+  if (captainWalletGroupReplyAt.size > 500) {
+    const cutoff = Date.now() - CAPTAIN_WALLET_REPLY_COOLDOWN_MS;
+    for (const [entry, at] of captainWalletGroupReplyAt) if (at < cutoff) captainWalletGroupReplyAt.delete(entry);
+  }
+  return true;
+}
 const captainWalletInstructionInFlight = new Set();
 async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = null }) {
   const recipientPhone = phoneWithCountry(phone);
@@ -3417,7 +3437,7 @@ async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = nul
   });
   return { status: deliveryStatus, notificationId, messageId };
 }
-async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId = null }) {
+async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId = null, senderPhone = null, captainName = null }) {
   const targetGroup = String(groupId || "").trim();
   if (!isOfficialGroupTarget(targetGroup)) return { status: "blocked", reason: "official_group_required" };
   const sourceKey = String(sourceMessageId || `${targetGroup}-${Date.now()}`).trim();
@@ -3448,6 +3468,16 @@ async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageI
       if (result.status === "sent" || result.status === "uncertain") {
         deliveryStatus = result.status === "uncertain" ? "uncertain" : "sent";
         messageId = result.message?.id?._serialized || null;
+        // Keep the group quiet: the bot removes only its own reply after two minutes.
+        const sentMessage = result.message;
+        if (sentMessage && typeof sentMessage.delete === "function") {
+          const timer = setTimeout(() => {
+            Promise.resolve(sentMessage.delete(true)).catch((error) => {
+              audit("group.captain.wallet.topup_instructions.auto_delete_failed", "group", targetGroup, { error: String(error?.message || error).slice(0, 180), financialMutation: false, groupMutation: false });
+            });
+          }, CAPTAIN_WALLET_GROUP_REPLY_TTL_MS);
+          timer.unref?.();
+        }
       }
     } else deliveryError = "whatsapp_not_ready";
   } catch (error) {
@@ -12217,7 +12247,10 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
   const groupCaptain = typeof findActiveRegisteredUser === "function" ? findActiveRegisteredUser(senderPhone) : null;
   const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget(groupId);
   if (officialGroupTarget && groupCaptain && /^(محفظة|محفظه|شحن محفظة|شحن محفظه)$/.test(normalizedGroupBody)) {
-    await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null });
+    const isAdminSender = typeof isOfficialGroupAdminPhone === "function" && isOfficialGroupAdminPhone(senderPhone);
+    if (!isAdminSender && captainWalletGroupReplyAllowed(senderPhone)) {
+      await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null, senderPhone, captainName: groupCaptain.name || null });
+    }
     return;
   }
   if (!policy.processOrders) {
