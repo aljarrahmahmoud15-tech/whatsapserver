@@ -6746,6 +6746,11 @@ async function resolveOfficialGroupLidPhones(lids) {
       try { persistWhatsappIdentity(lid, phone, "official_group_membership"); } catch (_) {}
     }
   };
+  if (pending.size) {
+    try {
+      applyMappings(await resolveWhatsappLidsFromConfiguredGroup([...pending], { hydrateGroup: false }));
+    } catch (_) {}
+  }
   if (pending.size && typeof client?.getContactLidAndPhone === "function") {
     const queue = [...pending];
     for (let offset = 0; offset < queue.length; offset += 25) {
@@ -6758,17 +6763,13 @@ async function resolveOfficialGroupLidPhones(lids) {
   }
   if (pending.size) {
     try {
-      applyMappings(await resolveWhatsappLidsFromConfiguredGroup([...pending], { hydrateGroup: false }));
-    } catch (_) {}
-  }
-  if (pending.size) {
-    try {
       applyMappings(await resolveWhatsappLidsDirectFromPage([...pending]));
     } catch (_) {}
   }
   return phoneByLid;
 }
 async function loadOfficialGroupMemberPhones() {
+  const startedAt = Date.now();
   const groupId = configuredRuntimeGroupId();
   const generation = connectionGeneration;
   const epoch = captainGroupMembershipEpoch;
@@ -6801,6 +6802,7 @@ async function loadOfficialGroupMemberPhones() {
     }
     if (generation !== connectionGeneration || epoch !== captainGroupMembershipEpoch || groupId !== configuredRuntimeGroupId()) return { status: "unavailable" };
     const ready = { status: "ready", groupId, generation, checkedAt: Date.now(), memberPhones, unresolvedLids };
+    console.log(`[CaptainMembership] ready participants=${snapshot.participants.length} lids=${lids.length} resolved=${phoneByLid.size} unresolved=${unresolvedLids} durationMs=${Date.now() - startedAt}`);
     captainGroupMembershipCache = ready;
     return ready;
   })();
