@@ -35,8 +35,15 @@ test('database export uses a consistent vacuum snapshot', () => {
 test('import writes session or database and restarts after a database swap', () => {
   assert.match(source, /app\.post\("\/api\/admin\/migrate\/import", requireMigration/);
   assert.match(source, /execFileSync\("tar", \["-xzf", tempPath, "-C", AUTH_PATH\]/);
-  assert.match(source, /fs\.copyFileSync\(tempPath, target\);/);
+  assert.match(source, /zlib\.createGunzip\(\), fs\.createWriteStream\(staging\)/);
+  assert.match(source, /if \(header\.toString\("utf8"\) !== "SQLite format 3\\u0000"\) \{/);
+  assert.match(source, /fs\.renameSync\(staging, target\);/);
   assert.match(source, /setTimeout\(\(\) => process\.exit\(0\), 1500\)\.unref\(\);/);
+});
+
+test('boot refuses a non-SQLite database unless the reset flag is explicit', () => {
+  assert.match(source, /MIGRATION_ALLOW_DB_RESET/);
+  assert.match(source, /quarantined invalid database as/);
 });
 
 test('environment export never leaks Render platform variables', () => {

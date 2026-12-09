@@ -1218,6 +1218,33 @@ app.use(
   })
 );
 
+// Migration safety net: a half-transferred or non-SQLite file would otherwise crash
+// every boot attempt and make the instance unreachable for a corrected import.
+// With MIGRATION_ALLOW_DB_RESET=1 the invalid file is quarantined (never deleted)
+// and a fresh database is created so the standby can accept the real snapshot.
+(function guardCorruptDatabaseFile() {
+  const databasePath = path.join(DATA_DIR, "aljarah.sqlite");
+  const sqliteHeader = "SQLite format 3\u0000";
+  try {
+    if (!fs.existsSync(databasePath)) return;
+    if (fs.statSync(databasePath).size < 100) return;
+    const fd = fs.openSync(databasePath, "r");
+    const header = Buffer.alloc(16);
+    fs.readSync(fd, header, 0, 16, 0);
+    fs.closeSync(fd);
+    if (header.toString("utf8") === sqliteHeader) return;
+    if (String(process.env.MIGRATION_ALLOW_DB_RESET || "") !== "1") {
+      console.error("[Migrate] aljarah.sqlite is not a SQLite database; refusing to boot with it (set MIGRATION_ALLOW_DB_RESET=1 to quarantine and rebuild)");
+      process.exit(1);
+    }
+    const quarantinePath = `${databasePath}.corrupt-${Date.now()}`;
+    fs.renameSync(databasePath, quarantinePath);
+    for (const suffix of ["-wal", "-shm"]) fs.rmSync(databasePath + suffix, { force: true });
+    console.warn(`[Migrate] quarantined invalid database as ${quarantinePath}; starting with a fresh database`);
+  } catch (error) {
+    console.error("[Migrate] database header check failed:", error.message);
+  }
+})();
 const db = new Database(path.join(DATA_DIR, "aljarah.sqlite"));
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
@@ -25075,9 +25102,29 @@ app.post("/api/admin/migrate/import", requireMigration, async (req, res) => {
       if (!fs.existsSync(profile)) throw new Error("session_profile_missing_after_extract");
     } else {
       const target = path.join(DATA_DIR, "aljarah.sqlite");
+      const staging = `${target}.importing`;
+      const magicFd = fs.openSync(tempPath, "r");
+      const magic = Buffer.alloc(2);
+      fs.readSync(magicFd, magic, 0, 2, 0);
+      fs.closeSync(magicFd);
+      const gzipped = magic[0] === 0x1f && magic[1] === 0x8b;
+      if (gzipped) {
+        await pipeline(fs.createReadStream(tempPath), zlib.createGunzip(), fs.createWriteStream(staging));
+      } else {
+        fs.copyFileSync(tempPath, staging);
+      }
+      const headerFd = fs.openSync(staging, "r");
+      const header = Buffer.alloc(16);
+      fs.readSync(headerFd, header, 0, 16, 0);
+      fs.closeSync(headerFd);
+      if (header.toString("utf8") !== "SQLite format 3\u0000") {
+        fs.rmSync(staging, { force: true });
+        throw new Error("imported_database_invalid");
+      }
       try { db.close(); } catch {}
-      fs.copyFileSync(tempPath, target);
+      fs.renameSync(staging, target);
       for (const suffix of ["-wal", "-shm"]) fs.rmSync(target + suffix, { force: true });
+      console.log(`[Migrate] database imported bytes=${fs.statSync(target).size}`);
     }
     fs.rmSync(tempPath, { force: true });
     console.log(`[Migrate] imported ${kind} successfully`);
