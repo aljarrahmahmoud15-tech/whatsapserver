@@ -103,6 +103,7 @@ const WHATSAPP_IDENTITY_SCOPE = String(
   process.env.WHATSAPP_IDENTITY_SCOPE || `${BOT_PHONE_INTL || BOT_PHONE}:${[...WHATSAPP_GROUPS_BY_ID.keys()].sort().join(",") || WHATSAPP_GROUP_ID || "unconfigured"}`,
 ).trim().replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 80) || "isolated";
 const zlib = require("zlib");
+const { Readable } = require("stream");
 const { pipeline } = require("stream/promises");
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const AUTH_PATH = process.env.AUTH_PATH || path.join(DATA_DIR, ".wwebjs_auth");
@@ -368,6 +369,11 @@ function boundedEnvironmentInteger(name, fallback, minimum, maximum) {
 // Render has reported container memory failures. Bound background history work while
 // leaving direct live reactions immediate; the dominant memory source is not yet proven.
 const WHATSAPP_REACTION_SCAN_INTERVAL_MS = Number(process.env.WHATSAPP_REACTION_SCAN_INTERVAL_MS || 30000);
+// Frankfurt migration: WHATSAPP_DISABLED keeps a standby instance from opening a
+// second WhatsApp session on the same credentials, and MIGRATION_KEY authorises the
+// one-off session/database transfer between the two services.
+const WHATSAPP_DISABLED = ["true", "1", "yes", "on"].includes(String(process.env.WHATSAPP_DISABLED || "").trim().toLowerCase());
+const MIGRATION_KEY = String(process.env.MIGRATION_KEY || "").trim();
 const WHATSAPP_REACTION_SCAN_LIMIT = boundedEnvironmentInteger("WHATSAPP_REACTION_SCAN_LIMIT", 30, 1, 30);
 const WHATSAPP_REACTION_WARNING_COOLDOWN_MS = Math.max(60000, Number(process.env.WHATSAPP_REACTION_WARNING_COOLDOWN_MS || 10 * 60 * 1000));
 const WHATSAPP_RECOVERY_BATCH_LIMIT = boundedEnvironmentInteger("WHATSAPP_RECOVERY_BATCH_LIMIT", 15, 5, 25);
@@ -10450,6 +10456,7 @@ async function initializeBaileys() {
 }
 
 function scheduleReconnect() {
+  if (WHATSAPP_DISABLED) return;
   if (reconnectTimer) return;
   const settings = operationalSettings();
   const attempt = Math.min(reconnectAttempts, settings.reconnectMaxAttempts);
@@ -11749,6 +11756,14 @@ function createClient() {
 }
 
 async function initializeWhatsApp() {
+  if (WHATSAPP_DISABLED) {
+    whatsappState = "disabled";
+    whatsappLastEvent = "disabled";
+    whatsappLastError = null;
+    isReady = false;
+    console.log("[WhatsApp] WHATSAPP_DISABLED is set; skipping WhatsApp initialization");
+    return;
+  }
   if (initializing || isReady) return;
   const runId = ++initializationRunId;
   initializing = true;
@@ -24964,6 +24979,115 @@ app.post("/api/admin/backups/run", requireAdmin, async (req, res) => {
   const database = await runDatabaseBackup("owner_request");
   const session = runAuthBackup("owner_request");
   res.json({ success: Boolean(database), database, session });
+});
+// One-off Frankfurt migration transfer. The standby instance runs with
+// WHATSAPP_DISABLED=1, pulls the live session snapshot and a consistent database
+// snapshot from this instance, and only then is the old instance suspended.
+function migrationKeyMatches(req) {
+  if (MIGRATION_KEY.length < 24) return false;
+  const provided = String(req.query.key || req.headers["x-migration-key"] || "");
+  if (!provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(MIGRATION_KEY);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function requireMigration(req, res, next) {
+  if (migrationKeyMatches(req)) return next();
+  return requireAdmin(req, res, next);
+}
+app.get("/api/admin/migrate/status", requireMigration, (req, res) => {
+  const sessionProfile = path.join(AUTH_PATH, `session-${WHATSAPP_CLIENT_ID}`);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    success: true,
+    buildCommit: BUILD_COMMIT,
+    whatsappDisabled: WHATSAPP_DISABLED,
+    sessionExists: fs.existsSync(sessionProfile),
+    databaseBytes: (() => { try { return fs.statSync(path.join(DATA_DIR, "aljarah.sqlite")).size; } catch { return 0; } })(),
+    migrationKeyConfigured: MIGRATION_KEY.length >= 24,
+  });
+});
+app.get("/api/admin/migrate/env", requireMigration, (req, res) => {
+  const skip = /^(RENDER_|MANUS_|PATH$|HOME$|PWD$|SHLVL$|_$|HOSTNAME$|NODE_OPTIONS$|OLDPWD$)/;
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (skip.test(key)) continue;
+    env[key] = value;
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, buildCommit: BUILD_COMMIT, env });
+});
+app.get("/api/admin/migrate/session", requireMigration, async (req, res) => {
+  try {
+    const snapshot = runAuthBackup("migration");
+    if (!snapshot || snapshot.skipped || !snapshot.name) {
+      return res.status(409).json({ success: false, error: snapshot?.reason || "session_snapshot_failed" });
+    }
+    const snapshotDir = path.join(BACKUP_DIR, snapshot.name);
+    if (!fs.existsSync(snapshotDir)) return res.status(404).json({ success: false, error: "snapshot_missing" });
+    res.setHeader("Content-Type", "application/gzip");
+    res.setHeader("Content-Disposition", `attachment; filename="${snapshot.name}.tar.gz"`);
+    res.setHeader("Cache-Control", "no-store");
+    const tar = spawn("tar", ["-czf", "-", "-C", snapshotDir, "."], { stdio: ["ignore", "pipe", "pipe"] });
+    tar.stdout.pipe(res);
+    tar.stderr.on("data", (chunk) => console.warn(`[Migrate] tar stderr: ${String(chunk).slice(0, 200)}`));
+    tar.on("error", (error) => { console.error("[Migrate] tar failed:", error.message); try { res.destroy(error); } catch {} });
+    tar.on("close", (code) => console.log(`[Migrate] session export finished code=${code} snapshot=${snapshot.name}`));
+  } catch (error) {
+    console.error("[Migrate] session export:", error.message);
+    if (!res.headersSent) res.status(500).json({ success: false, error: error.message });
+  }
+});
+app.get("/api/admin/migrate/database", requireMigration, (req, res) => {
+  const snapshotPath = path.join(DATA_DIR, `migrate-snapshot-${Date.now()}.sqlite`);
+  try {
+    db.exec(`VACUUM INTO '${snapshotPath.replace(/'/g, "''")}'`);
+  } catch (error) {
+    fs.rm(snapshotPath, { force: true }, () => {});
+    return res.status(500).json({ success: false, error: `vacuum_failed: ${error.message}` });
+  }
+  res.setHeader("Content-Type", "application/gzip");
+  res.setHeader("Content-Disposition", `attachment; filename="aljarah-migrate.sqlite.gz"`);
+  res.setHeader("Cache-Control", "no-store");
+  const cleanup = () => fs.rm(snapshotPath, { force: true }, () => {});
+  const gzip = zlib.createGzip({ level: 6 });
+  const source = fs.createReadStream(snapshotPath);
+  source.on("error", (error) => { cleanup(); try { res.destroy(error); } catch {} });
+  gzip.on("close", cleanup);
+  source.pipe(gzip).pipe(res);
+  console.log("[Migrate] database snapshot streamed");
+});
+app.post("/api/admin/migrate/import", requireMigration, async (req, res) => {
+  const kind = String(req.body?.kind || "");
+  const sourceUrl = String(req.body?.url || "");
+  if (!["session", "database"].includes(kind)) return res.status(400).json({ success: false, error: "kind must be session or database" });
+  if (!/^https:\/\//i.test(sourceUrl)) return res.status(400).json({ success: false, error: "url must be https" });
+  const tempPath = path.join(DATA_DIR, `migrate-import-${Date.now()}.bin`);
+  try {
+    const response = await fetch(sourceUrl, { headers: { "x-migration-key": MIGRATION_KEY } });
+    if (!response.ok || !response.body) return res.status(502).json({ success: false, error: `source_http_${response.status}` });
+    await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(tempPath));
+    if (kind === "session") {
+      fs.rmSync(AUTH_PATH, { recursive: true, force: true });
+      fs.mkdirSync(AUTH_PATH, { recursive: true });
+      execFileSync("tar", ["-xzf", tempPath, "-C", AUTH_PATH], { stdio: "inherit" });
+      const profile = path.join(AUTH_PATH, `session-${WHATSAPP_CLIENT_ID}`);
+      if (!fs.existsSync(profile)) throw new Error("session_profile_missing_after_extract");
+    } else {
+      const target = path.join(DATA_DIR, "aljarah.sqlite");
+      try { db.close(); } catch {}
+      fs.copyFileSync(tempPath, target);
+      for (const suffix of ["-wal", "-shm"]) fs.rmSync(target + suffix, { force: true });
+    }
+    fs.rmSync(tempPath, { force: true });
+    console.log(`[Migrate] imported ${kind} successfully`);
+    res.json({ success: true, kind, restarting: kind === "database" });
+    if (kind === "database") setTimeout(() => process.exit(0), 1500).unref();
+  } catch (error) {
+    fs.rmSync(tempPath, { force: true });
+    console.error(`[Migrate] import ${kind} failed:`, error.message);
+    if (!res.headersSent) res.status(500).json({ success: false, error: error.message });
+  }
 });
 app.get("/api/admin/backups/download", requireAdmin, (req, res) => {
   const name = path.basename(String(req.query.file || ""));
