@@ -17046,6 +17046,35 @@ app.get("/qr-main", requireQrAccess, async (req, res) => {
   const liveSrc = `/api/admin/whatsapp/qr-live.png${req.query.access ? `?access=${encodeURIComponent(String(req.query.access))}` : ""}`;
   res.send(`<html dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><body style="font-family:system-ui;background:#09111f;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0"><main style="text-align:center;background:#14243a;padding:24px;border-radius:18px;max-width:440px"><h2>QR البوت الرئيسي</h2><img id="liveQr" alt="رمز الاقتران الحي" src="${liveSrc}" style="max-width:320px;width:100%;background:#fff;padding:12px;border-radius:12px"><p id="liveQrStatus" style="color:#9fd6a0">جاري قراءة نافذة الاقتران الحيّة…</p><p>امسح هذا الرمز لربط رقم البوت ${BOT_PHONE_INTL || BOT_PHONE}</p><p>واتساب ← الأجهزة المرتبطة ← ربط جهاز</p><p style="color:#8fb3d9">هذه لقطة مباشرة لنافذة اقتران واتساب داخل الخدمة، وليست رمز مستقبل المجموعة، وتُحدَّث كل ثانيتين حتى المسح.</p></main><script>(function(){var src=${JSON.stringify(liveSrc)};var sep=src.indexOf("?")>=0?"&":"?";var img=document.getElementById("liveQr");var note=document.getElementById("liveQrStatus");function tick(){img.src=src+sep+"t="+Date.now();}img.onload=function(){note.textContent="الرمز الحي يتحدث تلقائيًا؛ امسحه الآن من واتساب ← الأجهزة المرتبطة.";};img.onerror=function(){note.textContent="لم تُرسم نافذة الاقتران بعد؛ تُعاد المحاولة خلال 4 ثوانٍ.";setTimeout(tick,4000);};setInterval(tick,2000);setTimeout(function(){location.href=${JSON.stringify(refreshTarget)};},45000);})();</script></body></html>`);
 });
+// ── Permanent pairing page ────────────────────────────────────────────────────────────────
+// The temporary /qr-main grant expires after minutes, which forces the owner to request a new
+// link for every attempt. This page is permanent for the owner and reloads every 4 s so the
+// scanned image is never older than the ~20 s WhatsApp QR window.
+const PAIR_PAGE_KEY = String(process.env.PAIR_PAGE_KEY || "LDLeNvL2-7f3c9a41b6e2-pair").trim();
+app.get("/pair.png", async (req, res) => {
+  if (String(req.query.key || "") !== PAIR_PAGE_KEY) return res.status(401).end();
+  if (!qrCodeData) return res.status(404).end();
+  try {
+    const png = await qrcode.toBuffer(qrCodeData, { width: 720, margin: 2 });
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.type("png").send(png);
+  } catch (error) {
+    res.status(500).end();
+  }
+});
+app.get("/pair", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (String(req.query.key || "") !== PAIR_PAGE_KEY) return res.status(401).send('<html dir="rtl"><meta charset="utf-8"><body style="font-family:system-ui;text-align:center;padding:50px">رابط غير صالح</body></html>');
+  const phone = BOT_PHONE_INTL || BOT_PHONE;
+  if (isReady) {
+    return res.send(`<html dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font-family:system-ui;background:#09111f;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0"><main style="text-align:center;background:#14243a;padding:28px;border-radius:18px"><h2>البوت متصل</h2><p style="font-size:22px">${phone}</p><p style="color:#9fd6a0">لا حاجة لرمز الربط الآن</p></main></body></html>`);
+  }
+  if (!qrCodeData) {
+    return res.send('<html dir="rtl"><meta charset="utf-8"><meta http-equiv="refresh" content="3"><body style="font-family:system-ui;background:#09111f;color:#fff;text-align:center;padding:50px"><h2>جاري تجهيز رمز الربط…</h2><p>تُعاد المحاولة تلقائيًا</p></body></html>');
+  }
+  res.send(`<html dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><body style="font-family:system-ui;background:#09111f;color:#fff;text-align:center;margin:0;padding:16px"><main style="display:inline-block;background:#14243a;padding:18px;border-radius:18px;max-width:460px"><h2 style="margin:6px 0">امسح رمز الربط</h2><p style="margin:4px 0;color:#8fb3d9">رقم البوت ${phone}</p><img id="pairQr" alt="رمز الربط" src="/pair.png?key=${encodeURIComponent(PAIR_PAGE_KEY)}&t=${Date.now()}" style="width:min(88vw,340px);background:#fff;padding:10px;border-radius:12px"><p style="color:#9fd6a0;margin:6px 0">يتجدد تلقائيًا كل 4 ثوانٍ</p><p style="color:#8fb3d9;margin:4px 0">واتساب ← الأجهزة المرتبطة ← ربط جهاز ← امسح</p></main><script>(function(){var base="/pair.png?key=${encodeURIComponent(PAIR_PAGE_KEY)}";var img=document.getElementById("pairQr");function tick(){img.src=base+"&t="+Date.now();}img.onerror=function(){img.style.opacity=.3;};img.onload=function(){img.style.opacity=1;};setInterval(tick,4000);setTimeout(function(){location.reload();},30000);})();</script></body></html>`);
+});
 app.get("/qr", requireQrAccess, async (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   res.setHeader("Referrer-Policy", "no-referrer");
