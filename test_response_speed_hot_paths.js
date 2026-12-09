@@ -49,3 +49,15 @@ test('event loop lag variable is declared before the health route uses it', () =
   assert.ok(source.indexOf('let eventLoopLagMs = 0;') < source.indexOf('app.get("/health"'), 'lag variable must be module scope before /health');
   assert.ok(source.indexOf('let eventLoopLagMs = 0;') < source.indexOf('const httpServer = app.listen'), 'lag variable must not live inside the listen callback');
 });
+
+test('storage inventory is warmed in the background so no request pays the walk', () => {
+  assert.match(source, /function startStorageInventoryWarmup\(\)/);
+  assert.match(source, /setInterval\(refresh, 45000\)\.unref\?\.\(\);/);
+  assert.match(source, /^startStorageInventoryWarmup\(\);$/m);
+});
+
+test('every response carries server timing and the tree RSS read is memoized', () => {
+  assert.match(source, /res\.writeHead = \(\.\.\.args\) => \{/);
+  assert.match(source, /Server-Timing", `app;dur=\$\{elapsed\.toFixed\(2\)\}`/);
+  assert.match(source, /instanceRssMb: processTreeRssMb\(\)/);
+});

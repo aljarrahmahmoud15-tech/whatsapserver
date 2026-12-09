@@ -663,6 +663,14 @@ app.disable("x-powered-by");
 app.use(compression({ threshold: 1024, level: 1 }));
 app.use((req, res, next) => {
   const startedNs = process.hrtime.bigint();
+  const originalWriteHead = res.writeHead.bind(res);
+  res.writeHead = (...args) => {
+    if (!res.headersSent && !res.getHeader("Server-Timing")) {
+      const elapsed = Number(process.hrtime.bigint() - startedNs) / 1e6;
+      try { res.setHeader("Server-Timing", `app;dur=${elapsed.toFixed(2)}`); } catch {}
+    }
+    return originalWriteHead(...args);
+  };
   res.on("finish", () => {
     const elapsedMs = Number(process.hrtime.bigint() - startedNs) / 1e6;
     if (elapsedMs > 1500) console.warn(`[Perf] slow request ${req.method} ${req.path} ${elapsedMs.toFixed(0)}ms status=${res.statusCode}`);
@@ -5595,6 +5603,11 @@ async function computeStorageInventory() {
     largestFiles: files.sort((a, b) => b.bytes - a.bytes).slice(0, 100),
     protectedPaths: ["aljarah.sqlite", "aljarah.sqlite-wal", "aljarah.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
   };
+}
+function startStorageInventoryWarmup() {
+  const refresh = () => { void storageInventoryAsync().catch(() => null); };
+  setTimeout(refresh, 8000).unref?.();
+  setInterval(refresh, 45000).unref?.();
 }
 function storageInventoryAsync() {
   const nowMs = Date.now();
@@ -25052,6 +25065,7 @@ function startReadinessMonitor() {
   timer.unref?.();
 }
 reconcileConfiguredGroupFromEnvironment();
+startStorageInventoryWarmup();
 
 const httpServer = app.listen(PORT, () => {
   console.log(`[HTTP] listening on ${PORT}`);
