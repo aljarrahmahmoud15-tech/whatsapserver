@@ -6717,6 +6717,57 @@ function invalidateCaptainGroupMembershipCache() {
   captainGroupMembershipCache = null;
   captainGroupMembershipEpoch += 1;
 }
+async function resolveOfficialGroupLidPhones(lids) {
+  const phoneByLid = new Map();
+  const pending = new Set();
+  for (const value of Array.isArray(lids) ? lids : []) {
+    const lid = serializedWhatsappUserId(value);
+    if (!/@lid$/i.test(lid)) continue;
+    const persisted = findPersistedWhatsappPhone(lid);
+    if (persisted) {
+      phoneByLid.set(lid, phoneWithCountry(persisted));
+      continue;
+    }
+    const cached = whatsappLidPhoneCache.get(lid);
+    if (cached && Date.now() - Number(cached.cachedAt || 0) <= WHATSAPP_LID_CACHE_TTL_MS && isValidJordanPhone(cached.phone)) {
+      phoneByLid.set(lid, phoneWithCountry(cached.phone));
+      continue;
+    }
+    pending.add(lid);
+  }
+  const applyMappings = (mappings) => {
+    for (const mapping of Array.isArray(mappings) ? mappings : []) {
+      const lid = serializedWhatsappUserId(mapping?.lid);
+      const phone = directJordanPhoneFromWhatsappValue(mapping?.pn || mapping?.phone);
+      if (!lid || !phone || !pending.has(lid)) continue;
+      phoneByLid.set(lid, phone);
+      pending.delete(lid);
+      cacheWhatsappLidPhone(lid, phone);
+      try { persistWhatsappIdentity(lid, phone, "official_group_membership"); } catch (_) {}
+    }
+  };
+  if (pending.size && typeof client?.getContactLidAndPhone === "function") {
+    const queue = [...pending];
+    for (let offset = 0; offset < queue.length; offset += 25) {
+      const chunk = queue.slice(offset, offset + 25).filter((lid) => pending.has(lid));
+      if (!chunk.length) continue;
+      try {
+        applyMappings(await withTimeout(client.getContactLidAndPhone(chunk), 12000, []));
+      } catch (_) {}
+    }
+  }
+  if (pending.size) {
+    try {
+      applyMappings(await resolveWhatsappLidsFromConfiguredGroup([...pending], { hydrateGroup: false }));
+    } catch (_) {}
+  }
+  if (pending.size) {
+    try {
+      applyMappings(await resolveWhatsappLidsDirectFromPage([...pending]));
+    } catch (_) {}
+  }
+  return phoneByLid;
+}
 async function loadOfficialGroupMemberPhones() {
   const groupId = configuredRuntimeGroupId();
   const generation = connectionGeneration;
@@ -6730,14 +6781,15 @@ async function loadOfficialGroupMemberPhones() {
   }
   const flight = { groupId, generation, epoch, promise: null };
   flight.promise = (async () => {
-    const snapshot = await readGroupSnapshot(groupId, { forceRefresh: true });
+    let snapshot = await readGroupSnapshot(groupId, { forceRefresh: true });
+    if (!snapshot || snapshot.id !== groupId || snapshot.isGroup !== true || !Array.isArray(snapshot.participants) || !snapshot.participants.length) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (generation !== connectionGeneration || epoch !== captainGroupMembershipEpoch || groupId !== configuredRuntimeGroupId()) return { status: "unavailable" };
+      snapshot = await readGroupSnapshot(groupId, { forceRefresh: true });
+    }
     if (!snapshot || snapshot.id !== groupId || snapshot.isGroup !== true || !Array.isArray(snapshot.participants) || !snapshot.participants.length) return { status: "unavailable" };
     const lids = [...new Set(snapshot.participants.map((participant) => serializedWhatsappUserId(participant?.id || participant)).filter((id) => /@lid$/i.test(id)))];
-    let lidMappings = [];
-    if (lids.length) {
-      try { lidMappings = await resolveWhatsappLidsFromConfiguredGroup(lids, { hydrateGroup: false }); } catch (_) { return { status: "unavailable" }; }
-    }
-    const phoneByLid = new Map((Array.isArray(lidMappings) ? lidMappings : []).map((mapping) => [serializedWhatsappUserId(mapping?.lid), directJordanPhoneFromWhatsappValue(mapping?.pn || mapping?.phone)]).filter(([lid, phone]) => lid && phone));
+    const phoneByLid = await resolveOfficialGroupLidPhones(lids);
     const memberPhones = new Set();
     let unresolvedLids = 0;
     for (const participant of snapshot.participants) {
@@ -7594,9 +7646,16 @@ async function syncOfficialGroupMembershipCache() {
   if (Number.isInteger(chat.participantRawCount) && chat.participantRawCount !== chat.participants.length) return { status: "membership_partial" };
   const phones = new Set();
   const participants = [];
+  const unresolved = [];
   for (const participant of chat.participants) {
     const phone = await resolveGroupParticipantPhone(participant).catch(() => null);
-    if (!phone) return { status: "membership_identity_unresolved" };
+    if (!phone) {
+      const rawId = String(participant?.id?._serialized || participant?.id || participant || "").slice(0, 120);
+      const resolvedNonJordan = /^\d{8,15}@c\.us$/i.test(rawId) && !isValidJordanPhone(phoneWithCountry(rawId.split("@")[0]));
+      if (!resolvedNonJordan) return { status: "membership_identity_unresolved" };
+      unresolved.push(rawId);
+      continue;
+    }
     phones.add(phone);
     participants.push({ ...participant, id: `${phone}@c.us`, user: phone });
   }
@@ -7613,7 +7672,7 @@ async function syncOfficialGroupMembershipCache() {
     setSetting("captain_group_membership_group_id", groupId);
     setSetting("captain_group_membership_count", String(phones.size));
   })();
-  return { status: "completed", groupId, count: phones.size, syncedAt: stamp };
+  return { status: "completed", groupId, count: phones.size, skipped: unresolved.length, skippedParticipants: unresolved.slice(0, 20), syncedAt: stamp };
 }
 function startOfficialGroupMembershipSync() {
   const run = () => syncOfficialGroupMembershipCache().catch((error) => console.error("[Membership] sync failed:", error.message));

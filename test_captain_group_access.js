@@ -21,7 +21,7 @@ const membershipLoader = between(server, 'async function loadOfficialGroupMember
 assert.match(membershipLoader, /configuredRuntimeGroupId\(\)/);
 assert.match(membershipLoader, /isOfficialGroupTarget\(groupId\)/);
 assert.match(membershipLoader, /readGroupSnapshot\(groupId, \{ forceRefresh: true \}\)/);
-assert.match(membershipLoader, /resolveWhatsappLidsFromConfiguredGroup\(lids, \{ hydrateGroup: false \}\)/);
+assert.match(membershipLoader, /resolveOfficialGroupLidPhones\(lids\)/);
 assert.match(membershipLoader, /generation !== connectionGeneration/);
 assert.match(membershipLoader, /unresolvedLids \? \{ status: "unavailable" \} : \{ status: "not_member" \}/);
 
