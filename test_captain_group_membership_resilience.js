@@ -29,6 +29,16 @@ assert.match(loadCode, /snapshot = await readGroupSnapshot\(groupId, \{ forceRef
 assert.match(loadCode, /const phoneByLid = await resolveOfficialGroupLidPhones\(lids\);/, 'the loader uses the resilient LID resolver');
 assert.doesNotMatch(loadCode, /catch \(_\) \{ return \{ status: "unavailable" \}; \}/, 'a mapping failure no longer fails the whole membership check');
 
+assert.match(server, /function warmOfficialGroupSnapshot\(generation = connectionGeneration\)/, 'group metadata is warmed after every ready event');
+assert.match(server, /readGroupSnapshot\(groupId, \{ forceRefresh: true \}\)\.then/, 'the warm-up uses forced snapshots, never stale ones');
+assert.match(server, /\[WhatsApp\]\[GroupWarmup\] ready participants=/, 'the warm-up result is logged');
+assert.match(server, /warmOfficialGroupSnapshot\(generation\);/, 'the ready handler starts the group warm-up');
+
+assert.match(snapshotCode, /allowDegraded = forceRefresh && Number\.isFinite\(readyAtMs\) && Date\.now\(\) - readyAtMs < 15 \* 60 \* 1000/, 'the live chat model is only allowed inside a bounded post-ready window');
+assert.match(snapshotCode, /freshness: metadataRefreshed \? "network_refreshed" : "live_chat_model"/, 'each snapshot records whether it was network-refreshed');
+assert.match(snapshotCode, /queryAndUpdateGroupMetadataById\(\{ id: requestedId \}\)/, 'metadata is queried by id even when the chat model is cold');
+assert.doesNotMatch(snapshotCode, /if \(!chat \|\| !chat\.groupMetadata\) return \{ ok: false, reason: "group_chat_metadata_unavailable"[\s\S]{0,200}queryAndUpdateGroupMetadataById/, 'the cold-chat guard no longer runs before the metadata query');
+
 const membershipStart = server.indexOf('async function getCaptainOfficialGroupMembership(');
 const membershipEnd = server.indexOf('function revokeCaptainOfficialGroupVerification(');
 const membershipCode = server.slice(membershipStart, membershipEnd);

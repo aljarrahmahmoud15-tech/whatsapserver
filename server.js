@@ -6560,7 +6560,14 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
     }
   }
   const key = `${generationAtStart}:${groupId}:${forceRefresh ? "fresh" : "cached"}`;
-  const flight = createGroupSnapshotFlight(key, () => pageAtStart.evaluate(async (requestedId, requireFresh) => {
+  // Right after pairing the WhatsApp sync window can stall group metadata
+  // queries for a few minutes even though the local chat model is live and
+  // updated by group events. Allow that live model only inside a bounded
+  // window after the client became ready; afterwards a network refresh is
+  // mandatory.
+  const readyAtMs = Date.parse(String(lastReadyAt || ""));
+  const allowDegraded = forceRefresh && Number.isFinite(readyAtMs) && Date.now() - readyAtMs < 15 * 60 * 1000;
+  const flight = createGroupSnapshotFlight(key, () => pageAtStart.evaluate(async (requestedId, requireFresh, allowDegraded) => {
     const compactError = (error) => String(error?.message || error || "unknown").slice(0, 180);
     const withStageTimeout = async (stage, timeoutMs, operation) => {
       let timeoutHandle = null;
@@ -6597,15 +6604,23 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
       const wid = widFactory?.createWid ? widFactory.createWid(requestedId) : null;
       let chat = collections?.Chat?.get && wid ? collections.Chat.get(wid) : null;
       if ((!chat || !chat.groupMetadata) && window.WWebJS?.getChat) {
-        chat = await withStageTimeout("wwebjs_get_chat", 8000, () => window.WWebJS.getChat(requestedId, { getAsModel: false })) || chat;
+        try {
+          chat = await withStageTimeout("wwebjs_get_chat", 8000, () => window.WWebJS.getChat(requestedId, { getAsModel: false })) || chat;
+        } catch (error) {
+          if (error?.snapshotStage) return { ok: false, reason: "group_snapshot_stage_timeout", stage: error.snapshotStage, detail: "stage_deadline_exceeded" };
+        }
       }
       const findChatAction = module("WAWebFindChatAction");
       if ((!chat || !chat.groupMetadata) && collections?.Chat && findChatAction?.findOrCreateLatestChat && wid) {
-        chat = (await withStageTimeout("find_or_create_latest_chat", 8000, () => findChatAction.findOrCreateLatestChat(wid)))?.chat || null;
+        try {
+          chat = (await withStageTimeout("find_or_create_latest_chat", 8000, () => findChatAction.findOrCreateLatestChat(wid)))?.chat || null;
+        } catch (error) {
+          if (error?.snapshotStage) return { ok: false, reason: "group_snapshot_stage_timeout", stage: error.snapshotStage, detail: "stage_deadline_exceeded" };
+        }
       }
-      if (!chat || !chat.groupMetadata) return { ok: false, reason: "group_chat_metadata_unavailable", modules: { widFactory: Boolean(widFactory), collections: Boolean(collections), wwebjs: Boolean(window.WWebJS?.getChat) } };
       const groupMetadata = collections?.GroupMetadata || collections?.WAWebGroupMetadataCollection;
       let metadataRefreshed = false;
+      let degraded = false;
       try {
         const queryJob = module("WAWebGroupQueryJob");
         if (queryJob?.queryAndUpdateGroupMetadataById) {
@@ -6614,21 +6629,45 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
         } else if (groupMetadata?.update && wid) {
           await withStageTimeout("group_metadata_update", 14000, () => groupMetadata.update(wid));
           metadataRefreshed = true;
+        } else if (window.Store?.GroupMetadata?.update && wid) {
+          await withStageTimeout("group_metadata_store_update", 14000, () => window.Store.GroupMetadata.update(wid));
+          metadataRefreshed = true;
         }
       } catch (error) {
-        if (error?.snapshotStage) return { ok: false, reason: "group_snapshot_stage_timeout", stage: error.snapshotStage, detail: "stage_deadline_exceeded" };
-        try {
-          if (groupMetadata?.update && wid) {
-            await withStageTimeout("group_metadata_fallback_update", 8000, () => groupMetadata.update(wid));
-            metadataRefreshed = true;
+        if (error?.snapshotStage) {
+          if (!allowDegraded || !chat || !chat.groupMetadata) return { ok: false, reason: "group_snapshot_stage_timeout", stage: error.snapshotStage, detail: "stage_deadline_exceeded" };
+          degraded = true;
+        } else {
+          try {
+            if (groupMetadata?.update && wid) {
+              await withStageTimeout("group_metadata_fallback_update", 8000, () => groupMetadata.update(wid));
+              metadataRefreshed = true;
+            }
+          } catch (fallbackError) {
+            if (fallbackError?.snapshotStage) {
+              if (!allowDegraded || !chat || !chat.groupMetadata) return { ok: false, reason: "group_snapshot_stage_timeout", stage: fallbackError.snapshotStage, detail: "stage_deadline_exceeded" };
+              degraded = true;
+            }
           }
-        } catch (fallbackError) {
-          if (fallbackError?.snapshotStage) return { ok: false, reason: "group_snapshot_stage_timeout", stage: fallbackError.snapshotStage, detail: "stage_deadline_exceeded" };
+          if (requireFresh && !metadataRefreshed) {
+            if (!allowDegraded || !chat || !chat.groupMetadata) return { ok: false, reason: "group_metadata_refresh_failed", detail: compactError(error) };
+            degraded = true;
+          }
         }
-        if (requireFresh && !metadataRefreshed) return { ok: false, reason: "group_metadata_refresh_failed", detail: compactError(error) };
-        if (!chat.groupMetadata) return { ok: false, reason: "group_metadata_refresh_failed", detail: compactError(error) };
       }
-      if (requireFresh && !metadataRefreshed) return { ok: false, reason: "group_metadata_refresh_unavailable" };
+      // Cold start after pairing/reconnect: the group chat model may be missing
+      // or still lack groupMetadata. The query above fetches the metadata by id;
+      // re-read the chat and fall back to the GroupMetadata collection when the
+      // chat model itself has not been created yet.
+      if (collections?.Chat?.get && wid) chat = collections.Chat.get(wid) || chat;
+      if ((!chat || !chat.groupMetadata) && groupMetadata?.get && wid) {
+        const storedMetadata = groupMetadata.get(wid);
+        if (storedMetadata) {
+          chat = { id: wid, isGroup: true, formattedTitle: storedMetadata.subject || chat?.formattedTitle || "", groupMetadata: storedMetadata };
+        }
+      }
+      if (!chat || !chat.groupMetadata) return { ok: false, reason: "group_chat_metadata_unavailable", modules: { widFactory: Boolean(widFactory), collections: Boolean(collections), wwebjs: Boolean(window.WWebJS?.getChat) }, metadataRefreshed };
+      if (requireFresh && !metadataRefreshed && !degraded) return { ok: false, reason: "group_metadata_refresh_unavailable" };
       const hydratedChat = collections?.Chat?.get && wid
         ? (collections.Chat.get(wid) || chat)
         : (window.WWebJS?.getChat ? await withStageTimeout("refetch_hydrated_chat", 7000, () => window.WWebJS.getChat(requestedId, { getAsModel: false })) || chat : chat);
@@ -6655,13 +6694,14 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
           participants,
           participantSource: Array.isArray(serializedParticipants) && serializedParticipants.length ? "serialize" : (Array.isArray(modelParticipants) && modelParticipants.length ? "models" : "metadata"),
           participantRawCount: rawParticipants.length,
+          freshness: metadataRefreshed ? "network_refreshed" : "live_chat_model",
         },
       };
     } catch (error) {
       if (error?.snapshotStage) return { ok: false, reason: "group_snapshot_stage_timeout", stage: error.snapshotStage, detail: "stage_deadline_exceeded" };
       return { ok: false, reason: "group_snapshot_evaluation_failed", detail: compactError(error) };
     }
-  }, groupId, forceRefresh));
+  }, groupId, forceRefresh, allowDegraded));
   const result = await flight.timed;
   if (generationAtStart !== connectionGeneration || client !== clientAtStart) return null;
   if (!result?.ok || !result.snapshot) {
@@ -6767,6 +6807,23 @@ async function resolveOfficialGroupLidPhones(lids) {
     } catch (_) {}
   }
   return phoneByLid;
+}
+let groupSnapshotWarmupDoneGeneration = null;
+function warmOfficialGroupSnapshot(generation = connectionGeneration) {
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId || !isOfficialGroupTarget(groupId)) return;
+  const delays = [2000, 10000, 30000, 90000, 180000];
+  for (const delay of delays) {
+    setTimeout(() => {
+      if (generation !== connectionGeneration || !isReady || !client) return;
+      if (groupSnapshotWarmupDoneGeneration === generation) return;
+      void readGroupSnapshot(groupId, { forceRefresh: true }).then((snapshot) => {
+        if (!snapshot || !Array.isArray(snapshot.participants) || !snapshot.participants.length) return;
+        groupSnapshotWarmupDoneGeneration = generation;
+        console.log(`[WhatsApp][GroupWarmup] ready participants=${snapshot.participants.length} freshness=${snapshot.freshness || "unknown"}`);
+      }).catch(() => {});
+    }, delay).unref();
+  }
 }
 async function loadOfficialGroupMemberPhones() {
   const startedAt = Date.now();
@@ -11282,6 +11339,7 @@ function createClient() {
       return;
     }
     isReady = true;
+    warmOfficialGroupSnapshot(generation);
     memoryRecycleAboveThresholdSamples = 0;
     reconnectAttempts = 0;
     lastReadyAt = new Date().toISOString();
