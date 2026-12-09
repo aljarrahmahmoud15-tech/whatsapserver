@@ -1,5 +1,5 @@
 const CACHE = 'v27-ride-shell-v1';
-const SHELL = ['/ride.html', '/ride-manifest.webmanifest', '/aljarah-logo-mark-clean.webp'];
+const SHELL = ['/ride.html', '/ride-manifest.webmanifest', '/waslni-logo-mark-clean.webp'];
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });

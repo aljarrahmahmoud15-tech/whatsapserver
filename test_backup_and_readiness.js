@@ -15,7 +15,7 @@ assert.ok(server.includes('insufficient_free_space'), 'a full disk is reported i
 assert.ok(server.includes('storage: storageSnapshot()'), 'owner status reports disk capacity and folder sizes');
 assert.match(server, /function runAuthBackup\(/, 'session folder snapshot function exists');
 assert.ok(server.includes('fs.cpSync(profile, target'), 'session folder is copied recursively');
-assert.ok(server.includes('pruneBackupEntries("aljarah-", BACKUP_DB_RETENTION)'), 'database retention is enforced');
+assert.ok(server.includes('pruneBackupEntries("waslni-", BACKUP_DB_RETENTION)'), 'database retention is enforced');
 assert.ok(server.includes('BACKUP_DB_RETENTION || 2'), 'default database retention fits a small Render disk');
 assert.ok(server.includes('BACKUP_AUTH_RETENTION || 1'), 'only one session snapshot is kept');
 assert.ok(server.includes('low_free_space'), 'session copies stop when the disk is tight');
@@ -27,7 +27,7 @@ assert.ok(server.includes('lastBackupAt: backupState.lastDatabaseBackup'), 'live
 for (const route of ['app.get("/api/admin/backups/status", requireAdmin', 'app.post("/api/admin/backups/run", requireAdmin', 'app.get("/api/admin/backups/download", requireAdmin']) {
   assert.ok(server.includes(route), `guarded route: ${route}`);
 }
-assert.ok(server.includes('/^aljarah-[0-9A-Za-z-]+\\.sqlite(\\.gz)?$/'), 'download only accepts generated snapshot names');
+assert.ok(server.includes('/^waslni-[0-9A-Za-z-]+\\.sqlite(\\.gz)?$/'), 'download only accepts generated snapshot names');
 assert.ok(server.includes('path.basename(String(req.query.file || ""))'), 'download path is basename-sanitised');
 
 // Readiness alerts reach the owner, not just the logs.

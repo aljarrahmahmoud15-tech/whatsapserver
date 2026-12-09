@@ -37,7 +37,8 @@ test('captain top-up request is hidden while withdrawal and other sections remai
   assert.match(html, /id="topup-redeem-form"/);
   assert.match(html, /class="payment-box" aria-label="طرق التحويل"/);
   assert.match(html, /<strong>Orange Money<\/strong>/);
-  assert.match(html, /<strong>بنك الاتحاد<\/strong>/);
+  assert.match(html, /عمر الشرمان — <b dir="ltr">0775200256<\/b>/);
+  assert.doesNotMatch(html, /FADI137137/);
   assert.match(html, /id="captain-active-orders-panel"/);
   assert.match(html, /id="captain-new-orders"/);
   assert.match(html, /id="ledger"/);

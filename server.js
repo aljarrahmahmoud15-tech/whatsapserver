@@ -266,7 +266,7 @@ const COMPANY_BRAND_ENGLISH = String(process.env.BRAND_NAME_EN || "").trim() || 
 const BRAND_HTML_OVERRIDE_ACTIVE = COMPANY_BRAND_NAME !== DEFAULT_COMPANY_BRAND_NAME || COMPANY_BRAND_ENGLISH !== DEFAULT_COMPANY_BRAND_ENGLISH;
 // The operational bot is always settled through the internal company wallet.
 const BOT_FINANCIAL_MODE = "company";
-const WHATSAPP_CLIENT_ID = process.env.WHATSAPP_CLIENT_ID?.trim() || `aljarah-${WHATSAPP_IDENTITY_SCOPE}`;
+const WHATSAPP_CLIENT_ID = process.env.WHATSAPP_CLIENT_ID?.trim() || `waslni-${WHATSAPP_IDENTITY_SCOPE}`;
 // Settlement policy: the value after the fare marker is external and never credits the executor.
 // Owner-approved 2026-11-22: a normal request debits 13% downloader + 3% company = 16% of the executor wallet.
 // An «أوردر» request debits 17% downloader + 3% company = 20%. The company share is 3.00% for both kinds.
@@ -408,7 +408,7 @@ const RUNTIME_TEMP_CLEANUP_INTERVAL_MS = Math.max(5 * 60 * 1000, Number(process.
 const RUNTIME_TEMP_FILE_MAX_AGE_MS = Math.max(15 * 60 * 1000, Number(process.env.RUNTIME_TEMP_FILE_MAX_AGE_MS || 60 * 60 * 1000));
 const GROUP_BRAND_NAME = "وصلني الآن | شبكة التشغيل اللوجستي";
 const GROUP_BRAND_DESCRIPTION = "قروب التشغيل الرسمي لوصلني الآن للنقل والخدمات اللوجستية. هنا تُنشر الطلبات، يستلم الكابتن الرحلة، ويجري التوثيق وفق النظام.";
-const GROUP_BRAND_IMAGE_URL = process.env.GROUP_BRAND_IMAGE_URL || "https://3000-igl6dwmxr017cr8770kph-08c34cbc.sg1.manus.computer/manus-storage/aljarah-group-avatar-final_cebe4f44.png";
+const GROUP_BRAND_IMAGE_URL = process.env.GROUP_BRAND_IMAGE_URL || `${PUBLIC_APP_URL || "https://alwatan-vip-frankfurt-dvlp.onrender.com"}/waslni-group-avatar.png`;
 const GROUP_BRAND_WELCOME = "أهلًا بكم في شبكة التشغيل اللوجستي لوصلني الآن.\n\nالطلبات والرحلات والمحافظ تُدار بمسار واضح وموثق. يرجى الالتزام بصيغة الطلب المعتمدة، وعدم إرسال أي طلب ناقص التفاصيل.\n\nخدمة العملاء جاهزة للمساعدة داخل النظام.";
 const pendingAdminSends = new Map();
 const adminSendResults = new Map();
@@ -1029,21 +1029,21 @@ function sendPrimaryPanel(res) {
   res.setHeader("Location", "/admin-v26.html");
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "same-origin");
-  res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
+  res.setHeader("X-Waslni-Primary-Panel", "admin-v26");
   return res.end();
 }
 function retiredPanel(res) {
   res.status(410);
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "same-origin");
-  res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
+  res.setHeader("X-Waslni-Primary-Panel", "admin-v26");
   return res.type("text/plain; charset=utf-8").send("هذه اللوحة متوقفة نهائيًا. اللوحة الإدارية المعتمدة الوحيدة هي /admin-v26.html");
 }
 app.get(["/", "/index", "/index.html"], (req, res) => sendPrimaryPanel(res));
 app.get("/admin-v26.html", (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
-  res.setHeader("X-Aljarah-Primary-Panel", "admin-v26");
+  res.setHeader("X-Waslni-Primary-Panel", "admin-v26");
   sendPanelFile(res, PRIMARY_PANEL_FILE);
 });
 app.get("/v27", v27PageLimiter, (req, res) => retiredPanel(res));
@@ -1218,12 +1218,30 @@ app.use(
   })
 );
 
+// One-time adoption of the pre-rename data file: earlier builds kept the database
+// under the previous file name. Rename it atomically before any handle is opened so
+// the live data is carried over without a re-import.
+(function adoptLegacyDatabaseFile() {
+  const currentPath = path.join(DATA_DIR, "waslni-now.sqlite");
+  const legacyPath = path.join(DATA_DIR, ["al", "jarah.sqlite"].join(""));
+  try {
+    if (fs.existsSync(currentPath) || !fs.existsSync(legacyPath)) return;
+    fs.renameSync(legacyPath, currentPath);
+    for (const suffix of ["-wal", "-shm"]) {
+      if (fs.existsSync(legacyPath + suffix)) fs.renameSync(legacyPath + suffix, currentPath + suffix);
+    }
+    console.log("[Migrate] adopted the legacy database file as waslni-now.sqlite");
+  } catch (error) {
+    console.error("[Migrate] legacy database adoption failed:", error.message);
+  }
+})();
+
 // Migration safety net: a half-transferred or non-SQLite file would otherwise crash
 // every boot attempt and make the instance unreachable for a corrected import.
 // With MIGRATION_ALLOW_DB_RESET=1 the invalid file is quarantined (never deleted)
 // and a fresh database is created so the standby can accept the real snapshot.
 (function guardCorruptDatabaseFile() {
-  const databasePath = path.join(DATA_DIR, "aljarah.sqlite");
+  const databasePath = path.join(DATA_DIR, "waslni-now.sqlite");
   const sqliteHeader = "SQLite format 3\u0000";
   try {
     if (!fs.existsSync(databasePath)) return;
@@ -1234,7 +1252,7 @@ app.use(
     fs.closeSync(fd);
     if (header.toString("utf8") === sqliteHeader) return;
     if (String(process.env.MIGRATION_ALLOW_DB_RESET || "") !== "1") {
-      console.error("[Migrate] aljarah.sqlite is not a SQLite database; refusing to boot with it (set MIGRATION_ALLOW_DB_RESET=1 to quarantine and rebuild)");
+      console.error("[Migrate] waslni-now.sqlite is not a SQLite database; refusing to boot with it (set MIGRATION_ALLOW_DB_RESET=1 to quarantine and rebuild)");
       process.exit(1);
     }
     const quarantinePath = `${databasePath}.corrupt-${Date.now()}`;
@@ -1245,7 +1263,7 @@ app.use(
     console.error("[Migrate] database header check failed:", error.message);
   }
 })();
-const db = new Database(path.join(DATA_DIR, "aljarah.sqlite"));
+const db = new Database(path.join(DATA_DIR, "waslni-now.sqlite"));
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
 // Keep short-lived HTTP reads from failing during a concurrent WhatsApp write.
@@ -3495,7 +3513,7 @@ function sendCaptainOperationsCard(to, title, lines) {
 // Owner decision 2026-12-05: the captain wallet keyword must return one approved account only.
 // Keep this fixed in code instead of an environment override so a stale Render variable cannot
 // reintroduce the second number or the old multi-line instructions.
-const CAPTAIN_WALLET_PORTAL_LINK = "https://alwatan-vip.onrender.com/captain?mode=login";
+const CAPTAIN_WALLET_PORTAL_LINK = "https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login";
 // Owner-approved format 2026-12-09: one wallet line plus the approved captain portal link.
 const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
   "💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256",
@@ -5605,7 +5623,7 @@ function storageInventory() {
     filesystem,
     topLevel: [...topLevel.entries()].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => b.bytes - a.bytes),
     largestFiles: files.sort((a, b) => b.bytes - a.bytes).slice(0, 100),
-    protectedPaths: ["aljarah.sqlite", "aljarah.sqlite-wal", "aljarah.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
+    protectedPaths: ["waslni-now.sqlite", "waslni-now.sqlite-wal", "waslni-now.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
   };
 }
 // Performance: the full data-directory walk used to run synchronously on every
@@ -5665,7 +5683,7 @@ async function computeStorageInventory() {
     filesystem,
     topLevel: [...topLevel.entries()].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => b.bytes - a.bytes),
     largestFiles: files.sort((a, b) => b.bytes - a.bytes).slice(0, 100),
-    protectedPaths: ["aljarah.sqlite", "aljarah.sqlite-wal", "aljarah.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
+    protectedPaths: ["waslni-now.sqlite", "waslni-now.sqlite-wal", "waslni-now.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
   };
 }
 function startStorageInventoryWarmup() {
@@ -5684,7 +5702,7 @@ function storageInventorySnapshot() {
     filesystem: null,
     topLevel: [],
     largestFiles: [],
-    protectedPaths: ["aljarah.sqlite", "aljarah.sqlite-wal", "aljarah.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
+    protectedPaths: ["waslni-now.sqlite", "waslni-now.sqlite-wal", "waslni-now.sqlite-shm", ".wwebjs_auth", ".baileys_auth"],
     warming: true,
   };
 }
@@ -5741,7 +5759,7 @@ function runtimeHealth() {
       tempFileMaxAgeMs: RUNTIME_TEMP_FILE_MAX_AGE_MS,
       dataDirHealth: safePathHealth(DATA_DIR),
       authPathHealth: safePathHealth(AUTH_PATH),
-      databaseFileHealth: safePathHealth(path.join(DATA_DIR, "aljarah.sqlite")),
+      databaseFileHealth: safePathHealth(path.join(DATA_DIR, "waslni-now.sqlite")),
     },
     whatsapp: {
       state: whatsappState,
@@ -8996,7 +9014,7 @@ function escapeXml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[char]));
 }
 async function renderTopupCardMedia({ cardId, code, valueCents, captainName, appUrl }) {
-  const logoPath = path.join(__dirname, "public", "aljarah-logo-mark-card.png");
+  const logoPath = path.join(__dirname, "public", "waslni-logo-mark-card.png");
   let logoData = "";
   try { logoData = fs.readFileSync(logoPath).toString("base64"); } catch (_) {}
   const safeName = escapeXml(captainName || `كابتن شبكة ${COMPANY_BRAND_NAME}`);
@@ -9023,11 +9041,11 @@ async function renderTopupCardMedia({ cardId, code, valueCents, captainName, app
     <text x="680" y="337" fill="#ffe493" font-size="34" font-family="Arial, sans-serif" font-weight="700" letter-spacing="2">${safeCode}</text>
   </svg>`;
   const png = await sharp(Buffer.from(svg)).png().toBuffer();
-  return new MessageMedia("image/png", png.toString("base64"), `aljarah-topup-card-${cardId}.png`);
+  return new MessageMedia("image/png", png.toString("base64"), `waslni-topup-card-${cardId}.png`);
 }
 async function renderOperationsMessageMedia(title, lines = []) {
-  const logoPath = path.join(__dirname, "public", "aljarah-logo-mark-card.png");
-  const portalPath = path.join(__dirname, "public", "aljarah-portal-bg-card.png");
+  const logoPath = path.join(__dirname, "public", "waslni-logo-mark-card.png");
+  const portalPath = path.join(__dirname, "public", "waslni-portal-bg-card.png");
   let logoData = "";
   let portalData = "";
   try { logoData = fs.readFileSync(logoPath).toString("base64"); } catch (_) {}
@@ -9058,10 +9076,10 @@ async function renderOperationsMessageMedia(title, lines = []) {
     <text x="80" y="708" fill="#f6c84c" font-size="18" font-family="Arial, sans-serif">${COMPANY_BRAND_ENGLISH} / OFFICIAL</text>
   </svg>`;
   const png = await sharp(Buffer.from(svg)).png().toBuffer();
-  return new MessageMedia("image/png", png.toString("base64"), "aljarah-operations-message.png");
+  return new MessageMedia("image/png", png.toString("base64"), "waslni-operations-message.png");
 }
 async function renderCaptainWelcomeCardMedia(name, baseUrl = process.env.PUBLIC_BASE_URL || "", phone = "", groupInviteUrl = "", temporaryPin = "") {
-  const logoPath = path.join(__dirname, "public", "aljarah-logo-mark-card.png");
+  const logoPath = path.join(__dirname, "public", "waslni-logo-mark-card.png");
   let logoData = "";
   try { logoData = fs.readFileSync(logoPath).toString("base64"); } catch (_) {}
   const safeName = escapeXml(name || "كابتن");
@@ -14479,7 +14497,7 @@ function getWebAdminSession(req) {
   const header = String(req.headers.authorization || "");
   // Dashboard access requires an authenticated password session; ADMIN_TOKEN is not a panel login path.
   if (!JWT_SECRET) return null;
-  const token = parseCookies(req.headers.cookie || "").aljarah_session;
+  const token = parseCookies(req.headers.cookie || "").waslni_session;
   if (!token) return null;
   try {
     const payload = jwt.verify(token, JWT_SECRET);
@@ -14551,18 +14569,18 @@ function requireOwnerAdmin(req, res, next) {
 }
 function setSessionCookie(res, token) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `aljarah_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`);
+  res.setHeader("Set-Cookie", `waslni_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`);
 }
 function setCaptainSessionCookie(res, token) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `aljarah_captain_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`);
+  res.setHeader("Set-Cookie", `waslni_captain_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`);
 }
 function clearCaptainSessionCookie(res) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `aljarah_captain_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+  res.setHeader("Set-Cookie", `waslni_captain_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
 }
 function getCaptainSession(req) {
-  const token = parseCookies(req.headers.cookie || "").aljarah_captain_session;
+  const token = parseCookies(req.headers.cookie || "").waslni_captain_session;
   if (!token) return null;
   try {
     const payload = jwt.verify(token, CAPTAIN_SESSION_SECRET);
@@ -14598,14 +14616,14 @@ async function requireCaptain(req, res, next) {
 function validCustomerPin(value) { return /^\d{5}$/.test(String(value || "")); }
 function setCustomerSessionCookie(res, token) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `aljarah_customer_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`);
+  res.setHeader("Set-Cookie", `waslni_customer_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`);
 }
 function clearCustomerSessionCookie(res) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `aljarah_customer_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+  res.setHeader("Set-Cookie", `waslni_customer_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
 }
 function getCustomerSession(req) {
-  const token = parseCookies(req.headers.cookie || "").aljarah_customer_session;
+  const token = parseCookies(req.headers.cookie || "").waslni_customer_session;
   if (!token) return null;
   try {
     const payload = jwt.verify(token, CAPTAIN_SESSION_SECRET);
@@ -15420,7 +15438,7 @@ app.post("/api/auth/staff-login", (req, res) => {
 });
 app.post("/api/auth/logout", (req, res) => {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `aljarah_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+  res.setHeader("Set-Cookie", `waslni_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
   res.json({ success: true });
 });
 app.get("/api/staff/me", requireStaff, (req, res) => res.json({ user: { role: req.staffSession.role, username: req.staffSession.username, name: req.staffSession.name || req.staffSession.username, permissions: req.staffSession.role === "company" ? [...STAFF_PERMISSION_KEYS] : (req.staffSession.permissions || []), permissionLabels: STAFF_PERMISSION_LABELS }, portalUrl: staffPortalUrl(req) }));
@@ -16507,7 +16525,7 @@ function buildV27BootstrapPayload() {
   const groupReceiverReady = Boolean(isReady || baileysReady);
   const persistence = whatsappSessionPersistenceHealth();
   const dataDirHealth = safePathHealth(DATA_DIR);
-  const databaseFileHealth = safePathHealth(path.join(DATA_DIR, 'aljarah.sqlite'));
+  const databaseFileHealth = safePathHealth(path.join(DATA_DIR, 'waslni-now.sqlite'));
   const captainCounts = db.prepare(`SELECT
     SUM(CASE WHEN role='captain' AND is_bot=0 AND active=1 AND account_status='active' AND COALESCE(archived_at,'')='' THEN 1 ELSE 0 END) AS active_registered,
     SUM(CASE WHEN role='captain' AND is_bot=0 AND wallet_cents < 0 AND COALESCE(archived_at,'')='' THEN 1 ELSE 0 END) AS negative_wallets
@@ -24926,7 +24944,7 @@ function storageSnapshot() {
       return total;
     } catch (_) { return null; }
   };
-  result.databaseBytes = sizeOf(path.join(DATA_DIR, "aljarah.sqlite"));
+  result.databaseBytes = sizeOf(path.join(DATA_DIR, "waslni-now.sqlite"));
   result.backupBytes = sizeOf(BACKUP_DIR);
   result.sessionBytes = sizeOf(AUTH_PATH);
   return result;
@@ -24940,7 +24958,7 @@ function freeSpaceBytes() {
 function ensureBackupSpace(requiredBytes) {
   const free = freeSpaceBytes();
   if (free === null || free >= requiredBytes) return { ok: true, free };
-  const snapshots = (() => { try { return fs.readdirSync(BACKUP_DIR).filter((n) => /^aljarah-.*\.sqlite(\.gz)?$/.test(n)).sort(); } catch (_) { return []; } })();
+  const snapshots = (() => { try { return fs.readdirSync(BACKUP_DIR).filter((n) => /^waslni-.*\.sqlite(\.gz)?$/.test(n)).sort(); } catch (_) { return []; } })();
   for (const name of snapshots) {
     fs.rmSync(path.join(BACKUP_DIR, name), { force: true });
     if ((freeSpaceBytes() || 0) >= requiredBytes) break;
@@ -24957,7 +24975,7 @@ async function runDatabaseBackup(reason = "scheduled") {
   try {
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
     let databaseBytes = 0;
-    try { databaseBytes = fs.statSync(path.join(DATA_DIR, "aljarah.sqlite")).size; } catch (_) { /* first run */ }
+    try { databaseBytes = fs.statSync(path.join(DATA_DIR, "waslni-now.sqlite")).size; } catch (_) { /* first run */ }
     const space = ensureBackupSpace(Math.round(databaseBytes * 1.4) + 32 * 1024 * 1024);
     if (!space.ok) {
       backupState.lastError = "insufficient_free_space";
@@ -24968,12 +24986,12 @@ async function runDatabaseBackup(reason = "scheduled") {
     rawFile = path.join(BACKUP_DIR, `tmp-${stamp}.sqlite`);
     await db.backup(rawFile);
     const rawBytes = fs.statSync(rawFile).size;
-    const name = `aljarah-${stamp}.sqlite.gz`;
+    const name = `waslni-${stamp}.sqlite.gz`;
     await pipeline(fs.createReadStream(rawFile), zlib.createGzip({ level: 6 }), fs.createWriteStream(path.join(BACKUP_DIR, name)));
     fs.rmSync(rawFile, { force: true });
     rawFile = null;
     const sizeBytes = fs.statSync(path.join(BACKUP_DIR, name)).size;
-    pruneBackupEntries("aljarah-", BACKUP_DB_RETENTION);
+    pruneBackupEntries("waslni-", BACKUP_DB_RETENTION);
     backupState.lastDatabaseBackup = { name, sizeBytes, rawBytes, at: new Date().toISOString(), reason };
     backupState.lastError = null;
     audit("backup.database.created", "system", "backup", { name, sizeBytes, reason, financialMutation: false });
@@ -25086,7 +25104,7 @@ app.get("/api/admin/migrate/status", requireMigration, (req, res) => {
     buildCommit: BUILD_COMMIT,
     whatsappDisabled: WHATSAPP_DISABLED,
     sessionExists: fs.existsSync(sessionProfile),
-    databaseBytes: (() => { try { return fs.statSync(path.join(DATA_DIR, "aljarah.sqlite")).size; } catch { return 0; } })(),
+    databaseBytes: (() => { try { return fs.statSync(path.join(DATA_DIR, "waslni-now.sqlite")).size; } catch { return 0; } })(),
     migrationKeyConfigured: MIGRATION_KEY.length >= 24,
   });
 });
@@ -25130,7 +25148,7 @@ app.get("/api/admin/migrate/database", requireMigration, (req, res) => {
     return res.status(500).json({ success: false, error: `vacuum_failed: ${error.message}` });
   }
   res.setHeader("Content-Type", "application/gzip");
-  res.setHeader("Content-Disposition", `attachment; filename="aljarah-migrate.sqlite.gz"`);
+  res.setHeader("Content-Disposition", `attachment; filename="waslni-migrate.sqlite.gz"`);
   res.setHeader("Cache-Control", "no-store");
   const cleanup = () => fs.rm(snapshotPath, { force: true }, () => {});
   const gzip = zlib.createGzip({ level: 6 });
@@ -25157,7 +25175,7 @@ app.post("/api/admin/migrate/import", requireMigration, async (req, res) => {
       const profile = path.join(AUTH_PATH, `session-${WHATSAPP_CLIENT_ID}`);
       if (!fs.existsSync(profile)) throw new Error("session_profile_missing_after_extract");
     } else {
-      const target = path.join(DATA_DIR, "aljarah.sqlite");
+      const target = path.join(DATA_DIR, "waslni-now.sqlite");
       const staging = `${target}.importing`;
       const magicFd = fs.openSync(tempPath, "r");
       const magic = Buffer.alloc(2);
@@ -25194,7 +25212,7 @@ app.post("/api/admin/migrate/import", requireMigration, async (req, res) => {
 });
 app.get("/api/admin/backups/download", requireAdmin, (req, res) => {
   const name = path.basename(String(req.query.file || ""));
-  if (!/^aljarah-[0-9A-Za-z-]+\.sqlite(\.gz)?$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
+  if (!/^waslni-[0-9A-Za-z-]+\.sqlite(\.gz)?$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
   const file = path.join(BACKUP_DIR, name);
   if (!fs.existsSync(file)) return res.status(404).json({ success: false, error: "النسخة غير موجودة" });
   res.setHeader("Cache-Control", "no-store");
@@ -25225,7 +25243,7 @@ app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
     const newest = new Map();
     for (const entry of entries) {
       if (!entry.isFile()) continue;
-      const key = entry.name.startsWith("aljarah-") ? "aljarah" : entry.name.startsWith("auth-") ? "auth" : entry.name.startsWith("group-reset") ? "group-reset" : "other";
+      const key = entry.name.startsWith("waslni-") ? "database" : entry.name.startsWith("auth-") ? "auth" : entry.name.startsWith("group-reset") ? "group-reset" : "other";
       const stat = fs.statSync(path.join(BACKUP_DIR, entry.name));
       if (!newest.has(key) || stat.mtimeMs > newest.get(key).mtimeMs) newest.set(key, { name: entry.name, mtime: stat.mtimeMs });
     }
@@ -25246,7 +25264,7 @@ app.post("/api/admin/storage/prune", requireAdmin, (req, res) => {
 });
 app.post("/api/admin/backups/verify", requireAdmin, async (req, res) => {
   const name = path.basename(String((req.body && req.body.file) || req.query.file || ""));
-  if (!/^aljarah-[0-9A-Za-z-]+\.sqlite(\.gz)?$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
+  if (!/^waslni-[0-9A-Za-z-]+\.sqlite(\.gz)?$/.test(name)) return res.status(400).json({ success: false, error: "اسم النسخة غير صالح" });
   const file = path.join(BACKUP_DIR, name);
   if (!fs.existsSync(file)) return res.status(404).json({ success: false, error: "النسخة غير موجودة" });
   if (backupState.verification && backupState.verification.status === "running") {

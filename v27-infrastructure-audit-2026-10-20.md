@@ -35,7 +35,7 @@
 | [alezwa-owner-control](https://github.com/aljarrahmahmoud15-tech/alezwa-owner-control) | خاص، آخر تحديث 2026-10-09 | تطبيق Owner Control مستقل بواجهة TypeScript/React، وليس بوت WhatsApp الحالي | مكمل محتمل، لا ينقل المشروع إليه |
 | [wasselni-owner-dashboard](https://github.com/aljarrahmahmoud15-tech/wasselni-owner-dashboard) | خاص، آخر تحديث 2026-10-08 | لوحة/تطبيق منفصل، دون تعريف Render مباشر | لا ينقل إليه |
 | [wasselni-ops](https://github.com/aljarrahmahmoud15-tech/wasselni-ops) | أقدم، آخر تحديث 2026-09-30 | لوحة PostgreSQL بسيطة على الخطة المجانية، بلا جلسة WhatsApp | غير مناسب للإنتاج الحالي |
-| [aljarah-operations](https://github.com/aljarrahmahmoud15-tech/aljarah-operations) | أقدم، آخر تحديث 2026-09-17 | نسخة عمليات مستقلة، لها هوية وتشغيل منفصلان | تبقى معزولة |
+| [waslni-operations](https://github.com/aljarrahmahmoud15-tech/waslni-operations) | أقدم، آخر تحديث 2026-09-17 | نسخة عمليات مستقلة، لها هوية وتشغيل منفصلان | تبقى معزولة |
 | [whatsapp-server-group-only](https://github.com/aljarrahmahmoud15-tech/whatsapp-server-group-only) | خاص، آخر تحديث 2026-09-19 | نسخة WhatsApp أقدم، بلا ميزات V27 الحالية | تبقى مرجعًا/احتياطيًا |
 | [whatsapp-server](https://github.com/aljarrahmahmoud15-tech/whatsapp-server) | عام، آخر تحديث 2026-10-16 | خدمة WhatsApp عامة TypeScript/Deno، مختلفة عن عقد V27 | غير مناسب للنقل |
 | [makdevs-server](https://github.com/aljarrahmahmoud15-tech/makdevs-server) | أقدم | خادم سابق، وليس مصدر V27 المنشور | لا يستخدم |
@@ -61,7 +61,7 @@
 ### الخدمات الأخرى
 
 - `whatsapserver-meta` و`-meta-bot-2026-`: بوتات/خدمات Meta موازية.
-- `alshaikh-delivery` و`taj-delivery-tmbg` و`aljarah-operations`: عمليات أو فروع منفصلة بهويات مستقلة.
+- `alshaikh-delivery` و`taj-delivery-tmbg` و`waslni-operations`: عمليات أو فروع منفصلة بهويات مستقلة.
 - `nexora-core`: خدمة Node مستقلة، وفحص `/health` ناجح، لكنها ليست بوت WhatsApp الحالي.
 - `nexora-db`: PostgreSQL 16، قاعدة منفصلة.
 - `nexora-terminal-control`: خدمة Node للتحكم الطرفي.

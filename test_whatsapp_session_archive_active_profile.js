@@ -60,7 +60,7 @@ function readTree(dir) {
   return out;
 }
 
-const CLIENT_ID = "aljarah-test-scope";
+const CLIENT_ID = "waslni-test-scope";
 const ACTIVE = `session-${CLIENT_ID}`;
 
 // 1) Legacy behaviour (no options): old profiles renamed, the active profile is left untouched.
@@ -68,14 +68,14 @@ const ACTIVE = `session-${CLIENT_ID}`;
   const root = tempAuthPath();
   try {
     seedProfile(root, ACTIVE, { "Session/Current Session": "active-bytes" });
-    seedProfile(root, "session-aljarah-other", { "Session/Current Session": "stale-bytes" });
+    seedProfile(root, "session-waslni-other", { "Session/Current Session": "stale-bytes" });
     fs.writeFileSync(path.join(root, "keep.txt"), "not a session");
     const archive = loadHelper({ authPath: root, clientId: CLIENT_ID });
     const report = archive();
     assert.equal(report.activeProfile, ACTIVE);
     assert.equal(report.activeProfileArchived, false, "default call must not touch the active profile");
     assert.deepEqual([...report.skipped], [ACTIVE]);
-    assert.deepEqual([...report.archived].map((item) => item.name), ["session-aljarah-other"]);
+    assert.deepEqual([...report.archived].map((item) => item.name), ["session-waslni-other"]);
     assert.ok(fs.existsSync(path.join(root, ACTIVE)), "active profile must still exist in place");
     assert.equal(fs.readdirSync(root).includes("keep.txt"), true, "non-session files must be ignored");
     assert.ok(report.archiveRoot.endsWith(path.join(".archived-sessions")));
@@ -89,7 +89,7 @@ const ACTIVE = `session-${CLIENT_ID}`;
   const root = tempAuthPath();
   try {
     seedProfile(root, ACTIVE, { "Session/Current Session": "wedged-bytes", "Default/lockfile": "lock" });
-    seedProfile(root, "session-aljarah-other", { "Session/Current Session": "stale-bytes" });
+    seedProfile(root, "session-waslni-other", { "Session/Current Session": "stale-bytes" });
     const archive = loadHelper({ authPath: root, clientId: CLIENT_ID });
     const report = archive({ includeActiveProfile: true });
 

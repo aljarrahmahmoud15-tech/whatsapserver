@@ -1,9 +1,9 @@
-# Frankfurt standby for the approved Aljarah bot service.
-# Runs with WhatsApp disabled until the session and database are transferred and
-# the Oregon instance is suspended, so only one WhatsApp session is ever active.
+# Frankfurt production service for Waslni Now (وصلني الآن).
+# Runs exactly one WhatsApp session on the approved bot number and the approved
+# database; the blueprint stays manual so live environment values are authoritative.
 services:
   - type: web
-    name: alwatan-vip-frankfurt
+    name: waslni-now-frankfurt
     runtime: docker
     plan: 1c-2g
     region: frankfurt
@@ -34,6 +34,6 @@ services:
       - key: QR_PUBLIC
         value: "false"
       - key: WHATSAPP_DISABLED
-        value: "1"
+        value: "0"
       - key: MIGRATION_KEY
         sync: false

@@ -2,7 +2,7 @@ const CACHE_NAME = 'alezwa-passenger-v2';
 const APP_SHELL = [
   '/book.html',
   '/manifest.webmanifest',
-  '/aljarah-logo-mark-clean.webp'
+  '/waslni-logo-mark-clean.webp'
 ];
 
 self.addEventListener('install', event => {

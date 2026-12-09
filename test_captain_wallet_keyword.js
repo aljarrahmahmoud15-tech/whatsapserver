@@ -7,13 +7,13 @@ const source = fs.readFileSync('server.js', 'utf8');
 
 const APPROVED_WALLET_TEXT = [
   '💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256',
-  '🔗 بوابة الكباتن: https://alwatan-vip.onrender.com/captain?mode=login',
+  '🔗 بوابة الكباتن: https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login',
 ].join('\n');
 
 function walletInstructionsFromSource() {
   assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[/, 'wallet instruction constant exists');
   assert.match(source, /"💳 شحن المحفظة — Orange Money — عمر الشرمان — 0775200256",/);
-  assert.match(source, /const CAPTAIN_WALLET_PORTAL_LINK = "https:\/\/alwatan-vip\.onrender\.com\/captain\?mode=login";/);
+  assert.match(source, /const CAPTAIN_WALLET_PORTAL_LINK = "https:\/\/alwatan-vip-frankfurt-dvlp\.onrender\.com\/captain\?mode=login";/);
   assert.match(source, /`🔗 بوابة الكباتن: \$\{CAPTAIN_WALLET_PORTAL_LINK\}`/);
   return APPROVED_WALLET_TEXT;
 }
@@ -63,7 +63,7 @@ test('wallet instructions are fixed to the approved Omar account only', () => {
   assert.equal((configured.match(/Orange Money/g) || []).length, 1);
   assert.equal(configured.split('\n').length, 2, 'wallet line plus the approved captain portal link');
   assert.match(configured, /0775200256/);
-  assert.match(configured, /https:\/\/alwatan-vip\.onrender\.com\/captain\?mode=login/);
+  assert.match(configured, /https:\/\/alwatan-vip-frankfurt-dvlp\.onrender\.com\/captain\?mode=login/);
   assert.doesNotMatch(configured, /0779110123|فادي الجراح/);
   assert.doesNotMatch(source, /process\.env\.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS/,
     'a stale environment variable must not override the approved single-account reply');

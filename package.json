@@ -1,7 +1,7 @@
 {
-  "name": "whatsapserver",
+  "name": "waslni-now",
   "version": "3.0.0",
-  "description": "Al-Jarah Logistics WhatsApp operations and wallet system",
+  "description": "Waslni Now — WhatsApp operations and wallet system",
   "main": "server.js",
   "scripts": {
     "start": "node --expose-gc --max-old-space-size=${NODE_HEAP_MB:-768} server.js",

@@ -16,6 +16,6 @@ assert.match(server, /res\.status\(410\)/, 'retired panels return HTTP 410');
 assert.ok(!server.includes('sendFile(path.join(__dirname, "admin.html"))'), 'legacy admin.html is no longer served');
 assert.ok(!server.includes('sendFile(path.join(__dirname, "public", "admin-v27.html"))'), 'V27 dashboard file is no longer served');
 assert.ok(!server.includes('app.get("/waslni-v26", (req, res) => {\n  res.setHeader("Cache-Control", "no-cache");'), 'waslni-v26 alias no longer serves V26');
-assert.ok(server.includes('X-Aljarah-Primary-Panel'), 'responses identify the adopted panel');
+assert.ok(server.includes('X-Waslni-Primary-Panel'), 'responses identify the adopted panel');
 assert.ok(page.includes('اللوحة الرئيسية للمشروع'), 'the panel shows it is the adopted primary dashboard');
 console.log('V26 is the single approved admin panel; all aliases return HTTP 410: PASS');
