@@ -43,3 +43,9 @@ test('event loop lag and slow requests are measured', () => {
   assert.match(source, /\[Perf\] slow request/);
   assert.match(source, /eventLoopLagMs, buildCommit: BUILD_COMMIT/);
 });
+
+test('event loop lag variable is declared before the health route uses it', () => {
+  assert.ok(source.indexOf('let eventLoopLagMs = 0;') > 0);
+  assert.ok(source.indexOf('let eventLoopLagMs = 0;') < source.indexOf('app.get("/health"'), 'lag variable must be module scope before /health');
+  assert.ok(source.indexOf('let eventLoopLagMs = 0;') < source.indexOf('const httpServer = app.listen'), 'lag variable must not live inside the listen callback');
+});

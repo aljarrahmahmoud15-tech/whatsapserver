@@ -25035,12 +25035,7 @@ function startReadinessMonitor() {
 }
 reconcileConfiguredGroupFromEnvironment();
 
-const httpServer = app.listen(PORT, () => {
-  console.log(`[HTTP] listening on ${PORT}`);
-  // Keep origin connections alive longer than the CDN/proxy idle window so that
-  // page loads and panel API calls reuse one TCP connection instead of paying a
-  // new handshake (and a new Oregon round trip) on every request.
-  // Performance instrumentation: measure real event-loop stalls (the cause of the
+// Performance instrumentation: measure real event-loop stalls (the cause of the
 // occasional multi-second health delay) and log any request slower than 1.5s.
 let eventLoopLagMs = 0;
 let eventLoopLagPeakMs = 0;
@@ -25058,7 +25053,12 @@ let eventLoopLagPeakMs = 0;
   }, 1000);
   timer.unref?.();
 })();
-httpServer.keepAliveTimeout = 65000;
+const httpServer = app.listen(PORT, () => {
+  console.log(`[HTTP] listening on ${PORT}`);
+  // Keep origin connections alive longer than the CDN/proxy idle window so that
+  // page loads and panel API calls reuse one TCP connection instead of paying a
+  // new handshake (and a new Oregon round trip) on every request.
+  httpServer.keepAliveTimeout = 65000;
   httpServer.headersTimeout = 66000;
   httpServer.requestTimeout = 300000;
   console.log(`[Config] phone=${BOT_PHONE_INTL || BOT_PHONE} data=${DATA_DIR}`);
