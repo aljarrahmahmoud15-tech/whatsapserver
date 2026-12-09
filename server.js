@@ -1225,6 +1225,30 @@ db.pragma("mmap_size = 268435456");
 db.pragma("temp_store = MEMORY");
 db.pragma("synchronous = NORMAL");
 db.pragma("wal_autocheckpoint = 2000");
+// Diagnostics: any SQLite statement slower than 200ms is logged with its SQL so
+// the remaining event-loop stalls can be traced to an exact query instead of guessed.
+(function instrumentSlowStatements(database) {
+  try {
+    const statementProto = Object.getPrototypeOf(database.prepare("SELECT 1"));
+    for (const method of ["get", "all", "run", "iterate"]) {
+      const original = statementProto[method];
+      if (typeof original !== "function") continue;
+      statementProto[method] = function instrumented(...args) {
+        const startedNs = process.hrtime.bigint();
+        try { return original.apply(this, args); }
+        finally {
+          const elapsedMs = Number(process.hrtime.bigint() - startedNs) / 1e6;
+          if (elapsedMs > 200) {
+            const sql = String(this.source || "unknown").replace(/\s+/g, " ").slice(0, 220);
+            console.warn(`[Perf] slow sql ${method} ${elapsedMs.toFixed(0)}ms: ${sql}`);
+          }
+        }
+      };
+    }
+  } catch (error) {
+    console.warn(`[Perf] sql instrumentation unavailable: ${error?.message || error}`);
+  }
+})(db);
 // This is a separate, non-authoritative owner-control projection. It never replaces
 // or mutates the production database, WhatsApp auth folders, or group configuration.
 const ownerControlStore = createOwnerControlStore({ dataDir: DATA_DIR });
