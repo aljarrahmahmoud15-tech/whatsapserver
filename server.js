@@ -24391,7 +24391,6 @@ app.post("/api/admin/group/send-captain-welcome-test", requireAdmin, async (req,
     return res.status(502).json({ success: false, operationId, sendState: "failed", error: String(error?.message || error).slice(0, 240), mutation: "none", walletChanged: false });
   }
 });
-app.post("/api/admin/send-captain-welcome-direct-test", requireAdmin, async (req, res) => {
 app.post("/api/admin/group/send-test-text", requireAdmin, async (req, res) => {
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 10)) return res.status(429).json({ error: "Too many administrative actions; try again later", mutation: "none" });
   const officialGroupId = configuredRuntimeGroupId();
@@ -24421,6 +24420,8 @@ app.post("/api/admin/group/send-test-text", requireAdmin, async (req, res) => {
     return res.status(502).json({ success: false, operationId, sendState: "failed", error: String(error?.message || error).slice(0, 240), mutation: "none", walletChanged: false });
   }
 });
+app.post("/api/admin/send-captain-welcome-direct-test", requireAdmin, async (req, res) => {
+
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 10)) return res.status(429).json({ error: "Too many administrative actions; try again later" });
   const phone = phoneWithCountry(String(req.body?.phone || "").trim());
   const chatId = phone ? `${phone}@c.us` : "";
