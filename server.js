@@ -271,8 +271,8 @@ const WHATSAPP_CLIENT_ID = process.env.WHATSAPP_CLIENT_ID?.trim() || `waslni-${W
 // Owner-approved 2026-11-22: a normal request debits 13% downloader + 3% company = 16% of the executor wallet.
 // An «أوردر» request debits 20% downloader + 3% company = 23% (owner-approved 2026-12-10). The company share is 3.00% for both kinds.
 // These constants are fresh-database defaults only. Live rates are read from the settings table via
-// currentSettlementPolicy(); the owner changed the normal request to 12% + 3% = 15% on 2026-11-24 through
-// PATCH /api/admin/settings/settlement (orders unchanged at 17% + 3% = 20%).
+// currentSettlementPolicy(); the owner changed the normal request to 13% + 2% = 15% on 2026-11-24 through
+// PATCH /api/admin/settings/settlement, then the «اوردر» kind to 20% + 3% = 23% on 2026-12-10.
 const COMPANY_RATE_BPS = 300;
 const PRODUCER_RATE_BPS = 1300;
 // Owner-approved 2026-12-10: «اوردر» = 20% to the order poster + 3% to the company (23% debit).
