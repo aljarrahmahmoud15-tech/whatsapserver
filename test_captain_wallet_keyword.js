@@ -6,12 +6,12 @@ const vm = require('node:vm');
 const source = fs.readFileSync('server.js', 'utf8');
 
 const APPROVED_CAPTAIN_LINK = 'https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login';
-const APPROVED_WALLET_TEXT = ['Orange Money عمر الشرمان', '', APPROVED_CAPTAIN_LINK].join('\n');
+const APPROVED_WALLET_TEXT = ['Orange Money', 'عمر الشرمان', '0775200256', '', APPROVED_CAPTAIN_LINK].join('\n');
 
 function walletInstructionsFromSource() {
   assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[/, 'wallet instruction constant exists');
-  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[\s*\n\s*"Orange Money عمر الشرمان",\s*\n\s*"",\s*\n\s*CAPTAIN_WALLET_PORTAL_LINK,/,
-    'the reply is the Orange Money line with the account name then the captain link only');
+  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[\s*\n\s*"Orange Money",\s*\n\s*"عمر الشرمان",\s*\n\s*"0775200256",\s*\n\s*"",\s*\n\s*CAPTAIN_WALLET_PORTAL_LINK,/,
+    'the reply is the Orange Money wallet name, the holder name, the approved number, then the captain link only');
   return APPROVED_WALLET_TEXT;
 }
 
@@ -58,9 +58,11 @@ test('wallet instructions are fixed to the approved Omar account only', () => {
   const configured = walletInstructionsFromSource();
   assert.equal(configured, APPROVED_WALLET_TEXT);
   assert.equal((configured.match(/Orange Money/g) || []).length, 1);
-  assert.deepEqual(configured.split('\n'), ['Orange Money عمر الشرمان', '', APPROVED_CAPTAIN_LINK],
-    'the wallet reply is the Orange Money line with the account name then the captain link only');
-  assert.doesNotMatch(configured, /0779110123|0775969880|0775200256/);
+  assert.deepEqual(configured.split('\n'), ['Orange Money', 'عمر الشرمان', '0775200256', '', APPROVED_CAPTAIN_LINK],
+    'the wallet reply is the Orange Money wallet name, the holder name, the approved number, then the captain link only');
+  assert.match(configured, /\n0775200256\n/, 'the approved Omar Al-Sharman wallet number is present');
+  assert.doesNotMatch(configured, /0779110123|0775969880|0796229162|0787100977/,
+    'no other wallet number may leak into the reply');
   assert.doesNotMatch(source, /process\.env\.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS/,
     'a stale environment variable must not override the approved single-account reply');
 });
