@@ -6764,6 +6764,9 @@ async function handleIncomingVoiceMessagePolicy(message, { groupId, senderPhone 
     [VOICE_MESSAGE_DELETE_PERMIT]: true,
   });
   audit("voice_message_deletion.attempted", "message", messageId, { groupId, senderProtected: false, deleted: Boolean(deletion?.ok), deletionResult: deletion || null, financialMutation: false, orderMutation: false });
+  if (deletion?.ok === true && deletion?.revoked === true && typeof notifyCaptainUnapprovedMessageDeleted === "function") {
+    void Promise.resolve(notifyCaptainUnapprovedMessageDeleted({ phone: normalizedPhone, groupId, messageId, kind: "voice" })).catch(() => {});
+  }
   if (deletion?.ok === true && deletion?.revoked === true && typeof notifyOfficialGroupMessageDeletionReason === "function") {
     const senderName = typeof messageDeletionReasonSenderName === "function" ? messageDeletionReasonSenderName(message, normalizedPhone) : "";
     void Promise.resolve(notifyOfficialGroupMessageDeletionReason({ groupId, messageId, reason: "unapproved_audio_message", deletion, senderName, senderPhone: normalizedPhone })).catch(() => {});
@@ -6772,6 +6775,53 @@ async function handleIncomingVoiceMessagePolicy(message, { groupId, senderPhone 
 }
 function messageTextForPolicy(message) {
   return String(message?.body || message?.caption || "").replace(/\u200f|\u200e/g, " ").trim();
+}
+// Owner order 2026-12-10 («فعّل الحذف الغير معتمد ... يتم إرسال إلى الـ captain على الخاص
+// "تم حذف الغير معتمد فقط"»): every confirmed unapproved deletion sends one short private
+// notice to the captain who sent the deleted message. The notice is private only, carries no
+// balance or order details, never touches money, and is rate-limited per captain so a burst
+// of deleted messages cannot flood his chat.
+const UNAPPROVED_DELETION_CAPTAIN_NOTICE_TEXT = "تم حذف الغير معتمد فقط";
+const UNAPPROVED_DELETION_CAPTAIN_NOTICE_COOLDOWN_MS = 5 * 60 * 1000;
+const unapprovedDeletionCaptainNoticeInFlight = new Set();
+const unapprovedDeletionCaptainNoticeLastSentAt = new Map();
+async function notifyCaptainUnapprovedMessageDeleted({ phone, groupId, messageId, kind }) {
+  const normalizedPhone = phoneWithCountry(phone);
+  const sourceKey = String(messageId || "").trim();
+  if (!normalizedPhone || !isValidJordanPhone(normalizedPhone) || !sourceKey) return { status: "invalid" };
+  const captain = typeof findActiveRegisteredUser === "function" ? findActiveRegisteredUser(normalizedPhone) : null;
+  if (!captain?.id) return { status: "not_registered" };
+  const lastSentAt = Number(unapprovedDeletionCaptainNoticeLastSentAt.get(captain.id) || 0);
+  if (lastSentAt && Date.now() - lastSentAt < UNAPPROVED_DELETION_CAPTAIN_NOTICE_COOLDOWN_MS) {
+    audit("captain.unapproved_message_deleted_notice_suppressed", "user", captain.id, { groupId, messageId: sourceKey, kind, reason: "cooldown", financialMutation: false, orderMutation: false });
+    return { status: "suppressed", reason: "cooldown" };
+  }
+  const idempotencyKey = `CAPTAIN-UNAPPROVED-DELETED-${captain.id}-${kind}-${messageIdCore(sourceKey) || sourceKey}`;
+  if (unapprovedDeletionCaptainNoticeInFlight.has(idempotencyKey)) return { status: "already_in_flight" };
+  const existing = db.prepare("SELECT id,delivery_status,message_id FROM notifications WHERE idempotency_key=? LIMIT 1").get(idempotencyKey);
+  if (existing?.delivery_status === "sent" || existing?.delivery_status === "uncertain") return { status: "already_sent", notificationId: existing.id };
+  const row = existing
+    ? { lastInsertRowid: existing.id }
+    : db.prepare("INSERT OR IGNORE INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key,created_at) VALUES(?,'captain','captain.unapproved_message.deleted',?,?, 'pending',?,?,?)").run(normalizedPhone, "تم حذف رسالة غير معتمدة", UNAPPROVED_DELETION_CAPTAIN_NOTICE_TEXT, sourceKey, idempotencyKey, now());
+  const notificationId = row.lastInsertRowid || existing?.id;
+  if (!notificationId) return { status: "duplicate" };
+  unapprovedDeletionCaptainNoticeInFlight.add(idempotencyKey);
+  try {
+    const recipient = await resolveWhatsAppRecipientId(normalizedPhone);
+    const result = recipient ? await sendWhatsAppAtMostOnce(recipient, UNAPPROVED_DELETION_CAPTAIN_NOTICE_TEXT, undefined, 30000) : { status: "failed" };
+    const deliveryStatus = result.status === "sent" ? "sent" : result.status === "uncertain" ? "uncertain" : "failed";
+    const sentMessageId = result.message?.id?._serialized || null;
+    db.prepare("UPDATE notifications SET delivery_status=?,message_id=? WHERE id=?").run(deliveryStatus, sentMessageId, notificationId);
+    if (deliveryStatus !== "failed") unapprovedDeletionCaptainNoticeLastSentAt.set(captain.id, Date.now());
+    audit("captain.unapproved_message_deleted_notified", "user", captain.id, { groupId, messageId: sourceKey, kind, deliveryStatus, idempotencyKey, privateOnly: true, financialMutation: false, orderMutation: false });
+    return { status: deliveryStatus, notificationId, messageId: sentMessageId };
+  } catch (error) {
+    db.prepare("UPDATE notifications SET delivery_status='failed' WHERE id=?").run(notificationId);
+    audit("captain.unapproved_message_deleted_notice_failed", "user", captain.id, { groupId, messageId: sourceKey, kind, error: String(error?.message || error).slice(0, 180), idempotencyKey, financialMutation: false });
+    return { status: "failed", notificationId };
+  } finally {
+    unapprovedDeletionCaptainNoticeInFlight.delete(idempotencyKey);
+  }
 }
 function messageHasApprovedGeneralMarker(message) {
   const text = messageTextForPolicy(message);
@@ -6813,6 +6863,9 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
     [GENERAL_UNAPPROVED_MESSAGE_DELETE_PERMIT]: true,
   });
   audit("general_message_deletion.attempted", "message", messageId, { groupId, senderProtected: false, deleted: Boolean(deletion?.ok), deletionResult: deletion || null, financialMutation: false, orderMutation: false });
+  if (deletion?.ok === true && deletion?.revoked === true && typeof notifyCaptainUnapprovedMessageDeleted === "function") {
+    void Promise.resolve(notifyCaptainUnapprovedMessageDeleted({ phone: normalizedPhone, groupId, messageId, kind: "general_message" })).catch(() => {});
+  }
   if (deletion?.ok === true && deletion?.revoked === true && typeof notifyOfficialGroupMessageDeletionReason === "function") {
     const senderName = typeof messageDeletionReasonSenderName === "function" ? messageDeletionReasonSenderName(message, normalizedPhone) : "";
     void Promise.resolve(notifyOfficialGroupMessageDeletionReason({ groupId, messageId, reason: "unapproved_general_message", deletion, senderName, senderPhone: normalizedPhone })).catch(() => {});
