@@ -4805,7 +4805,11 @@ const GENERAL_MESSAGE_DELETION_EMERGENCY_STOP_KEY = "official_group_unapproved_m
 // are enabled. The low-balance path keeps its exact identity and financial guards.
 // Owner order 2026-12-10 («فعل الحذف الغير معتمد»): the general unapproved-message path is
 // unlocked and follows its owner setting again; voice deletion and every other path stay locked.
-const LOW_BALANCE_ONLY_DELETION_LOCK = true;
+// Owner order 2026-12-10 21:16 («فعل حذف المقطع الصوتيه»): the voice path is unlocked as well
+// and follows its own owner setting (still disabled by default until the owner enables it through
+// PATCH /api/admin/settings/voice-message-deletion). The low-balance acceptance permit keeps its
+// exact identity and financial guards, and the general text path stays off through its own flag.
+const LOW_BALANCE_ONLY_DELETION_LOCK = false;
 const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance";
 function voiceMessageDeletionEnabled() {
   return LOW_BALANCE_ONLY_DELETION_LOCK ? false : readBooleanSetting(VOICE_MESSAGE_DELETION_SETTING_KEY, false);
@@ -4825,8 +4829,8 @@ function voiceMessageDeletionPolicyResponse() {
     scope: "official_group_only",
     appliesTo: "new_incoming_audio_and_ptt_messages",
     excludes: ["owner", "group_admin", "bot_outgoing_messages"],
-    // The historical voice permit remains in the code for defense-in-depth tests, but the lock
-    // above makes the live path unreachable: only low-balance acceptance deletion is permitted.
+    // Owner order 2026-12-10: the lock is released, so the live voice permit follows the owner
+    // setting. While the setting is off the handler still stops at the disabled check.
     deletionPath: LOW_BALANCE_ONLY_DELETION_LOCK ? "locked_low_balance_acceptance_only" : "voice_permit",
     financialMutation: false,
     orderMutation: false,

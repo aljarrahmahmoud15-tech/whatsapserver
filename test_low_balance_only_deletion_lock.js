@@ -3,7 +3,9 @@
 // Owner decision 2026-12-09: only the exact rejected «تم» message for an insufficient
 // order commission may be deleted; voice and every other message-deletion path stay locked.
 // Owner order 2026-12-10 («فعل الحذف الغير معتمد»): the general unapproved-message path is
-// unlocked and follows its owner setting again, while voice deletion stays locked.
+// unlocked and follows its owner setting again.
+// Owner order 2026-12-10 21:16 («فعل حذف المقطع الصوتيه»): the voice path is unlocked too and
+// follows its own stored setting; the low-balance acceptance guards stay untouched.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
@@ -15,7 +17,8 @@ const slice = (startMarker, endMarker) => {
   return source.slice(start, end);
 };
 
-assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK = true/);
+assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK = false/,
+  "the owner order releases the lock so the voice path follows its setting");
 assert.match(source, /const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance"/);
 
 const voiceEnabled = slice("function voiceMessageDeletionEnabled()", "\nfunction voiceMessageDeletionEmergencyStopped()");
