@@ -4802,6 +4802,8 @@ const GENERAL_MESSAGE_DELETION_EMERGENCY_STOP_KEY = "official_group_unapproved_m
 // order commission may be deleted. General unapproved-message deletion, voice deletion,
 // and every other WhatsApp message-deletion path stay locked even if their stored flags
 // are enabled. The low-balance path keeps its exact identity and financial guards.
+// Owner order 2026-12-10 («فعل الحذف الغير معتمد»): the general unapproved-message path is
+// unlocked and follows its owner setting again; voice deletion and every other path stay locked.
 const LOW_BALANCE_ONLY_DELETION_LOCK = true;
 const LOW_BALANCE_ONLY_DELETION_LOCK_REASON = "owner_policy_only_insufficient_balance_acceptance";
 function voiceMessageDeletionEnabled() {
@@ -5363,25 +5365,27 @@ function voiceBookingIntakeFailedRetryEligible(row) {
     && elapsedSinceLastAttempt <= VOICE_BOOKING_INTAKE_RETRY_WINDOW_MS;
 }
 function generalMessageDeletionEnabled() {
-  return LOW_BALANCE_ONLY_DELETION_LOCK ? false : readBooleanSetting(GENERAL_MESSAGE_DELETION_SETTING_KEY, false);
+  // Owner order 2026-12-10 («فعل الحذف الغير معتمد»): the general unapproved-message path follows
+  // the owner setting again. The voice path stays locked by LOW_BALANCE_ONLY_DELETION_LOCK.
+  return readBooleanSetting(GENERAL_MESSAGE_DELETION_SETTING_KEY, false);
 }
 function generalMessageDeletionEmergencyStopped() {
   return readBooleanSetting(GENERAL_MESSAGE_DELETION_EMERGENCY_STOP_KEY, false);
 }
 function generalMessageDeletionPolicyResponse() {
   const enabled = generalMessageDeletionEnabled();
-  const emergencyStopped = LOW_BALANCE_ONLY_DELETION_LOCK ? true : generalMessageDeletionEmergencyStopped();
+  const emergencyStopped = generalMessageDeletionEmergencyStopped();
   return {
     enabled,
     emergencyStopped,
-    effective: !LOW_BALANCE_ONLY_DELETION_LOCK && enabled && !emergencyStopped,
-    locked: LOW_BALANCE_ONLY_DELETION_LOCK,
-    lockReason: LOW_BALANCE_ONLY_DELETION_LOCK ? LOW_BALANCE_ONLY_DELETION_LOCK_REASON : null,
+    effective: enabled && !emergencyStopped,
+    locked: false,
+    lockReason: null,
     scope: "official_group_only",
     appliesTo: "new_incoming_text_and_captioned_image_messages_without_approved_marker",
     preserves: ["تم", "راكب", "أوردر", "links", "explicit_prices", "owner", "group_admin", "bot_outgoing_messages"],
     imagePriceDetection: "caption_or_message_text_only;_images_without_text_are_preserved",
-    deletionPath: LOW_BALANCE_ONLY_DELETION_LOCK ? "locked_low_balance_acceptance_only" : "general_permit",
+    deletionPath: "general_permit",
     financialMutation: false,
     orderMutation: false,
   };
@@ -16212,10 +16216,6 @@ app.patch("/api/admin/settings/general-message-deletion", requireOwnerAdmin, adm
   const body = req.body && typeof req.body === "object" ? req.body : {};
   if (body.enabled !== undefined && typeof body.enabled !== "boolean") return res.status(400).json({ error: "enabled يجب أن يكون true أو false" });
   if (body.emergencyStopped !== undefined && typeof body.emergencyStopped !== "boolean") return res.status(400).json({ error: "emergencyStopped يجب أن يكون true أو false" });
-  if (LOW_BALANCE_ONLY_DELETION_LOCK && body.enabled === true) {
-    audit("admin.general_message_deletion_policy.blocked_by_owner_lock", "system", "general_message_deletion", { requested: true, lockReason: LOW_BALANCE_ONLY_DELETION_LOCK_REASON, financialMutation: false, orderMutation: false });
-    return res.status(409).json({ success: false, mutation: "none", error: "حذف الرسائل غير المعتمدة مقفل بقرار المالك؛ المسموح فقط حذف رسالة «تم» عند عدم كفاية رصيد الكابتن.", policy: generalMessageDeletionPolicyResponse() });
-  }
   const before = generalMessageDeletionPolicyResponse();
   const enabled = body.enabled === undefined ? before.enabled : body.enabled;
   const emergencyStopped = body.emergencyStopped === undefined ? before.emergencyStopped : body.emergencyStopped;

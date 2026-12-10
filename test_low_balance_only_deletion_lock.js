@@ -1,8 +1,9 @@
 "use strict";
 
 // Owner decision 2026-12-09: only the exact rejected «تم» message for an insufficient
-// order commission may be deleted. General, voice, and every other message-deletion
-// path stay locked even when their stored owner flags are enabled.
+// order commission may be deleted; voice and every other message-deletion path stay locked.
+// Owner order 2026-12-10 («فعل الحذف الغير معتمد»): the general unapproved-message path is
+// unlocked and follows its owner setting again, while voice deletion stays locked.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
@@ -22,25 +23,30 @@ assert.match(voiceEnabled, /return LOW_BALANCE_ONLY_DELETION_LOCK \? false : rea
   "a stored voice flag must never enable audio deletion while the lock is active");
 
 const generalEnabled = slice("function generalMessageDeletionEnabled()", "\nfunction generalMessageDeletionEmergencyStopped()");
-assert.match(generalEnabled, /return LOW_BALANCE_ONLY_DELETION_LOCK \? false : readBooleanSetting/,
-  "a stored general flag must never enable text deletion while the lock is active");
+assert.match(generalEnabled, /return readBooleanSetting\(GENERAL_MESSAGE_DELETION_SETTING_KEY, false\)/,
+  "the owner order unlocks the general text path so it follows its stored setting");
+assert.doesNotMatch(generalEnabled, /LOW_BALANCE_ONLY_DELETION_LOCK \? false :/,
+  "the general text path is no longer gated by the voice lock");
 
-for (const name of ["voiceMessageDeletionPolicyResponse", "generalMessageDeletionPolicyResponse"]) {
-  const policy = slice(`function ${name}()`, "\nfunction ");
-  assert.match(policy, /locked: LOW_BALANCE_ONLY_DELETION_LOCK/);
-  assert.match(policy, /lockReason:/);
-  assert.match(policy, /locked_low_balance_acceptance_only/);
-  assert.match(policy, /effective: !LOW_BALANCE_ONLY_DELETION_LOCK && enabled && !emergencyStopped/);
-}
+const voicePolicy = slice("function voiceMessageDeletionPolicyResponse()", "\nfunction ");
+assert.match(voicePolicy, /locked: LOW_BALANCE_ONLY_DELETION_LOCK/);
+assert.match(voicePolicy, /lockReason:/);
+assert.match(voicePolicy, /locked_low_balance_acceptance_only/);
+assert.match(voicePolicy, /effective: !LOW_BALANCE_ONLY_DELETION_LOCK && enabled && !emergencyStopped/);
+const generalPolicy = slice("function generalMessageDeletionPolicyResponse()", "\nfunction ");
+assert.match(generalPolicy, /locked: false/);
+assert.match(generalPolicy, /lockReason: null/);
+assert.match(generalPolicy, /deletionPath: "general_permit"/);
+assert.match(generalPolicy, /effective: enabled && !emergencyStopped/);
 
 const voiceRoute = slice('app.patch("/api/admin/settings/voice-message-deletion"', '\napp.get("/api/admin/settings/general-message-deletion"');
 assert.match(voiceRoute, /LOW_BALANCE_ONLY_DELETION_LOCK && body\.enabled === true/);
 assert.match(voiceRoute, /blocked_by_owner_lock/);
 assert.match(voiceRoute, /res\.status\(409\)/);
 const generalRoute = slice('app.patch("/api/admin/settings/general-message-deletion"', '\napp.patch("/api/admin/settings/customer-booking"');
-assert.match(generalRoute, /LOW_BALANCE_ONLY_DELETION_LOCK && body\.enabled === true/);
-assert.match(generalRoute, /blocked_by_owner_lock/);
-assert.match(generalRoute, /res\.status\(409\)/);
+assert.doesNotMatch(generalRoute, /blocked_by_owner_lock/,
+  "the owner order removed the 409 lock from the general text route");
+assert.match(generalRoute, /setSetting\(GENERAL_MESSAGE_DELETION_SETTING_KEY, enabled \? "1" : "0"\)/);
 
 const voicePermit = slice("function voiceMessageDeletePermitValid(context, groupId)", "\nasync function deleteWhatsAppMessageForEveryone");
 assert.match(voicePermit, /voiceMessageDeletionEnabled\(\)/);
