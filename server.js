@@ -3517,12 +3517,16 @@ function sendCaptainOperationsCard(to, title, lines) {
 const CAPTAIN_WALLET_PORTAL_LINK = "https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login";
 // Owner-approved format 2026-12-10 (final): the wallet reply carries the captain portal link,
 // the approved Omar Al-Sharaman Orange Money number and the account holder name only.
+// Owner order 2026-12-11 («عندما يرسل الكابتن كلمة محفظة النظام يرد عليه مباشرة على الجروب
+// الرسمي: Orange Money عمر الشرمان ثم رابط الكابتن فقط»): the reply is exactly these two
+// lines with no number, no emoji and no extra instructions.
 const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
+  "Orange Money عمر الشرمان",
+  "",
   CAPTAIN_WALLET_PORTAL_LINK,
-  "Orange Money 0775200256",
-  "🌹عمر الشرمان 🌹",
 ].join("\n");
-const CAPTAIN_WALLET_REPLY_COOLDOWN_MS = 10 * 60 * 1000;
+// «يرد عليه مباشرة»: a short duplicate guard only, so every wallet request is answered at once.
+const CAPTAIN_WALLET_REPLY_COOLDOWN_MS = 15 * 1000;
 const CAPTAIN_WALLET_GROUP_REPLY_TTL_MS = 2 * 60 * 1000;
 const captainWalletGroupReplyAt = new Map();
 function captainWalletGroupReplyAllowed(phone) {
@@ -3623,15 +3627,8 @@ async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageI
         deliveryStatus = result.status === "uncertain" ? "uncertain" : "sent";
         messageId = result.message?.id?._serialized || null;
         // Keep the group quiet: the bot removes only its own reply after two minutes.
-        const sentMessage = result.message;
-        if (sentMessage && typeof sentMessage.delete === "function") {
-          const timer = setTimeout(() => {
-            Promise.resolve(sentMessage.delete(true)).catch((error) => {
-              audit("group.captain.wallet.topup_instructions.auto_delete_failed", "group", targetGroup, { error: String(error?.message || error).slice(0, 180), financialMutation: false, groupMutation: false });
-            });
-          }, CAPTAIN_WALLET_GROUP_REPLY_TTL_MS);
-          timer.unref?.();
-        }
+        // The reply stays visible in the group; it is never auto-deleted, so the captain can
+        // always see the approved wallet line and the portal link.
       }
     } else deliveryError = "whatsapp_not_ready";
   } catch (error) {

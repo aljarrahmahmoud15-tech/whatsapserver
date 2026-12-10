@@ -6,12 +6,12 @@ const vm = require('node:vm');
 const source = fs.readFileSync('server.js', 'utf8');
 
 const APPROVED_CAPTAIN_LINK = 'https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login';
-const APPROVED_WALLET_TEXT = [APPROVED_CAPTAIN_LINK, 'Orange Money 0775200256', '🌹عمر الشرمان 🌹'].join('\n');
+const APPROVED_WALLET_TEXT = ['Orange Money عمر الشرمان', '', APPROVED_CAPTAIN_LINK].join('\n');
 
 function walletInstructionsFromSource() {
   assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[/, 'wallet instruction constant exists');
-  assert.match(source, /CAPTAIN_WALLET_PORTAL_LINK,\s*\n\s*"Orange Money 0775200256",\s*\n\s*"🌹عمر الشرمان 🌹",/,
-    'the reply is the captain link, the approved number and the account name');
+  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[\s*\n\s*"Orange Money عمر الشرمان",\s*\n\s*"",\s*\n\s*CAPTAIN_WALLET_PORTAL_LINK,/,
+    'the reply is the Orange Money line with the account name then the captain link only');
   return APPROVED_WALLET_TEXT;
 }
 
@@ -58,9 +58,9 @@ test('wallet instructions are fixed to the approved Omar account only', () => {
   const configured = walletInstructionsFromSource();
   assert.equal(configured, APPROVED_WALLET_TEXT);
   assert.equal((configured.match(/Orange Money/g) || []).length, 1);
-  assert.deepEqual(configured.split('\n'), [APPROVED_CAPTAIN_LINK, 'Orange Money 0775200256', '🌹عمر الشرمان 🌹'],
-    'the wallet reply is the captain link, the approved number and the account name');
-  assert.doesNotMatch(configured, /0779110123|0775969880/);
+  assert.deepEqual(configured.split('\n'), ['Orange Money عمر الشرمان', '', APPROVED_CAPTAIN_LINK],
+    'the wallet reply is the Orange Money line with the account name then the captain link only');
+  assert.doesNotMatch(configured, /0779110123|0775969880|0775200256/);
   assert.doesNotMatch(source, /process\.env\.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS/,
     'a stale environment variable must not override the approved single-account reply');
 });
