@@ -269,13 +269,14 @@ const BOT_FINANCIAL_MODE = "company";
 const WHATSAPP_CLIENT_ID = process.env.WHATSAPP_CLIENT_ID?.trim() || `waslni-${WHATSAPP_IDENTITY_SCOPE}`;
 // Settlement policy: the value after the fare marker is external and never credits the executor.
 // Owner-approved 2026-11-22: a normal request debits 13% downloader + 3% company = 16% of the executor wallet.
-// An «أوردر» request debits 17% downloader + 3% company = 20%. The company share is 3.00% for both kinds.
+// An «أوردر» request debits 20% downloader + 3% company = 23% (owner-approved 2026-12-10). The company share is 3.00% for both kinds.
 // These constants are fresh-database defaults only. Live rates are read from the settings table via
 // currentSettlementPolicy(); the owner changed the normal request to 12% + 3% = 15% on 2026-11-24 through
 // PATCH /api/admin/settings/settlement (orders unchanged at 17% + 3% = 20%).
 const COMPANY_RATE_BPS = 300;
 const PRODUCER_RATE_BPS = 1300;
-const SPECIAL_ORDER_RATE_BPS = 1700;
+// Owner-approved 2026-12-10: «اوردر» = 20% to the order poster + 3% to the company (23% debit).
+const SPECIAL_ORDER_RATE_BPS = 2000;
 const SPECIAL_ORDER_COMPANY_FROM_PRODUCER_RATE_BPS = 300;
 const COMPANY_FROM_PRODUCER_RATE_BPS = 300;
 const APPROVED_SETTLEMENT_POLICY_VERSION = "13_3_normal_17_3_order_v3";
@@ -5832,7 +5833,7 @@ function ensureSystemUsers() {
   } else if (settlementPolicyVersion === null) {
     setSetting("settlement_policy_version", "12_3_all_order_kinds_v2");
   }
-  // Owner-approved split policy: normal 13%+3%, «أوردر» 17%+3%. Applied once to every pre-split
+  // Owner-approved split policy: normal 13%+2%, «أوردر» 20%+3% (2026-12-10). Applied once to every pre-split
   // version (including the old two-field "owner_custom"). Owner edits saved after this point carry
   // OWNER_CUSTOM_SETTLEMENT_POLICY_VERSION and are never overwritten by a restart.
   const splitPolicyVersion = getSetting("settlement_policy_version");

@@ -9,9 +9,9 @@ const admin = fs.readFileSync('./admin.html', 'utf8');
 const normal15 = calculateSettlement({ priceCents: 1500, orderKind: 'normal' });
 const order15 = calculateSettlement({ priceCents: 1500, orderKind: 'order' });
 assert.equal(normal15.producerFeeCents + normal15.companyCents, 240, 'normal 15 JOD debits 2.40 JOD (16%)');
-assert.equal(order15.producerFeeCents + order15.companyCents, 300, 'order 15 JOD debits 3.00 JOD (20%)');
+assert.equal(order15.producerFeeCents + order15.companyCents, 345, 'order 15 JOD debits 3.45 JOD (23%)');
 assert.notEqual(normal15.confirmingCaptainFeeCents, order15.confirmingCaptainFeeCents, 'the two kinds must not settle identically');
-assert.equal(order15.producerFeeCents, 255, 'order 15 JOD: 17% to the downloader captain');
+assert.equal(order15.producerFeeCents, 300, 'order 15 JOD: 20% to the downloader captain');
 assert.equal(order15.companyCents, 45, 'order 15 JOD: 3% to the company');
 assert.equal(order15.executorWalletCreditCents, 0, 'the external fare never credits the executor');
 

@@ -22,11 +22,11 @@ assert.equal(settlement.producerFeeCents, 65);
 assert.equal(settlement.companyCents, 15);
 assert.equal(settlement.confirmingCaptainFeeCents, 80);
 const order5 = calculateSettlement({ priceCents: 500, orderKind: 'order' });
-assert.equal(order5.producerFeeCents, 85);
+assert.equal(order5.producerFeeCents, 100);
 assert.equal(order5.companyCents, 15);
-assert.equal(order5.confirmingCaptainFeeCents, 100);
+assert.equal(order5.confirmingCaptainFeeCents, 115);
 assert.equal(settlement.executorWalletCreditCents, 0);
-assert.equal(ORDER_PRODUCER_RATE_BPS, 1700);
+assert.equal(ORDER_PRODUCER_RATE_BPS, 2000);
 assert.equal(ORDER_COMPANY_RATE_BPS, 300);
 
 assert.match(admin, /id="settlementOrderProducerRate"/);
@@ -39,4 +39,4 @@ assert.match(ownerCardIntro, /تُقرأ مباشرة من الإعدادات ا
 assert.match(admin, /id="settlementPolicySummary"/);
 assert.match(admin, /summary\.textContent=`الطلب العادي: \$\{settlementPolicyState\?\.producerRatePercent/);
 assert.match(admin, /orderProducerRatePercent:orderProducer/);
-console.log('admin financial policy text guard passed: normal 13% + 3%, order 17% + 3%');
+console.log('admin financial policy text guard passed: normal 13% + 3%, order 20% + 3%');

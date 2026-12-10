@@ -157,11 +157,11 @@ test("a historical row settled at another rate keeps the rate that produced its 
 test("an odd price is labelled by the matching approved rate, not by a noisy ratio", () => {
   const odd = {
     ...orderRow,
-    price_cents: 333, settlement_producer_cents: 57, settlement_company_cents: 10, settlement_captain_fee_cents: 67,
+    price_cents: 333, settlement_producer_cents: 67, settlement_company_cents: 10, settlement_captain_fee_cents: 77,
     settlement_details_json: JSON.stringify({ orderNo: 941, priceCents: 333, orderKind: "order", producerRateBps: 1300, companyRateBps: 300 }),
   };
   assert.equal(odd.settlement_company_cents, 10, "round(333*3%) = 10 cents");
-  assert.equal(readers.settlementFinancials(odd).policy.producerRatePercent, 17, "17% reproduces 57 cents from 333");
+  assert.equal(readers.settlementFinancials(odd).policy.producerRatePercent, 20, "round(333*20%) = 67 cents, so the approved 20% labels it");
 });
 
 test("a row without recorded price metadata keeps the snapshot label instead of inventing one", () => {

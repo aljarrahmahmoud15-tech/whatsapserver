@@ -58,12 +58,12 @@ assert.ok(
 );
 assert.ok(
   server.includes('const PRODUCER_RATE_BPS = 1300;') &&
-  server.includes('const SPECIAL_ORDER_RATE_BPS = 1700;') &&
+  server.includes('const SPECIAL_ORDER_RATE_BPS = 2000;') &&
   server.includes('const COMPANY_FROM_PRODUCER_RATE_BPS = 300;') &&
   server.includes('const SPECIAL_ORDER_COMPANY_FROM_PRODUCER_RATE_BPS = 300;') &&
   !server.includes('const PRODUCER_RATE_BPS = 1200;') &&
   !server.includes('const SPECIAL_ORDER_RATE_BPS = 1200;'),
-  'the owner-approved 13%+3% normal and 17%+3% order rates are policy constants'
+  'the owner-approved 13%+3% normal and 20%+3% order rates are policy constants'
 );
 assert.ok(
   server.includes('if (getSetting(key) === null) setSetting(key, value);') &&
