@@ -16828,6 +16828,26 @@ app.get("/api/admin/diagnostics/last-group-event", requireAdmin, (req, res) => r
   official: { groupId: lastOfficialGroupEventGroupId, telemetry: lastOfficialGroupMessageTelemetry },
   ignored: { groupId: lastIgnoredGroupEventGroupId, telemetry: lastIgnoredGroupMessageTelemetry },
 }));
+// Owner-requested live test: send the exact wallet reply that a captain's «محفظة» keyword
+// produces, straight to the official group, without impersonating any captain and without any
+// financial or order mutation. Owner-only and confirmation-guarded.
+app.post("/api/admin/group/wallet-reply-test", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  if (String(req.body?.confirmation || "") !== "TEST_WALLET_REPLY_IN_OFFICIAL_GROUP") {
+    return res.status(400).json({ success: false, mutation: "none", error: "تأكيد الاختبار TEST_WALLET_REPLY_IN_OFFICIAL_GROUP مطلوب" });
+  }
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId || !isConfiguredGroup(groupId)) return res.status(400).json({ success: false, mutation: "none", error: "لا يوجد قروب رسمي مضبوط" });
+  if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "البوت غير جاهز" });
+  try {
+    const result = await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: `wallet-reply-test-${Date.now()}`, senderPhone: null, captainName: null });
+    audit("admin.wallet_reply_test", "group", groupId, { result, text: CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, financialMutation: false, orderMutation: false });
+    const delivered = result?.status === "sent" || result?.status === "uncertain";
+    return res.json({ success: delivered, mutation: "none", groupId, text: CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, result, financialMutation: false, orderMutation: false });
+  } catch (error) {
+    audit("admin.wallet_reply_test.failed", "group", groupId, { error: String(error?.message || error).slice(0, 180), financialMutation: false });
+    return res.status(500).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 180) });
+  }
+});
 app.get("/api/admin/group/summary", requireAdmin, async (req, res) => {
   const groupId = configuredRuntimeGroupId();
   if (!groupId || !isConfiguredGroup(groupId)) {
