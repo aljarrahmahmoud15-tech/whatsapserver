@@ -19365,6 +19365,14 @@ app.post("/api/admin/captains/group-link", requireOwnerAdmin, adminMutationLimit
   void runCaptainGroupLinkBroadcast({ runKey, members: recipients.members, inviteUrl, message: run.message });
   return res.status(202).json({ success: true, started: true, resumed: false, ...run });
 });
+app.post("/api/admin/captains/group-link/:runKey/cancel", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const runKey = String(req.params.runKey || "").trim();
+  const run = captainGroupLinkBroadcasts.get(runKey);
+  if (!run) return res.status(404).json({ success: false, error: "عملية الإرسال غير موجودة في الذاكرة الحالية" });
+  run.cancelled = true;
+  audit("captain.group_link.cancel_requested", "system", runKey, { total: run.total, processed: run.processed, sent: run.sent, financialMutation: false, groupMutation: false });
+  return res.json({ success: true, cancelled: true, ...run });
+});
 app.get("/api/admin/captains/group-link/:runKey", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   const runKey = String(req.params.runKey || "").trim();
   const run = captainGroupLinkBroadcasts.get(runKey);
