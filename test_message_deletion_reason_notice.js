@@ -243,6 +243,7 @@ const voiceContext = (world) => ({ message: world.originalMessage, reason: "unap
   };
   vm.createContext(noticeSandbox);
   vm.runInContext(`${slice("const MESSAGE_DELETION_REASON_TEXTS = Object.freeze({", "\nasync function handleIncomingVoiceMessagePolicy")}
+MESSAGE_DELETION_GROUP_NOTICE_ENABLED = true; // owner order 2026-12-12 keeps it false in production
 this.notify = notifyOfficialGroupMessageDeletionReason; this.text = messageDeletionReasonNoticeText; this.senderName = messageDeletionReasonSenderName; this.label = messageDeletionReasonSenderLabel; this.recent = messageDeletionReasonRecentSender;`, noticeSandbox);
   const confirmed = { ok: true, requested: true, revoked: true, method: "message.delete" };
   const base = { groupId: OFFICIAL, reason: "unapproved_audio_message", deletion: confirmed, senderName: "أبو أحمد", senderPhone: SENDER_A };

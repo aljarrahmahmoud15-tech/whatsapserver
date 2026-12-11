@@ -6776,7 +6776,12 @@ function messageDeletionReasonSenderName(message, senderPhone) {
   try { captain = typeof findCaptainByPhone === "function" ? findCaptainByPhone(senderPhone) : null; } catch (_) { captain = null; }
   return String(captain?.registration_name || captain?.name || message?._data?.notifyName || "").trim();
 }
+// Owner order 2026-12-12: «فقط لا ترسل عند كل حذف ... هذا القروب فقط للشغل الرسمي». The group
+// stays clean of deletion notices; only the captain receives a private «تم حذف الغير معتمد فقط».
+// Re-enabling group notices requires an explicit owner order and a code change.
+let MESSAGE_DELETION_GROUP_NOTICE_ENABLED = false;
 async function notifyOfficialGroupMessageDeletionReason({ groupId, messageId, reason, deletion, senderName, senderPhone }) {
+  if (!MESSAGE_DELETION_GROUP_NOTICE_ENABLED) return { status: "skipped", reason: "owner_group_notice_disabled" };
   if (!notificationEnabled("messageDeletionReasons")) return { status: "skipped", reason: "owner_notification_setting_disabled" };
   const reasonKey = String(reason || "");
   if (!MESSAGE_DELETION_REASON_TEXTS[reasonKey]) return { status: "skipped", reason: "unsupported_deletion_reason" };

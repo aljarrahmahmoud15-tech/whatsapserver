@@ -314,6 +314,7 @@ this.deleteCore = deleteWhatsAppMessageForEveryone;`, sandbox);
     };
     vm.createContext(noticeSandbox);
     vm.runInContext(`${slice("const MESSAGE_DELETION_REASON_TEXTS = Object.freeze({", "\nasync function handleIncomingVoiceMessagePolicy")}
+MESSAGE_DELETION_GROUP_NOTICE_ENABLED = true; // production default is false (owner order 2026-12-12)
 this.notify = notifyOfficialGroupMessageDeletionReason;`, noticeSandbox);
     const notice = await noticeSandbox.notify({ groupId: GROUP, messageId: ORIGINAL_ID, reason: "unapproved_general_message", deletion: result, senderName: "أبو أحمد", senderPhone: "sender-a" });
     assert.equal(notice.status, "sent", "a confirmed revoke now produces the reason notice in the group");
