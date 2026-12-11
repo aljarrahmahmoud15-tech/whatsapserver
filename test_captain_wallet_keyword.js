@@ -46,8 +46,11 @@ async function runGroupInstruction({ groupId, instructions }) {
   const end = source.indexOf('\nfunction ownerNotificationPhones()', start);
   assert.ok(start >= 0 && end > start, 'group wallet sender exists');
   const handler = source.slice(start, end);
+  const helpersStart = source.indexOf('function captainWalletCardHeading');
+  const helpersEnd = source.indexOf('// «يرد عليه مباشرة»', helpersStart);
+  const helpers = source.slice(helpersStart, helpersEnd);
   const result = await vm.runInNewContext(
-    `${handler}\nsendCaptainWalletTopupGroupInstructions({ groupId: ${JSON.stringify(groupId)}, sourceMessageId: 'fixture-source' })`,
+    `${helpers}\n${handler}\nsendCaptainWalletTopupGroupInstructions({ groupId: ${JSON.stringify(groupId)}, sourceMessageId: 'fixture-source' })`,
     context,
     { timeout: 1000 },
   );
@@ -90,7 +93,7 @@ test('captain wallet keyword sends configured instructions only to the approved 
 test('wallet trigger wiring remains captain-only and uses the official-group sender', () => {
   assert.match(source, /const captain = findActiveRegisteredUser\(phone\);/);
   assert.match(source, /if \(captain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/\.test\(normalized\)\)/);
-  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null, senderPhone = null, captainName = null \}\)/);
+  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null, senderPhone = null, captainName = null, ticketCode = null \}\)/);
   assert.match(source, /const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget\(groupId\);/);
   assert.match(source, /if \(officialGroupTarget && groupCaptain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/\.test\(normalizedGroupBody\)/);
   assert.match(source, /await sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId:/);
@@ -110,7 +113,7 @@ test('wallet trigger wiring remains captain-only and uses the official-group sen
 test('wallet keyword is captain-only and does not mutate wallet or group state', () => {
   assert.match(source, /const captain = findActiveRegisteredUser\(phone\);/);
   assert.match(source, /if \(captain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/.test\(normalized\)\)/);
-  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null, senderPhone = null, captainName = null \}\)/);
+  assert.match(source, /async function sendCaptainWalletTopupGroupInstructions\(\{ groupId, sourceMessageId = null, senderPhone = null, captainName = null, ticketCode = null \}\)/);
   assert.match(source, /const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget\(groupId\);/);
   assert.match(source, /if \(officialGroupTarget && groupCaptain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/.test\(normalizedGroupBody\)/);
   assert.match(source, /group\.captain\.wallet\.topup_instructions/);

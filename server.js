@@ -3577,6 +3577,21 @@ const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
   "",
   CAPTAIN_WALLET_PORTAL_LINK,
 ].join("\n");
+// Owner order 2026-12-12 («عندما يطلب الكابتن بطاقة يظهر اسم الكابتن أو رقم اللوحة في أول اسم
+// من الأسامي حتى يظهر أمام المالك للموافقة على إرسال البطاقة»): the card starts with the
+// captain's first name, and when no name is registered the ticket code identifies him instead.
+function captainWalletCardHeading(captainName, ticketCode = null) {
+  const cleaned = String(captainName || "").replace(/[^\p{L}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  const parts = cleaned ? cleaned.split(" ").filter(Boolean) : [];
+  const first = parts[0] && parts[0].length >= 2 ? parts[0] : parts.join(" ");
+  if (first) return first.slice(0, 24);
+  const code = String(ticketCode || "").trim().slice(0, 40);
+  return code ? `كابتن #${code}` : "كابتن";
+}
+function captainWalletCardText(captainName, ticketCode = null) {
+  const heading = captainWalletCardHeading(captainName, ticketCode);
+  return heading === "كابتن" ? CAPTAIN_WALLET_TOPUP_INSTRUCTIONS : `${heading}\n${CAPTAIN_WALLET_TOPUP_INSTRUCTIONS}`;
+}
 // «يرد عليه مباشرة»: a short duplicate guard only, so every wallet request is answered at once.
 const CAPTAIN_WALLET_REPLY_COOLDOWN_MS = 15 * 1000;
 const CAPTAIN_WALLET_GROUP_REPLY_TTL_MS = 2 * 60 * 1000;
@@ -3594,9 +3609,14 @@ function captainWalletGroupReplyAllowed(phone) {
   return true;
 }
 const captainWalletInstructionInFlight = new Set();
-async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = null }) {
+async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = null, captainName = null }) {
   const recipientPhone = phoneWithCountry(phone);
   if (!isValidJordanPhone(recipientPhone) || isBlockedPhone(recipientPhone)) return { status: "invalid" };
+  let resolvedCardName = captainName;
+  if (!resolvedCardName && typeof findCaptainByPhone === "function") {
+    try { resolvedCardName = findCaptainByPhone(recipientPhone)?.name || null; } catch (_) { resolvedCardName = null; }
+  }
+  const cardText = captainWalletCardText(resolvedCardName);
   const sourceKey = String(sourceMessageId || `${recipientPhone}-${Date.now()}`).trim();
   const idempotencyKey = `CAPTAIN-WALLET-INSTRUCTIONS-${sourceKey}`.slice(0, 100);
   if (captainWalletInstructionInFlight.has(idempotencyKey)) return { status: "pending", duplicate: true };
@@ -3607,10 +3627,10 @@ async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = nul
   let row = existing;
   if (row) {
     db.prepare("UPDATE notifications SET recipient_phone=?,recipient_role='captain',event=?,title=?,message=?,delivery_status='pending',source_message_id=? WHERE id=?")
-      .run(recipientPhone, "captain.wallet.topup_instructions", "شحن المحفظة", CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, sourceMessageId, row.id);
+      .run(recipientPhone, "captain.wallet.topup_instructions", "شحن المحفظة", cardText, sourceMessageId, row.id);
   } else {
     row = db.prepare("INSERT INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key,created_at) VALUES(?,'captain',?,?,?,'pending',?,?,?)")
-      .run(recipientPhone, "captain.wallet.topup_instructions", "شحن المحفظة", CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, sourceMessageId, idempotencyKey, now());
+      .run(recipientPhone, "captain.wallet.topup_instructions", "شحن المحفظة", cardText, sourceMessageId, idempotencyKey, now());
   }
   const notificationId = row.lastInsertRowid || row.id;
   captainWalletInstructionInFlight.add(idempotencyKey);
@@ -3622,7 +3642,7 @@ async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = nul
       const resolved = await resolveWhatsAppRecipientId(recipientPhone);
       const candidates = [...new Set([resolved, `${recipientPhone}@c.us`].map((value) => String(value || "").trim()).filter((value) => /@(c\.us|lid)$/.test(value)))];
       for (const recipient of candidates) {
-        const result = await sendWhatsAppAtMostOnce(recipient, CAPTAIN_WALLET_TOPUP_INSTRUCTIONS);
+        const result = await sendWhatsAppAtMostOnce(recipient, cardText);
         deliveryError = result.error || null;
         if (result.status === "sent" || result.status === "uncertain") {
           deliveryStatus = result.status === "uncertain" ? "uncertain" : "sent";
@@ -3647,7 +3667,8 @@ async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = nul
   });
   return { status: deliveryStatus, notificationId, messageId };
 }
-async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId = null, senderPhone = null, captainName = null }) {
+async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId = null, senderPhone = null, captainName = null, ticketCode = null }) {
+  const cardText = captainWalletCardText(captainName, ticketCode);
   const targetGroup = String(groupId || "").trim();
   if (!isOfficialGroupTarget(targetGroup)) return { status: "blocked", reason: "official_group_required" };
   const sourceKey = String(sourceMessageId || `${targetGroup}-${Date.now()}`).trim();
@@ -3661,10 +3682,10 @@ async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageI
   let row = existing;
   if (row) {
     db.prepare("UPDATE notifications SET recipient_phone=?,recipient_role='group',event=?,title=?,message=?,delivery_status='pending',source_message_id=? WHERE id=?")
-      .run(targetGroup, "group.captain.wallet.topup_instructions", title, CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, sourceMessageId, row.id);
+      .run(targetGroup, "group.captain.wallet.topup_instructions", title, cardText, sourceMessageId, row.id);
   } else {
     row = db.prepare("INSERT INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key,created_at) VALUES(?,'group',?,?,?,'pending',?,?,?)")
-      .run(targetGroup, "group.captain.wallet.topup_instructions", title, CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, sourceMessageId, idempotencyKey, now());
+      .run(targetGroup, "group.captain.wallet.topup_instructions", title, cardText, sourceMessageId, idempotencyKey, now());
   }
   const notificationId = row.lastInsertRowid || row.id;
   captainWalletInstructionInFlight.add(idempotencyKey);
@@ -3673,7 +3694,7 @@ async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageI
   let deliveryError = null;
   try {
     if (client && isReady) {
-      const result = await sendWhatsAppAtMostOnce(targetGroup, CAPTAIN_WALLET_TOPUP_INSTRUCTIONS);
+      const result = await sendWhatsAppAtMostOnce(targetGroup, cardText);
       deliveryError = result.error || null;
       if (result.status === "sent" || result.status === "uncertain") {
         deliveryStatus = result.status === "uncertain" ? "uncertain" : "sent";
@@ -3697,6 +3718,35 @@ async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageI
     walletMutation: false,
   });
   return { status: deliveryStatus, notificationId, messageId };
+}
+
+// Owner order 2026-12-12 (option 1): a captain asking for a card in the official group gets one
+// pending request that the owner sees in V26 with his name first. No card is issued, no balance is
+// credited and nothing is deducted here; the owner still approves the issue and the captain redeems
+// the code himself.
+function captainGroupTopupCardValueCents(message) {
+  const text = walletKeywordMessageText(message).replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)));
+  const match = text.match(/(?:^|\s)(5|10|15|20)(?:\s|$)/);
+  return match ? Number(match[1]) * 100 : 500;
+}
+function ensureCaptainGroupTopupCardRequest({ captain, message, sourceMessageId = null }) {
+  try {
+    const phone = phoneWithCountry(captain?.phone);
+    if (!captain?.id || !phone) return null;
+    const open = db.prepare("SELECT ticket_code,requested_value_cents FROM support_tickets WHERE account_ref=? AND category='topup_card' AND status IN ('new','in_progress') ORDER BY id DESC LIMIT 1").get(phone);
+    if (open) return { ticketCode: open.ticket_code, valueCents: Number(open.requested_value_cents || 0), created: false };
+    const valueCents = captainGroupTopupCardValueCents(message);
+    const ticketCode = createTicketCode();
+    const stamp = now();
+    db.prepare("INSERT INTO support_tickets(ticket_code,requester_name,account_ref,category,message,requested_value_cents,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'new',?,?)").run(ticketCode, captain.name || "كابتن", phone, "topup_card", "طلب بطاقة شحن من القروب الرسمي", valueCents, stamp, stamp);
+    audit("captain.topup_request.group_keyword.created", "support_ticket", ticketCode, { captainId: captain.id, requestedValueCents: valueCents, sourceMessageId, financialMutation: false, walletMutation: false, orderMutation: false }, captain.id);
+    const heading = captainWalletCardHeading(captain.name, ticketCode);
+    void notifyOperations({ event: "topup_request.group_keyword.created", title: `طلب بطاقة — ${heading}`, lines: [`الاسم: ${heading} · رقم الطلب: ${ticketCode}`, `القيمة المطلوبة: ${money(valueCents)} JOD`, "بانتظار موافقة المالك في لوحة V26 لإصدار البطاقة وإرسالها."], ownersOnly: true });
+    return { ticketCode, valueCents, created: true };
+  } catch (error) {
+    audit("captain.topup_request.group_keyword.failed", "support_ticket", "unknown", { error: String(error?.message || error).slice(0, 180), financialMutation: false, orderMutation: false });
+    return null;
+  }
 }
 function ownerNotificationPhones() {
   return [...GROUP_SETUP_OWNER_PHONES].map(phoneWithCountry).filter((phone, index, all) => phone && !isBotPhone(phone) && all.indexOf(phone) === index);
@@ -6839,6 +6889,8 @@ function messageTextForPolicy(message) {
 // operational request, never unapproved chatter. It is excluded from every automatic deletion
 // path in the official group, and the captain still receives the approved Orange Money instructions.
 const WALLET_KEYWORD_TEXT_PATTERN = /مح(?:فظ|فض)|شحن/u;
+// Owner order 2026-12-12: «بطاقة» is a card request keyword, never an unapproved message.
+const CAPTAIN_TOPUP_CARD_KEYWORD_PATTERN = /بطاق(?:ة|ه)/u;
 const WALLET_KEYWORD_REQUEST_MAX_LENGTH = 60;
 function walletKeywordMessageText(message) {
   return String(message?.body || message?.caption || "")
@@ -6855,6 +6907,12 @@ function isWalletKeywordMessage(message) {
 function isCaptainWalletKeywordRequest(message) {
   const text = walletKeywordMessageText(message);
   return Boolean(text) && text.length <= WALLET_KEYWORD_REQUEST_MAX_LENGTH && WALLET_KEYWORD_TEXT_PATTERN.test(text);
+}
+// Owner order 2026-12-12: «بطاقة» is a card request, not an unapproved message, so it is never
+// deleted and it answers with the card headed by the captain's name.
+function isCaptainTopupCardKeywordMessage(message) {
+  const text = walletKeywordMessageText(message);
+  return Boolean(text) && text.length <= WALLET_KEYWORD_REQUEST_MAX_LENGTH && CAPTAIN_TOPUP_CARD_KEYWORD_PATTERN.test(text);
 }
 // Owner order 2026-12-10 («فعّل الحذف الغير معتمد ... يتم إرسال إلى الـ captain على الخاص
 // "تم حذف الغير معتمد فقط"»): every confirmed unapproved deletion sends one short private
@@ -6933,7 +6991,7 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
   }
   const messageId = serializedMessageId(message);
   if (!messageId) return { status: "skipped", reason: "missing_message_id" };
-  if (typeof isWalletKeywordMessage === "function" && isWalletKeywordMessage(message)) {
+  if ((typeof isWalletKeywordMessage === "function" && isWalletKeywordMessage(message)) || (typeof isCaptainTopupCardKeywordMessage === "function" && isCaptainTopupCardKeywordMessage(message))) {
     audit("general_message_deletion.preserved_wallet_keyword", "message", messageId, { groupId, reason: "wallet_keyword", financialMutation: false, orderMutation: false });
     console.log(`[WhatsApp][MessageDelete] preserved_wallet_keyword message=${typeof orderTraceKey === "function" ? orderTraceKey(messageId) : String(messageId).slice(0, 12)}`);
     return { status: "preserved", reason: "wallet_keyword" };
@@ -12671,10 +12729,14 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
   const groupCaptain = typeof findActiveRegisteredUser === "function" ? findActiveRegisteredUser(senderPhone) : null;
   const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget(groupId);
   const walletKeywordRequest = Boolean(officialGroupTarget && groupCaptain && isCaptainWalletKeywordRequest(msg));
+  const topupCardRequest = Boolean(officialGroupTarget && groupCaptain && typeof isCaptainTopupCardKeywordMessage === "function" && isCaptainTopupCardKeywordMessage(msg));
   if (officialGroupTarget && groupCaptain && /^(محفظة|محفظه|شحن محفظة|شحن محفظه)$/.test(normalizedGroupBody) || walletKeywordRequest) {
     const isAdminSender = typeof isOfficialGroupAdminPhone === "function" && isOfficialGroupAdminPhone(senderPhone);
     if (!isAdminSender && captainWalletGroupReplyAllowed(senderPhone)) {
-      await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null, senderPhone, captainName: groupCaptain.name || null });
+      const cardRequest = topupCardRequest && typeof ensureCaptainGroupTopupCardRequest === "function"
+        ? ensureCaptainGroupTopupCardRequest({ captain: groupCaptain, message: msg, sourceMessageId: serializedMessageId(msg) || null })
+        : null;
+      await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null, senderPhone, captainName: groupCaptain.name || null, ticketCode: cardRequest?.ticketCode || null });
     }
     return;
   }
@@ -16968,10 +17030,13 @@ app.post("/api/admin/group/wallet-reply-test", requireOwnerAdmin, adminMutationL
   if (!groupId || !isConfiguredGroup(groupId)) return res.status(400).json({ success: false, mutation: "none", error: "لا يوجد قروب رسمي مضبوط" });
   if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "البوت غير جاهز" });
   try {
-    const result = await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: `wallet-reply-test-${Date.now()}`, senderPhone: null, captainName: null });
-    audit("admin.wallet_reply_test", "group", groupId, { result, text: CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, financialMutation: false, orderMutation: false });
+    const testPhone = String(req.body?.senderPhone || "").trim();
+    const testCaptain = testPhone && typeof findActiveRegisteredUser === "function" ? findActiveRegisteredUser(phoneWithCountry(testPhone)) : null;
+    const result = await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: `wallet-reply-test-${Date.now()}`, senderPhone: testPhone || null, captainName: testCaptain?.name || null, ticketCode: String(req.body?.ticketCode || "").trim() || null });
+    const text = captainWalletCardText(testCaptain?.name || null, String(req.body?.ticketCode || "").trim() || null);
+    audit("admin.wallet_reply_test", "group", groupId, { result, text, financialMutation: false, orderMutation: false });
     const delivered = result?.status === "sent" || result?.status === "uncertain";
-    return res.json({ success: delivered, mutation: "none", groupId, text: CAPTAIN_WALLET_TOPUP_INSTRUCTIONS, result, financialMutation: false, orderMutation: false });
+    return res.json({ success: delivered, mutation: "none", groupId, text, captainName: testCaptain?.name || null, result, financialMutation: false, orderMutation: false });
   } catch (error) {
     audit("admin.wallet_reply_test.failed", "group", groupId, { error: String(error?.message || error).slice(0, 180), financialMutation: false });
     return res.status(500).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 180) });
