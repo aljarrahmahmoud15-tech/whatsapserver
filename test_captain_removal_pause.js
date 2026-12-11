@@ -2,9 +2,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 const source = fs.readFileSync('server.js', 'utf8');
-assert.match(source, /const CAPTAIN_REMOVAL_PAUSED = true;/, 'captain removal must remain paused by default');
+assert.match(source, /const CAPTAIN_REMOVAL_PAUSED_DEFAULT = true;/, 'captain removal must default to paused');
+assert.match(source, /function captainRemovalPaused\(\) \{\s*\n\s*return readBooleanSetting\(CAPTAIN_REMOVAL_PAUSED_SETTING_KEY, CAPTAIN_REMOVAL_PAUSED_DEFAULT\);/, 'the owner must be able to resume removal live from a setting');
 assert.match(source, /function rejectCaptainRemovalWhilePaused\(/);
-assert.match(source, /captainRemovalPaused: CAPTAIN_REMOVAL_PAUSED/, 'health must expose the pause state for live verification');
+assert.match(source, /captainRemovalPaused: captainRemovalPaused\(\)/, 'health must expose the live pause state for verification');
 
 function route(startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -54,8 +55,8 @@ for (const [name, body, protectedEffect] of blockedRoutes) {
 }
 
 const purge = route('function purgeExperimentalCaptains()', 'async function resetGroupInBackground');
-assert.ok(purge.indexOf('CAPTAIN_REMOVAL_PAUSED') >= 0);
-assert.ok(purge.indexOf('CAPTAIN_REMOVAL_PAUSED') < purge.indexOf('DELETE FROM wallet_ledger'));
+assert.ok(/captainRemovalPaused\(\)/.test(purge), 'the purge must consult the live pause switch');
+assert.ok(purge.indexOf('captainRemovalPaused()') < purge.indexOf('DELETE FROM wallet_ledger'));
 
 const helper = route('function rejectCaptainRemovalWhilePaused(', 'function adminSendMessageMatches(');
 for (const marker of ['res.status(423)', 'code: "CAPTAIN_REMOVAL_PAUSED"', 'mutation: "none"', 'financialMutation: false', 'settlementMutation: false']) {

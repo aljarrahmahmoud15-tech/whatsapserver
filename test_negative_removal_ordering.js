@@ -9,7 +9,7 @@ assert.match(server, /async function enforceConfirmedOrderDebtRemoval\(/);
 assert.match(server, /negative_balance_removal_blocked/);
 assert.match(server, /negative_notification_blocked/);
 assert.match(server, /captain_removal_blocked_for_insufficient_balance/);
-assert.match(server, /CAPTAIN_REMOVAL_PAUSED = true/);
+assert.match(server, /CAPTAIN_REMOVAL_PAUSED_DEFAULT = true/);
 assert.match(server, /policy: "no_debt_no_removal"/);
 assert.doesNotMatch(server, /captain\.wallet\.negative_balance_allowed/);
 assert.doesNotMatch(server, /policy: "allow_negative_balance_to_floor"/);

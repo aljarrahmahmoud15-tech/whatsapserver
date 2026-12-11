@@ -177,8 +177,16 @@ const CAPTAIN_RESERVE_LOCK_CENTS = 100;
 // Owner-requested temporary pause: keep enabled until the owner explicitly asks to resume.
 // Owner setting gates low-balance «تم» acceptance deletion; captain removal has its own pause below.
 const INSUFFICIENT_BALANCE_ACCEPTANCE_DELETION_SETTING_KEY = "insufficient_balance_acceptance_deletion_enabled";
-// Owner-requested temporary pause: block captain removal/archive/merge and group-reset purge until explicitly resumed.
-const CAPTAIN_REMOVAL_PAUSED = true;
+// Owner-controlled switch for captain removal/archive/merge and the group-reset purge. It stays
+// paused by default, and the owner flips it live from V26 without a redeploy (owner order
+// 2026-12-11 «فعّل جميع الأزرار في V26»).
+const CAPTAIN_REMOVAL_PAUSED_SETTING_KEY = "captain_removal_paused";
+const CAPTAIN_REMOVAL_PAUSED_DEFAULT = true;
+function captainRemovalPaused() {
+  return readBooleanSetting(CAPTAIN_REMOVAL_PAUSED_SETTING_KEY, CAPTAIN_REMOVAL_PAUSED_DEFAULT);
+}
+// Backwards-compatible alias for legacy references and the documented pause marker.
+const CAPTAIN_REMOVAL_PAUSED = CAPTAIN_REMOVAL_PAUSED_DEFAULT;
 const CAPTAIN_LOW_BALANCE_WARNING_CENTS = Number(process.env.CAPTAIN_LOW_BALANCE_WARNING_CENTS || 100);
 const CAPTAIN_BALANCE_POLICY_INTERVAL_MS = Math.max(60 * 1000, Number(process.env.CAPTAIN_BALANCE_POLICY_INTERVAL_MS || 5 * 60 * 1000));
 const configuredUnquotedAcceptanceWindowMs = Number(process.env.UNQUOTED_ACCEPTANCE_WINDOW_MS || 10 * 60 * 1000);
@@ -765,7 +773,7 @@ app.get("/health", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Server-Timing", `app;dur=${publicStatusTimingMs(startedAt)}`);
   // Liveness must remain independent of SQLite, Redis, filesystem scans, and WhatsApp calls.
-  return res.status(200).json({ ok: true, service: "whatsapserver", eventLoopLagMs, buildCommit: BUILD_COMMIT, ready: Boolean(isReady), lastBackupAt: backupState.lastDatabaseBackup ? backupState.lastDatabaseBackup.at : null, insufficientBalanceAcceptanceDeletionPaused: !insufficientBalanceAcceptanceDeletionEnabled(), captainRemovalPaused: CAPTAIN_REMOVAL_PAUSED });
+  return res.status(200).json({ ok: true, service: "whatsapserver", eventLoopLagMs, buildCommit: BUILD_COMMIT, ready: Boolean(isReady), lastBackupAt: backupState.lastDatabaseBackup ? backupState.lastDatabaseBackup.at : null, insufficientBalanceAcceptanceDeletionPaused: !insufficientBalanceAcceptanceDeletionEnabled(), captainRemovalPaused: captainRemovalPaused() });
 });
 app.get("/api/meta/build", (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
@@ -2199,18 +2207,32 @@ const phoneWithCountry = (value = "") => {
 };
 async function resolveWhatsAppRecipientId(phoneValue) {
   const phone = phoneWithCountry(phoneValue);
-  if (!phone || !client || !isReady || typeof client.getNumberId !== "function") return null;
-  const resolved = await withTimeout(client.getNumberId(phone), 20000, null);
-  const serialized = String(resolved?._serialized || "").trim();
-  if (/@(c\.us|lid)$/.test(serialized)) return serialized;
+  if (!phone) return null;
+  // Each probe is isolated: WhatsApp sometimes answers getNumberId with an error for a number that
+  // already has a verified identity, and that error used to abort the whole send. Fall through to
+  // the persisted identity and the direct contact instead of failing the delivery.
+  if (client && isReady && typeof client.getNumberId === "function") {
+    try {
+      const resolved = await withTimeout(client.getNumberId(phone), 20000, null);
+      const serialized = String(resolved?._serialized || "").trim();
+      if (/@(c\.us|lid)$/.test(serialized)) return serialized;
+    } catch (error) {
+      console.warn(`[WhatsApp] getNumberId probe failed for ${phone.slice(0, 4)}***: ${String(error?.message || error).slice(0, 160)}`);
+    }
+  }
   const persisted = db.prepare("SELECT whatsapp_lid FROM whatsapp_identities WHERE phone=? AND active=1 ORDER BY last_seen_at DESC LIMIT 1").get(phone);
   if (persisted?.whatsapp_lid) return String(persisted.whatsapp_lid).trim();
-  const contact = await withTimeout(client.getContactById(`${phone}@c.us`), 10000, null);
-  const contactId = String(contact?.id?._serialized || contact?.id || "").trim();
-  if (/@(c\.us|lid)$/.test(contactId)) return contactId;
-  const registered = typeof client.isRegisteredUser === "function"
-    ? await withTimeout(client.isRegisteredUser(phone), 10000, false)
-    : false;
+  if (client && isReady) {
+    try {
+      const contact = await withTimeout(client.getContactById(`${phone}@c.us`), 10000, null);
+      const contactId = String(contact?.id?._serialized || contact?.id || "").trim();
+      if (/@(c\.us|lid)$/.test(contactId)) return contactId;
+    } catch (_) {}
+  }
+  let registered = false;
+  if (client && isReady && typeof client.isRegisteredUser === "function") {
+    try { registered = await withTimeout(client.isRegisteredUser(phone), 10000, false); } catch (_) { registered = false; }
+  }
   return registered ? `${phone}@c.us` : null;
 }
 const cents = (value) => Math.round(Number(value || 0) * 100);
@@ -4168,7 +4190,7 @@ async function notifyCaptainNegativeBalance({ captainId, balanceCents, reason, r
     : removalContext?.confirmedSettlement === true
       ? confirmedOrderDebtEvidence(removalContext.orderId, captain.id)
       : null;
-  const removal = CAPTAIN_REMOVAL_PAUSED
+  const removal = captainRemovalPaused()
     ? { status: "removal_paused", error: "captain_removal_paused" }
     : removalEvidence
       ? await suspendMemberForDebt(configuredRuntimeGroupId(), captain.phone, balanceCents, removalContext).catch((error) => ({ status: "remove_failed", error: String(error?.message || error).slice(0, 200) }))
@@ -4200,7 +4222,7 @@ async function notifyCaptainNegativeBalance({ captainId, balanceCents, reason, r
     `عزيزي الكابتن ${captain.name}،`,
     `أصبح رصيد محفظتك الحالي ${money(balanceCents)} JOD.`,
     isZeroBalance ? "الرصيد الحالي 0.00 د.أ؛ لا توجد مديونية ولا تُنفّذ إزالة أو تعطيل بسبب الرصيد." : `المبلغ المطلوب لشحن المحفظة قبل تنفيذ أي خصم جديد: ${money(Math.abs(Number(balanceCents)))} JOD.`,
-    isZeroBalance ? "تُحفظ السجلات دون تسوية أو تثبيت أي طلب معلّق." : CAPTAIN_REMOVAL_PAUSED ? "يُمنع إنشاء الدين، ويبقى الحساب نشطًا ولا تتم إزالته أو تعطيله بسبب عدم كفاية الرصيد." : "يُمنع إنشاء الدين، ويبقى الحساب نشطًا ولا تتم إزالته أو تعطيله بسبب عدم كفاية الرصيد.",
+    isZeroBalance ? "تُحفظ السجلات دون تسوية أو تثبيت أي طلب معلّق." : captainRemovalPaused() ? "يُمنع إنشاء الدين، ويبقى الحساب نشطًا ولا تتم إزالته أو تعطيله بسبب عدم كفاية الرصيد." : "يُمنع إنشاء الدين، ويبقى الحساب نشطًا ولا تتم إزالته أو تعطيله بسبب عدم كفاية الرصيد.",
     removalLine,
     `سبب الحركة: ${String(reason || "حركة مالية").trim().slice(0, 160)}`,
     `يمكنك الدخول إلى بوابة الكابتن من هنا: ${captainAppUrl(PUBLIC_APP_URL)}`,
@@ -7878,7 +7900,7 @@ async function captureGroupDiscoveryCandidate(message) {
   return { status: "saved", groupId, groupName };
 }
 function rejectCaptainRemovalWhilePaused(res, operation, entityId = null) {
-  if (!CAPTAIN_REMOVAL_PAUSED) return false;
+  if (!captainRemovalPaused()) return false;
   audit("captain.removal.blocked_by_pause", entityId == null ? "system" : "user", entityId, {
     operation,
     paused: true,
@@ -16278,6 +16300,46 @@ app.patch("/api/admin/settings/voice-message-deletion", requireOwnerAdmin, admin
     return res.status(500).json({ error: "تعذر حفظ سياسة حذف المقاطع الصوتية", detail: String(error?.message || error).slice(0, 180) });
   }
 });
+// Owner order 2026-12-11 («فعّل جميع الأزرار في V26»): the removal/archive buttons on the captain
+// card follow an owner switch that flips live, with no redeploy and no env edit.
+function captainActionsPolicyResponse() {
+  const removalPaused = captainRemovalPaused();
+  return {
+    removalPaused,
+    removalEffective: !removalPaused,
+    archiveAvailable: !removalPaused,
+    suspendAndRemoveAvailable: !removalPaused,
+    removeOutsideGroupAvailable: !removalPaused,
+    directCreditAvailable: true,
+    directDebitAvailable: true,
+    statusToggleAvailable: true,
+    nameEditAvailable: true,
+    topupFiveCardAvailable: true,
+    topupApproveAvailable: true,
+    withdrawalApproveAvailable: true,
+    manualWalletChangesEnabled: true,
+    financialMutation: false,
+  };
+}
+app.get("/api/admin/settings/captain-actions", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, policy: captainActionsPolicyResponse(), ownerOnly: true, mutation: "none" });
+});
+app.patch("/api/admin/settings/captain-actions", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  if (body.removalPaused !== undefined && typeof body.removalPaused !== "boolean") return res.status(400).json({ error: "removalPaused يجب أن يكون true أو false" });
+  const before = captainActionsPolicyResponse();
+  const removalPaused = body.removalPaused === undefined ? before.removalPaused : body.removalPaused;
+  try {
+    setSetting(CAPTAIN_REMOVAL_PAUSED_SETTING_KEY, removalPaused ? "1" : "0");
+    audit("admin.captain_actions_policy.changed", "system", "captain_actions", { before, after: captainActionsPolicyResponse(), removalPaused, financialMutation: false });
+    invalidateV27AdminReadCache();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.json({ success: true, message: removalPaused ? "تم إيقاف أزرار الحذف والإزالة مؤقتًا." : "تم تفعيل أزرار الحذف والأرشفة والإزالة من القروب.", policy: captainActionsPolicyResponse() });
+  } catch (error) {
+    return res.status(500).json({ error: "تعذر حفظ سياسة أزرار الكابتن", detail: String(error?.message || error).slice(0, 180) });
+  }
+});
 app.get("/api/admin/settings/general-message-deletion", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   res.json({ success: true, policy: generalMessageDeletionPolicyResponse(), ownerOnly: true, mutation: "none" });
@@ -17693,7 +17755,7 @@ async function finalizeCreatedGroupInBackground({ operationId, groupId, groupNam
 
 function purgeExperimentalCaptains() {
   if (WHATSAPP_GROUP_CHAT_DELETION_DISABLED) throw new Error("Group reset and message-history purge are disabled by owner deletion policy.");
-  if (CAPTAIN_REMOVAL_PAUSED) throw new Error("Captain removal is temporarily paused.");
+  if (captainRemovalPaused()) throw new Error("Captain removal is temporarily paused.");
   normalizeBotIdentity();
   const botPhones = new Set([phoneWithCountry(BOT_PHONE), phoneWithCountry(BOT_PHONE_INTL)]);
   const captains = db.prepare("SELECT id,phone FROM users WHERE role='captain'").all().filter((captain) => !botPhones.has(phoneWithCountry(captain.phone)));
@@ -23167,8 +23229,11 @@ app.post("/api/admin/support-tickets/:id/fulfill-topup", requireAdmin, async (re
     void notifyOperations({ event: "topup_card.sent", title: "تأكيد إصدار بطاقة شحن", lines: [`الكابتن: ${captain.name}`, `القيمة: ${money(valueCents)} JOD`, `رقم البطاقة الداخلي: #${card.id}`, "تم توليد البطاقة وإرسالها عبر WhatsApp.", "يُضاف الرصيد عند إدخال رمز البطاقة."], ownersOnly: true });
     res.json({ success: true, status: "resolved", cardId: card.id });
   } catch (error) {
-    db.prepare("UPDATE support_tickets SET status='in_progress',admin_reply=?,updated_at=? WHERE id=?").run(`تم إصدار البطاقة #${card.id} لكن فشل الإرسال؛ يمكن إعادة المحاولة بعد اتصال WhatsApp.`, now(), ticketId);
-    res.status(502).json({ error: "تم إصدار البطاقة لكن تعذر إرسالها عبر WhatsApp", cardId: card.id });
+    const reason = String(error?.message || error).slice(0, 180);
+    console.error(`[TopupCard] delivery failed for ticket ${ticketId} card ${card.id}: ${reason}`);
+    audit("support.topup_request.delivery_failed", "support_ticket", ticketId, { cardId: card.id, captainId: captain.id, reason, financialMutation: false });
+    db.prepare("UPDATE support_tickets SET status='in_progress',admin_reply=?,updated_at=? WHERE id=?").run(`تم إصدار البطاقة #${card.id} لكن فشل الإرسال (${reason})؛ يمكن إعادة المحاولة بعد اتصال WhatsApp.`, now(), ticketId);
+    res.status(502).json({ error: `تم إصدار البطاقة لكن تعذر إرسالها عبر WhatsApp: ${reason}`, detail: reason, cardId: card.id });
   }
 });
 app.patch("/api/admin/support-tickets/:id", requireAdmin, (req, res) => {
