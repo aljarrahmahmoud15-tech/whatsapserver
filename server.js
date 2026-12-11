@@ -17034,11 +17034,15 @@ app.post("/api/admin/group/wallet-reply-test", requireOwnerAdmin, adminMutationL
   try {
     const testPhone = String(req.body?.senderPhone || "").trim();
     const testCaptain = testPhone && typeof findActiveRegisteredUser === "function" ? findActiveRegisteredUser(phoneWithCountry(testPhone)) : null;
-    const result = await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: `wallet-reply-test-${Date.now()}`, senderPhone: testPhone || null, captainName: testCaptain?.name || null, ticketCode: String(req.body?.ticketCode || "").trim() || null });
-    const text = captainWalletCardText(testCaptain?.name || null, String(req.body?.ticketCode || "").trim() || null);
+    const testCardRequest = req.body?.createRequest === true && testCaptain
+      ? ensureCaptainGroupTopupCardRequest({ captain: testCaptain, message: { body: "بطاقة" }, sourceMessageId: `wallet-card-request-test-${Date.now()}` })
+      : null;
+    const testTicketCode = testCardRequest?.ticketCode || String(req.body?.ticketCode || "").trim() || null;
+    const result = await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: `wallet-reply-test-${Date.now()}`, senderPhone: testPhone || null, captainName: testCaptain?.name || null, ticketCode: testTicketCode });
+    const text = captainWalletCardText(testCaptain?.name || null, testTicketCode);
     audit("admin.wallet_reply_test", "group", groupId, { result, text, financialMutation: false, orderMutation: false });
     const delivered = result?.status === "sent" || result?.status === "uncertain";
-    return res.json({ success: delivered, mutation: "none", groupId, text, captainName: testCaptain?.name || null, result, financialMutation: false, orderMutation: false });
+    return res.json({ success: delivered, mutation: "none", groupId, text, captainName: testCaptain?.name || null, cardRequest: testCardRequest || null, result, financialMutation: false, orderMutation: false });
   } catch (error) {
     audit("admin.wallet_reply_test.failed", "group", groupId, { error: String(error?.message || error).slice(0, 180), financialMutation: false });
     return res.status(500).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 180) });
