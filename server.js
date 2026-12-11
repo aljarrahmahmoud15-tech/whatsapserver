@@ -6825,10 +6825,11 @@ async function handleIncomingVoiceMessagePolicy(message, { groupId, senderPhone 
 function messageTextForPolicy(message) {
   return String(message?.body || message?.caption || "").replace(/\u200f|\u200e/g, " ").trim();
 }
-// Owner order 2026-12-11 («أوقف حذف كلمة محفظة»): a wallet keyword message is an operational
-// request, never unapproved chatter. It is excluded from every automatic deletion path in the
-// official group, and the captain still receives the approved Orange Money instructions.
-const WALLET_KEYWORD_TEXT_PATTERN = /محفظ(?:ة|ه|ات|تي|تك|تنا|تكم)/u;
+// Owner order 2026-12-11 («أوقف حذف كلمة محفظة») and its confirmation
+// («منع حذف: محفظة، بدي محفظة، محفضه، شحن، بدي أشحن رصيد»): every wallet or top-up wording is an
+// operational request, never unapproved chatter. It is excluded from every automatic deletion
+// path in the official group, and the captain still receives the approved Orange Money instructions.
+const WALLET_KEYWORD_TEXT_PATTERN = /مح(?:فظ|فض)|شحن/u;
 const WALLET_KEYWORD_REQUEST_MAX_LENGTH = 60;
 function walletKeywordMessageText(message) {
   return String(message?.body || message?.caption || "")

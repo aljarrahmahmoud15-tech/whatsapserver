@@ -17,7 +17,8 @@ function loadWalletHelpers() {
 
 test('wallet keyword helpers detect the operational wallet request and its variants', () => {
   const { isWalletKeywordMessage, isCaptainWalletKeywordRequest } = loadWalletHelpers();
-  for (const body of ['محفظة', 'محفظه', 'محفظة؟', 'محفظة 🌹', 'شحن محفظه', 'بدي محفظة', 'وين المحفظه', 'محفظتي']) {
+  for (const body of ['محفظة', 'محفظه', 'محفظة؟', 'محفظة 🌹', 'شحن محفظه', 'بدي محفظة', 'وين المحفظه', 'محفظتي',
+    'محفضه', 'محفضة', 'شحن', 'بدي أشحن رصيد', 'بدي اشحن رصيد', 'أشحن رصيد', 'شحنتي', 'الشحن', 'شحن الرصيد']) {
     assert.equal(isWalletKeywordMessage({ body }), true, `wallet keyword must be preserved: ${body}`);
     assert.equal(isCaptainWalletKeywordRequest({ body }), true, `wallet keyword must trigger the reply: ${body}`);
   }

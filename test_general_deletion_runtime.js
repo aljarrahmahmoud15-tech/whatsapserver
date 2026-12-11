@@ -78,7 +78,7 @@ test('the owner and group admins are never touched', async () => {
 });
 
 test('a captain wallet keyword message is never deleted by the general policy', async () => {
-  for (const body of ['محفظة', 'محفظه', 'محفظة؟', 'بدي محفظة', 'شحن محفظه', 'محفظة 🌹']) {
+  for (const body of ['محفظة', 'محفظه', 'محفظة؟', 'بدي محفظة', 'شحن محفظه', 'محفظة 🌹', 'محفضه', 'شحن', 'بدي أشحن رصيد']) {
     const { result, calls } = await run({ id: { _serialized: `m-wallet-${body.length}` }, body, type: 'chat', fromMe: false });
     assert.equal(result.status, 'preserved', body);
     assert.equal(result.reason, 'wallet_keyword', body);
