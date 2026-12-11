@@ -6926,6 +6926,7 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
   if (!messageId) return { status: "skipped", reason: "missing_message_id" };
   if (typeof isWalletKeywordMessage === "function" && isWalletKeywordMessage(message)) {
     audit("general_message_deletion.preserved_wallet_keyword", "message", messageId, { groupId, reason: "wallet_keyword", financialMutation: false, orderMutation: false });
+    console.log(`[WhatsApp][MessageDelete] preserved_wallet_keyword message=${typeof orderTraceKey === "function" ? orderTraceKey(messageId) : String(messageId).slice(0, 12)}`);
     return { status: "preserved", reason: "wallet_keyword" };
   }
   if (messageHasApprovedGeneralMarker(message)) return { status: "preserved", reason: "approved_marker" };
