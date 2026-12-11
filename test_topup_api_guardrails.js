@@ -27,7 +27,8 @@ assert.ok(server.includes('cardDeliveryInFlight.has(cardId)'), 'card delivery re
 assert.ok(server.includes('renderTopupCardMedia'), 'card delivery renders an official branded image');
 assert.ok(server.includes('async function resolveWhatsAppRecipientId'), 'card delivery resolves the current WhatsApp recipient id');
 assert.ok(server.includes('client.getNumberId(phone)'), 'recipient resolution checks the registered WhatsApp identity');
-assert.ok(server.includes('/@(c\\.us|lid)$/.test(serialized)'), 'recipient resolution accepts current LID identities');
+assert.ok(server.includes('/@lid$/.test(serialized)') && server.includes('/@c\\.us$/.test(serialized)'), 'recipient resolution accepts current LID and phone identities');
+assert.ok(server.includes('rememberWhatsAppLidForPhone(phone, serialized)'), 'a verified LID lookup is stored so the outbound allowlist can accept it');
 assert.ok(server.includes('client.getContactById(`${phone}@c.us`)'), 'recipient resolution falls back to the direct WhatsApp contact');
 assert.ok(server.includes('client.isRegisteredUser(phone)'), 'recipient resolution checks registered phone fallback');
 assert.ok(server.includes('using text fallback'), 'operations notifications have a text fallback when media fails');

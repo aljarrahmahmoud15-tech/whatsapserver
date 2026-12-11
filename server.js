@@ -2205,6 +2205,25 @@ const phoneWithCountry = (value = "") => {
   if (raw.startsWith("0")) return "962" + raw.slice(1);
   return raw;
 };
+// WhatsApp may answer a number lookup with a LID that this instance never recorded. Persist that
+// mapping so the outbound allowlist can verify it, and keep the phone-based chat as a fallback.
+function rememberWhatsAppLidForPhone(phone, lid) {
+  const value = String(lid || "").trim();
+  if (!phone || !/@lid$/.test(value)) return;
+  try {
+    const user = db.prepare("SELECT id FROM users WHERE phone=? LIMIT 1").get(phone);
+    if (!user) return;
+    const stamp = now();
+    const existing = db.prepare("SELECT id FROM whatsapp_identities WHERE whatsapp_lid=? OR phone=? ORDER BY active DESC, last_seen_at DESC LIMIT 1").get(value, phone);
+    if (existing) db.prepare("UPDATE whatsapp_identities SET phone=?,whatsapp_lid=?,active=1,last_seen_at=? WHERE id=?").run(phone, value, stamp, existing.id);
+    else db.prepare("INSERT INTO whatsapp_identities(user_id,phone,whatsapp_lid,whatsapp_pn,source,verified_at,last_seen_at,active) VALUES(?,?,?,?,?,?,?,1)").run(user.id, phone, value, phone, "number_lookup", stamp, stamp);
+  } catch (error) {
+    console.warn(`[WhatsApp] identity mapping could not be stored: ${String(error?.message || error).slice(0, 160)}`);
+  }
+}
+function activeUserPhoneAllowed(phone) {
+  return Boolean(phone && db.prepare("SELECT 1 FROM users WHERE phone=? AND active=1 AND account_status='active' LIMIT 1").get(phone));
+}
 async function resolveWhatsAppRecipientId(phoneValue) {
   const phone = phoneWithCountry(phoneValue);
   if (!phone) return null;
@@ -2215,13 +2234,24 @@ async function resolveWhatsAppRecipientId(phoneValue) {
     try {
       const resolved = await withTimeout(client.getNumberId(phone), 20000, null);
       const serialized = String(resolved?._serialized || "").trim();
-      if (/@(c\.us|lid)$/.test(serialized)) return serialized;
+      if (/@lid$/.test(serialized)) {
+        rememberWhatsAppLidForPhone(phone, serialized);
+        if (isServer2OutboundTargetAllowed(serialized)) return serialized;
+        if (activeUserPhoneAllowed(phone)) return `${phone}@c.us`;
+        return serialized;
+      }
+      if (/@c\.us$/.test(serialized)) return serialized;
     } catch (error) {
       console.warn(`[WhatsApp] getNumberId probe failed for ${phone.slice(0, 4)}***: ${String(error?.message || error).slice(0, 160)}`);
     }
   }
   const persisted = db.prepare("SELECT whatsapp_lid FROM whatsapp_identities WHERE phone=? AND active=1 ORDER BY last_seen_at DESC LIMIT 1").get(phone);
-  if (persisted?.whatsapp_lid) return String(persisted.whatsapp_lid).trim();
+  if (persisted?.whatsapp_lid) {
+    const lid = String(persisted.whatsapp_lid).trim();
+    if (isServer2OutboundTargetAllowed(lid)) return lid;
+    if (activeUserPhoneAllowed(phone)) return `${phone}@c.us`;
+    return lid;
+  }
   if (client && isReady) {
     try {
       const contact = await withTimeout(client.getContactById(`${phone}@c.us`), 10000, null);
