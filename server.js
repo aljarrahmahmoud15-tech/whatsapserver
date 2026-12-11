@@ -23220,14 +23220,29 @@ app.post("/api/admin/support-tickets/:id/fulfill-topup", requireAdmin, async (re
     const media = await renderTopupCardMedia({ cardId: card.id, code, valueCents, captainName: captain.name, appUrl });
     const recipient = await resolveWhatsAppRecipientId(phone);
     if (!recipient) throw new Error("captain WhatsApp account could not be resolved");
-    const sent = await sendServer2DirectAtMostOnce(recipient, media, undefined, 30000);
-    if (!sent) throw new Error("send timeout");
+    if (!isServer2OutboundTargetAllowed(recipient)) throw new Error("recipient not permitted by outbound allowlist");
+    let deliveryMode = "card_image";
+    const sent = await sendServer2DirectAtMostOnce(recipient, media, undefined, 45000);
+    if (!sent) {
+      // A card image can stall on some WhatsApp sessions. Fall back to a text card so the owner
+      // action still reaches the captain instead of failing after the card was already issued.
+      const textCard = [
+        `بطاقة شحن رصيد بقيمة ${money(valueCents)} JOD`,
+        `الكابتن: ${captain.name}`,
+        `رمز التفعيل: ${code}`,
+        `رقم البطاقة الداخلي: #${card.id}`,
+        `أدخل الرمز من حسابك: ${appUrl}`,
+      ].join("\n");
+      const textSent = await sendServer2DirectAtMostOnce(recipient, textCard, undefined, 45000);
+      if (!textSent) throw new Error("media and text send both timed out");
+      deliveryMode = "text_fallback";
+    }
     db.prepare("UPDATE topup_cards SET sent_at=?,delivery_idempotency_key=? WHERE id=? AND status='issued' AND sent_at IS NULL").run(now(), `SUPPORT-DELIVERY-${ticketId}`, card.id);
     db.prepare("UPDATE support_tickets SET status='resolved',admin_reply=?,updated_at=? WHERE id=?").run(`تم إصدار وإرسال بطاقة الشحن #${card.id} إلى WhatsApp.`, now(), ticketId);
-    audit("support.topup_request.fulfilled", "support_ticket", ticketId, { cardId: card.id, captainId: captain.id });
+    audit("support.topup_request.fulfilled", "support_ticket", ticketId, { cardId: card.id, captainId: captain.id, deliveryMode, recipientKind: String(recipient).endsWith("@lid") ? "lid" : "phone" });
     notifyCaptainCreditSent({ captain, valueCents, cardId: card.id });
     void notifyOperations({ event: "topup_card.sent", title: "تأكيد إصدار بطاقة شحن", lines: [`الكابتن: ${captain.name}`, `القيمة: ${money(valueCents)} JOD`, `رقم البطاقة الداخلي: #${card.id}`, "تم توليد البطاقة وإرسالها عبر WhatsApp.", "يُضاف الرصيد عند إدخال رمز البطاقة."], ownersOnly: true });
-    res.json({ success: true, status: "resolved", cardId: card.id });
+    res.json({ success: true, status: "resolved", cardId: card.id, deliveryMode });
   } catch (error) {
     const reason = String(error?.message || error).slice(0, 180);
     console.error(`[TopupCard] delivery failed for ticket ${ticketId} card ${card.id}: ${reason}`);
@@ -23235,6 +23250,39 @@ app.post("/api/admin/support-tickets/:id/fulfill-topup", requireAdmin, async (re
     db.prepare("UPDATE support_tickets SET status='in_progress',admin_reply=?,updated_at=? WHERE id=?").run(`تم إصدار البطاقة #${card.id} لكن فشل الإرسال (${reason})؛ يمكن إعادة المحاولة بعد اتصال WhatsApp.`, now(), ticketId);
     res.status(502).json({ error: `تم إصدار البطاقة لكن تعذر إرسالها عبر WhatsApp: ${reason}`, detail: reason, cardId: card.id });
   }
+});
+// Owner-only dry run: explains exactly why a top-up card would or would not reach the captain,
+// without sending anything and without touching the ticket or the card.
+app.post("/api/admin/support-tickets/:id/topup-delivery-diagnostics", requireOwnerAdmin, async (req, res) => {
+  if (String(req.body?.confirmation || "") !== "TOPUP_DELIVERY_DIAGNOSTICS") return res.status(400).json({ error: "تأكيد TOPUP_DELIVERY_DIAGNOSTICS مطلوب", mutation: "none" });
+  const ticketId = Number(req.params.id);
+  const ticket = db.prepare("SELECT * FROM support_tickets WHERE id=? LIMIT 1").get(ticketId);
+  if (!ticket) return res.status(404).json({ error: "طلب الشحن غير موجود", mutation: "none" });
+  const phone = phoneWithCountry(ticket.account_ref || "");
+  const captain = db.prepare("SELECT id,name,phone,active,account_status FROM users WHERE phone=? AND role='captain' LIMIT 1").get(phone);
+  const identity = db.prepare("SELECT whatsapp_lid,active FROM whatsapp_identities WHERE phone=? ORDER BY last_seen_at DESC LIMIT 1").get(phone);
+  let recipient = null;
+  let resolveError = null;
+  try { recipient = await resolveWhatsAppRecipientId(phone); } catch (error) { resolveError = String(error?.message || error).slice(0, 160); }
+  const allowed = recipient ? isServer2OutboundTargetAllowed(recipient) : false;
+  let mediaBytes = 0;
+  let mediaError = null;
+  const card = db.prepare("SELECT * FROM topup_cards WHERE issue_idempotency_key=? LIMIT 1").get(`SUPPORT-TICKET-${ticketId}`);
+  if (card && cardEncryptionKey) {
+    try {
+      const code = decryptCardCode(card.code_ciphertext);
+      const media = await renderTopupCardMedia({ cardId: card.id, code, valueCents: Number(card.value_cents), captainName: captain?.name || "كابتن", appUrl: captainAppUrl(captainInviteBaseUrl(req)) });
+      mediaBytes = Math.ceil(String(media?.data || "").length * 0.75);
+    } catch (error) { mediaError = String(error?.message || error).slice(0, 160); }
+  }
+  return res.json({
+    success: true, mutation: "none", ticketId, ticketStatus: ticket.status,
+    phone, captain: captain ? { id: captain.id, name: captain.name, active: Boolean(captain.active), accountStatus: captain.account_status } : null,
+    persistedIdentity: identity ? { lid: identity.whatsapp_lid, active: Boolean(identity.active) } : null,
+    resolvedRecipient: recipient, recipientKind: recipient ? (String(recipient).endsWith("@lid") ? "lid" : "phone") : null,
+    outboundAllowed: allowed, resolveError, cardId: card?.id || null, cardStatus: card?.status || null, mediaBytes, mediaError,
+    ready: Boolean(isReady), whatsappState: typeof isReady !== "undefined" ? (isReady ? "ready" : "not_ready") : "unknown",
+  });
 });
 app.patch("/api/admin/support-tickets/:id", requireAdmin, (req, res) => {
   const ticketId = Number(req.params.id);
