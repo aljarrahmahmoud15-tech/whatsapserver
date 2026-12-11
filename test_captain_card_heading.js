@@ -30,7 +30,7 @@ test('the card starts with the captain first name', () => {
   assert.equal(api.captainWalletCardHeading('🌹 عمر الشرمان'), 'عمر');
   const lines = api.captainWalletCardText('محمد أحمد').split('\n');
   assert.equal(lines[0], 'محمد', 'the first line is the captain name');
-  assert.deepEqual(lines.slice(1), ['Orange Money', 'عمر الشرمان', '0775200256', '', api.CAPTAIN_WALLET_PORTAL_LINK]);
+  assert.deepEqual(lines.slice(1), ['عمر الشرمان', 'Orange', '0775200256', 'الاتحاد FADI137137', 'فادي الجراح']);
 });
 
 test('without a registered name the ticket code identifies the captain', () => {
@@ -42,12 +42,14 @@ test('without a registered name the ticket code identifies the captain', () => {
   assert.equal(api.captainWalletCardHeading('كابتن'), 'كابتن');
 });
 
-test('the card keeps exactly one Orange Money line and one approved number', () => {
+test('the card keeps one Orange line, one approved number and no captain link', () => {
   const api = loadCardHelpers();
   const text = api.captainWalletCardText('سامر');
-  assert.equal((text.match(/Orange Money/g) || []).length, 1);
+  assert.equal((text.match(/^Orange$/gm) || []).length, 1);
   assert.equal((text.match(/0775200256/g) || []).length, 1);
-  assert.ok(text.endsWith(api.CAPTAIN_WALLET_PORTAL_LINK));
+  assert.equal((text.match(/FADI137137/g) || []).length, 1);
+  assert.ok(text.endsWith('فادي الجراح'));
+  assert.doesNotMatch(text, /captain\?mode=login/);
 });
 
 test('«بطاقة» is a card request keyword, long order text is not', () => {
