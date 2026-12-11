@@ -16977,6 +16977,42 @@ app.post("/api/admin/group/wallet-reply-test", requireOwnerAdmin, adminMutationL
     return res.status(500).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 180) });
   }
 });
+// Owner-only verification of the unapproved-deletion notice: runs the exact production function the
+// deletion path calls (text, targeting, notification receipt, delivery) without deleting any real
+// message. Bot messages and admin messages never enter the deletion policy, so this is the only safe
+// way to see the notice live on demand. No financial or order mutation.
+app.post("/api/admin/group/deletion-notice-test", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  if (String(req.body?.confirmation || "") !== "TEST_DELETION_NOTICE_IN_OFFICIAL_GROUP") {
+    return res.status(400).json({ success: false, mutation: "none", error: "تأكيد الاختبار TEST_DELETION_NOTICE_IN_OFFICIAL_GROUP مطلوب" });
+  }
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId || !isConfiguredGroup(groupId)) return res.status(400).json({ success: false, mutation: "none", error: "لا يوجد قروب رسمي مضبوط" });
+  if (!client || !isReady) return res.status(503).json({ success: false, mutation: "none", error: "البوت غير جاهز" });
+  const reason = String(req.body?.reason || "unapproved_general_message");
+  if (!Object.prototype.hasOwnProperty.call(MESSAGE_DELETION_REASON_TEXTS, reason)) {
+    return res.status(400).json({ success: false, mutation: "none", error: "reason غير مدعوم" });
+  }
+  const senderName = String(req.body?.senderName || "اختبار المالك").slice(0, 60);
+  const senderPhone = String(req.body?.senderPhone || `9627700000${String(Date.now()).slice(-2)}`);
+  const messageId = `false_TEST_DELETION_NOTICE_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    const result = await notifyOfficialGroupMessageDeletionReason({
+      groupId,
+      messageId,
+      reason,
+      deletion: { ok: true, revoked: true, method: "owner_test" },
+      senderName,
+      senderPhone,
+    });
+    const text = messageDeletionReasonNoticeText(reason, senderName);
+    audit("admin.deletion_notice_test", "group", groupId, { result, text, reason, financialMutation: false, orderMutation: false });
+    const delivered = result?.status === "sent" || result?.status === "uncertain";
+    return res.json({ success: delivered, mutation: "none", groupId, messageId, reason, text, result, financialMutation: false, orderMutation: false });
+  } catch (error) {
+    audit("admin.deletion_notice_test.failed", "group", groupId, { error: String(error?.message || error).slice(0, 180), financialMutation: false });
+    return res.status(500).json({ success: false, mutation: "none", error: String(error?.message || error).slice(0, 180) });
+  }
+});
 app.get("/api/admin/group/summary", requireAdmin, async (req, res) => {
   const groupId = configuredRuntimeGroupId();
   if (!groupId || !isConfiguredGroup(groupId)) {
