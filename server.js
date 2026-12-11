@@ -6693,6 +6693,15 @@ const MESSAGE_DELETION_REASON_TEXTS = Object.freeze({
   unapproved_audio_message: "الرسائل الصوتية غير مسموحة في قروب وصلني الآن، يُرجى كتابة الطلب نصًّا.",
   unapproved_general_message: "القروب مخصص لطلبات الرحلات والردود المعتمدة عليها فقط، وهذه الرسالة ليست منها.",
 });
+// Owner order 2026-12-12: every confirmed unapproved deletion publishes the short approved
+// download format in the official group, exactly as the owner supplied it. The block carries no
+// digits, so it can never be parsed as a new order or treated as an acceptance.
+const UNAPPROVED_DELETION_DOWNLOAD_INSTRUCTIONS = [
+  "طريقة التنزيل: السعر + الرقم",
+  "من ... إلى ...",
+  "أو: اوردر + الرقم",
+  "من ... إلى ...",
+].join("\n");
 const MESSAGE_DELETION_REASON_SENDER_COOLDOWN_MS = 60 * 1000;
 const MESSAGE_DELETION_REASON_RECENT_SENDER_LIMIT = 500;
 const messageDeletionReasonRecentSender = new Map();
@@ -6706,9 +6715,9 @@ function messageDeletionReasonSenderLabel(senderName) {
 function messageDeletionReasonNoticeText(reason, senderLabel) {
   const reasonText = MESSAGE_DELETION_REASON_TEXTS[String(reason || "")];
   if (!reasonText) return null;
-  if (reason === "unapproved_general_message") return "تم حذف الغير معتمد";
+  if (reason === "unapproved_general_message") return `تم حذف الغير معتمد\n${UNAPPROVED_DELETION_DOWNLOAD_INSTRUCTIONS}`;
   const subject = reason === "unapproved_audio_message" ? "رسالة صوتية" : "رسالة";
-  return `🗑️ حُذفت ${subject} من ${messageDeletionReasonSenderLabel(senderLabel)}.\nالسبب: ${reasonText}`;
+  return `🗑️ حُذفت ${subject} من ${messageDeletionReasonSenderLabel(senderLabel)}.\nالسبب: ${reasonText}\n${UNAPPROVED_DELETION_DOWNLOAD_INSTRUCTIONS}`;
 }
 function messageDeletionReasonSenderName(message, senderPhone) {
   let captain = null;

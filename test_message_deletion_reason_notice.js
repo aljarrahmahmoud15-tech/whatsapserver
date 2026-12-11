@@ -21,6 +21,15 @@ const Database = require("better-sqlite3");
 
 const source = fs.readFileSync("server.js", "utf8");
 const admin = fs.readFileSync("admin.html", "utf8");
+// Owner order 2026-12-12: the exact short download instructions published with every unapproved deletion.
+const DOWNLOAD_INSTRUCTIONS = [
+  "طريقة التنزيل: السعر + الرقم",
+  "من ... إلى ...",
+  "أو: اوردر + الرقم",
+  "من ... إلى ...",
+].join("\n");
+assert.match(source, /const UNAPPROVED_DELETION_DOWNLOAD_INSTRUCTIONS = \[/);
+assert.match(source, /"طريقة التنزيل: السعر \+ الرقم",\s*"من \.\.\. إلى \.\.\.",\s*"أو: اوردر \+ الرقم",\s*"من \.\.\. إلى \.\.\.",/);
 const slice = (startMarker, endMarker) => {
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start + startMarker.length);
@@ -252,7 +261,7 @@ this.notify = notifyOfficialGroupMessageDeletionReason; this.text = messageDelet
   assert.equal(first.status, "sent");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, OFFICIAL);
-  assert.equal(sent[0].content, "🗑️ حُذفت رسالة صوتية من أبو أحمد.\nالسبب: الرسائل الصوتية غير مسموحة في قروب وصلني الآن، يُرجى كتابة الطلب نصًّا.");
+  assert.equal(sent[0].content, "🗑️ حُذفت رسالة صوتية من أبو أحمد.\nالسبب: الرسائل الصوتية غير مسموحة في قروب وصلني الآن، يُرجى كتابة الطلب نصًّا.\n" + DOWNLOAD_INSTRUCTIONS);
   const burst = await noticeSandbox.notify({ ...base, messageId: "false_x_M2_p" });
   assert.equal(burst.reason, "sender_notice_cooldown", "a burst from one sender yields one notice per minute");
   assert.equal(sent.length, 1);
@@ -262,7 +271,7 @@ this.notify = notifyOfficialGroupMessageDeletionReason; this.text = messageDelet
   assert.equal(sent.length, 1);
   const general = await noticeSandbox.notify({ ...base, messageId: "false_x_M3_p", reason: "unapproved_general_message", senderName: PHONE_LIKE_NAME, senderPhone: SENDER_B });
   assert.equal(general.status, "sent");
-  assert.equal(sent[1].content, "تم حذف الغير معتمد");
+  assert.equal(sent[1].content, "تم حذف الغير معتمد\n" + DOWNLOAD_INSTRUCTIONS);
   const receipts = db.prepare("SELECT event,delivery_status,recipient_role FROM notifications ORDER BY id").all();
   assert.deepEqual(receipts.map((row) => [row.event, row.delivery_status, row.recipient_role]), [
     ["group.message_deletion.reason", "sent", "group"],
@@ -294,7 +303,7 @@ this.parseOrder = parseOrder; this.isCaptainAcceptance = isCaptainAcceptance;`, 
     for (const name of ["أبو أحمد", "أحد الكباتن", "خمسة عشر"]) {
       const text = noticeSandbox.text(reason, name);
       if (reason === "unapproved_general_message") {
-        assert.equal(text, "تم حذف الغير معتمد", "general notice contains no name or reason");
+        assert.equal(text, "تم حذف الغير معتمد\n" + DOWNLOAD_INSTRUCTIONS, "general notice contains no name or reason");
         assert.equal(parserSandbox.isCaptainAcceptance(text), true, "the general notice is acceptance-like without the bot guard");
       } else {
         assert.ok(text && text.startsWith("🗑️ حُذفت"), text);
