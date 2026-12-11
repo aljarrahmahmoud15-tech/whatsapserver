@@ -77,6 +77,16 @@ test('the owner and group admins are never touched', async () => {
   assert.equal(admin.calls.deletions.length, 0);
 });
 
+test('a captain wallet keyword message is never deleted by the general policy', async () => {
+  for (const body of ['محفظة', 'محفظه', 'محفظة؟', 'بدي محفظة', 'شحن محفظه', 'محفظة 🌹']) {
+    const { result, calls } = await run({ id: { _serialized: `m-wallet-${body.length}` }, body, type: 'chat', fromMe: false });
+    assert.equal(result.status, 'preserved', body);
+    assert.equal(result.reason, 'wallet_keyword', body);
+    assert.equal(calls.deletions.length, 0, body);
+    assert.equal(calls.notices.length, 0, body);
+  }
+});
+
 test('images without a caption are preserved and the setting switches the path off', async () => {
   const image = await run({ id: { _serialized: 'm-img' }, body: '', type: 'image', fromMe: false });
   assert.equal(image.result.status, 'skipped');
