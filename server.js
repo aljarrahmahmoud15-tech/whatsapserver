@@ -6825,6 +6825,27 @@ async function handleIncomingVoiceMessagePolicy(message, { groupId, senderPhone 
 function messageTextForPolicy(message) {
   return String(message?.body || message?.caption || "").replace(/\u200f|\u200e/g, " ").trim();
 }
+// Owner order 2026-12-11 («أوقف حذف كلمة محفظة»): a wallet keyword message is an operational
+// request, never unapproved chatter. It is excluded from every automatic deletion path in the
+// official group, and the captain still receives the approved Orange Money instructions.
+const WALLET_KEYWORD_TEXT_PATTERN = /محفظ(?:ة|ه|ات|تي|تك|تنا|تكم)/u;
+const WALLET_KEYWORD_REQUEST_MAX_LENGTH = 60;
+function walletKeywordMessageText(message) {
+  return String(message?.body || message?.caption || "")
+    .replace(/[\u200f\u200e\u064b-\u065f\u0640]/g, " ")
+    .replace(/[إأآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function isWalletKeywordMessage(message) {
+  const text = walletKeywordMessageText(message);
+  return Boolean(text) && WALLET_KEYWORD_TEXT_PATTERN.test(text);
+}
+function isCaptainWalletKeywordRequest(message) {
+  const text = walletKeywordMessageText(message);
+  return Boolean(text) && text.length <= WALLET_KEYWORD_REQUEST_MAX_LENGTH && WALLET_KEYWORD_TEXT_PATTERN.test(text);
+}
 // Owner order 2026-12-10 («فعّل الحذف الغير معتمد ... يتم إرسال إلى الـ captain على الخاص
 // "تم حذف الغير معتمد فقط"»): every confirmed unapproved deletion sends one short private
 // notice to the captain who sent the deleted message. The notice is private only, carries no
@@ -6902,6 +6923,10 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
   }
   const messageId = serializedMessageId(message);
   if (!messageId) return { status: "skipped", reason: "missing_message_id" };
+  if (typeof isWalletKeywordMessage === "function" && isWalletKeywordMessage(message)) {
+    audit("general_message_deletion.preserved_wallet_keyword", "message", messageId, { groupId, reason: "wallet_keyword", financialMutation: false, orderMutation: false });
+    return { status: "preserved", reason: "wallet_keyword" };
+  }
   if (messageHasApprovedGeneralMarker(message)) return { status: "preserved", reason: "approved_marker" };
   if (isCaptionedImageMessage(message) && !messageTextForPolicy(message)) {
     audit("general_message_deletion.skipped_image_visual_price_unverified", "message", messageId, { groupId, financialMutation: false, orderMutation: false });
@@ -12634,7 +12659,8 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
   const normalizedGroupBody = typeof normalizeCustomerText === "function" ? normalizeCustomerText(body) : body;
   const groupCaptain = typeof findActiveRegisteredUser === "function" ? findActiveRegisteredUser(senderPhone) : null;
   const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget(groupId);
-  if (officialGroupTarget && groupCaptain && /^(محفظة|محفظه|شحن محفظة|شحن محفظه)$/.test(normalizedGroupBody)) {
+  const walletKeywordRequest = Boolean(officialGroupTarget && groupCaptain && isCaptainWalletKeywordRequest(msg));
+  if (officialGroupTarget && groupCaptain && /^(محفظة|محفظه|شحن محفظة|شحن محفظه)$/.test(normalizedGroupBody) || walletKeywordRequest) {
     const isAdminSender = typeof isOfficialGroupAdminPhone === "function" && isOfficialGroupAdminPhone(senderPhone);
     if (!isAdminSender && captainWalletGroupReplyAllowed(senderPhone)) {
       await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null, senderPhone, captainName: groupCaptain.name || null });
