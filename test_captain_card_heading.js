@@ -38,6 +38,8 @@ test('without a registered name the ticket code identifies the captain', () => {
   assert.equal(api.captainWalletCardHeading(null, 'TC-ABC123'), 'كابتن #TC-ABC123');
   assert.equal(api.captainWalletCardText('', 'TC-ABC123').split('\n')[0], 'كابتن #TC-ABC123');
   assert.equal(api.captainWalletCardHeading(null), 'كابتن');
+  assert.equal(api.captainWalletCardHeading('كابتن', 'TC-9'), 'كابتن #TC-9', 'a placeholder name falls back to the ticket');
+  assert.equal(api.captainWalletCardHeading('كابتن'), 'كابتن');
 });
 
 test('the card keeps exactly one Orange Money line and one approved number', () => {

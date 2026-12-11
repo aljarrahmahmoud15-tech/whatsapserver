@@ -3580,11 +3580,13 @@ const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
 // Owner order 2026-12-12 («عندما يطلب الكابتن بطاقة يظهر اسم الكابتن أو رقم اللوحة في أول اسم
 // من الأسامي حتى يظهر أمام المالك للموافقة على إرسال البطاقة»): the card starts with the
 // captain's first name, and when no name is registered the ticket code identifies him instead.
+// A placeholder name («كابتن») identifies nobody, so it falls back to the ticket code.
+const CAPTAIN_GENERIC_CARD_NAME_PATTERN = /^(?:كابتن|كبتن|captain)$/iu;
 function captainWalletCardHeading(captainName, ticketCode = null) {
   const cleaned = String(captainName || "").replace(/[^\p{L}\s]/gu, " ").replace(/\s+/g, " ").trim();
   const parts = cleaned ? cleaned.split(" ").filter(Boolean) : [];
   const first = parts[0] && parts[0].length >= 2 ? parts[0] : parts.join(" ");
-  if (first) return first.slice(0, 24);
+  if (first && !CAPTAIN_GENERIC_CARD_NAME_PATTERN.test(first)) return first.slice(0, 24);
   const code = String(ticketCode || "").trim().slice(0, 40);
   return code ? `كابتن #${code}` : "كابتن";
 }
