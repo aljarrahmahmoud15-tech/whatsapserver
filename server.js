@@ -21678,13 +21678,18 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
     console.log(`[WhatsApp][MessageDelete] blocked message=${deletionKey} reason=${deletionContext.reason} policy=low_balance_acceptance_only`);
     return blocked;
   }
-  console.log(`[WhatsApp][MessageDelete] start message=${deletionKey} reason=${deletionContext.reason} group=${orderTraceKey(deletionContext.groupId)}`);
+  const deletionRequestedAtMs = Date.now();
+  const sourceMessageTimestampSec = Number(context?.message?.timestamp || context?.message?.t || 0) || 0;
+  const sourceLatencyMs = sourceMessageTimestampSec > 0 ? Math.max(0, deletionRequestedAtMs - sourceMessageTimestampSec * 1000) : null;
+  console.log(`[WhatsApp][MessageDelete] start message=${deletionKey} reason=${deletionContext.reason} group=${orderTraceKey(deletionContext.groupId)} sinceMessageMs=${sourceLatencyMs === null ? "unknown" : sourceLatencyMs}`);
   let result;
   let searchFallbackMessageId = null;
   let directRevokeProbe = null;
   // The revoke-stub confirmation below is only allowed to credit an action the bot actually performed.
   let deleteAttempted = false;
   let deleteStartedAtMs = 0;
+  let revokeStubEvidence = null;
+  let fastRevokeStubProbe = null;
   const persistedReceipt = getPersistedWhatsAppMessageReceipt(messageId);
   const exactAcceptanceOnly = context.exactAcceptanceOnly === true || context.policyAction === "low_balance_acceptance";
   let originalMessage = context.message || getCachedIncomingWhatsAppMessage(messageId);
@@ -21741,7 +21746,31 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
         deleteAttempted = true;
         deleteStartedAtMs = Date.now();
         const directDeleted = await withTimeout(originalMessage.delete(true), 15000, false);
+        // Owner order 2026-12-12: both deletions must be immediate. The revoke stub is the
+        // authoritative proof that WhatsApp revoked the message for everyone, so probe for it
+        // in parallel with the slower in-store verification instead of waiting for it serially.
+        if (!fastRevokeStubProbe && deletionContext.groupId && revokeAuthorParts.length) {
+          fastRevokeStubProbe = whatsappRevokeStubEvidence({
+            groupId: deletionContext.groupId,
+            authorParts: revokeAuthorParts,
+            targetIds: evidenceTargetIds,
+            targetTimestamp: Number(originalMessage?.timestamp || originalMessage?.t || 0) || null,
+            startedAtMs: deleteStartedAtMs,
+          }).catch(() => null);
+        }
         const verification = await verifyWhatsAppMessageDeletion(originalMessage, messageId);
+        if (!verification.verified && fastRevokeStubProbe) {
+          const earlyEvidence = await fastRevokeStubProbe.catch(() => null);
+          fastRevokeStubProbe = null;
+          if (earlyEvidence?.found === true) {
+            revokeStubEvidence = earlyEvidence;
+            result = { ok: true, requested: true, revoked: true, method: "revoke_stub_evidence", fastProbe: true, attempts: attempt + 1,
+              acknowledgement: "revoked_stub_confirmed", priorReason: verification.reason || null,
+              revokeStub: { stubTimestamp: earlyEvidence.stubTimestamp || null, revokedInWindow: earlyEvidence.revokedInWindow ?? null } };
+            console.log(`[WhatsApp][MessageDelete] direct_result message=${deletionKey} ok=true method=revoke_stub_evidence fast_probe=true attempt=${attempt + 1}/${directDeleteDelays.length} verification=${verification.reason}`);
+            break;
+          }
+        }
         // WhatsApp Web can revoke the message successfully while the WWebJS
         // delete() wrapper returns false. A verified absence/revocation is the
         // authoritative result for deletionStatus and must not be downgraded.
@@ -21947,9 +21976,10 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
   // group contains a «revoked» message by the same author with the original send timestamp while the target
   // id is no longer live in the store. A delete-for-me leaves no such stub, so it still fails, and a probe
   // that cannot answer fails closed.
-  let revokeStubEvidence = null;
   if (!result?.ok && deleteAttempted && deletionContext.groupId && revokeAuthorParts.length) {
-    revokeStubEvidence = await whatsappRevokeStubEvidence({
+    const pendingFastEvidence = fastRevokeStubProbe ? await fastRevokeStubProbe.catch(() => null) : null;
+    fastRevokeStubProbe = null;
+    revokeStubEvidence = pendingFastEvidence?.found === true ? pendingFastEvidence : await whatsappRevokeStubEvidence({
       groupId: deletionContext.groupId,
       authorParts: revokeAuthorParts,
       targetIds: evidenceTargetIds,
@@ -21977,6 +22007,8 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
     ...deletionContext,
     messageKey: deletionKey,
     outcome,
+    sinceMessageMs: sourceLatencyMs,
+    deletionDurationMs: Date.now() - deletionRequestedAtMs,
     deletionResult: result || null,
     directRevokeProbe,
     revokeStubEvidence,

@@ -285,7 +285,9 @@ this.deleteCore = deleteWhatsAppMessageForEveryone;`, sandbox);
     assert.equal(result.revoked, true);
     assert.equal(result.method, "revoke_stub_evidence");
     assert.equal(result.acknowledgement, "revoked_stub_confirmed");
-    assert.equal(result.priorReason, "message_not_found", "the earlier failure reason is kept for the audit trail");
+    assert.ok(["message_absent_not_confirmed", "message_not_found"].includes(result.priorReason),
+      "the earlier failure reason is kept for the audit trail");
+    assert.equal(result.fastProbe, true, "the revoke stub is confirmed in parallel with the store verification");
     const final = sandbox.audits.find((entry) => entry.action === "whatsapp.message_deletion");
     assert.equal(final.details.outcome, "success");
     assert.equal(final.details.revokeStubEvidence.found, true);
