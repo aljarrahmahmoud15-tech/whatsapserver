@@ -18664,6 +18664,8 @@ app.get("/api/admin/audit/message-deletion", requireAdmin, (req, res) => {
       method: details?.deletionResult?.method || null,
       reason: details?.deletionResult?.reason || details?.deletionResult?.acknowledgement || null,
       deletionResult: details?.deletionResult || null,
+      sinceMessageMs: Number.isFinite(details?.sinceMessageMs) ? details.sinceMessageMs : null,
+      deletionDurationMs: Number.isFinite(details?.deletionDurationMs) ? details.deletionDurationMs : null,
       context: details ? {
         reason: details.reason || null,
         groupId: details.groupId || null,
