@@ -6993,6 +6993,13 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
     return { status: "skipped", reason: "protected_sender" };
   }
   if (!officialGroupAdminSnapshotReady()) {
+    // Owner order 2026-12-12: an unapproved message must be deleted immediately, so a cold admin
+    // snapshot (right after a deploy/reconnect) refreshes from the live chat model once instead of
+    // letting the message stay in the group.
+    const refreshedSnapshot = await withTimeout(readGroupSnapshot(groupId), 4000, null).catch(() => null);
+    if (refreshedSnapshot) updateOfficialGroupAdminSnapshot(groupId, refreshedSnapshot);
+  }
+  if (!officialGroupAdminSnapshotReady()) {
     audit("general_message_deletion.skipped_admin_snapshot_unavailable", "message", serializedMessageId(message) || "unknown", { groupId, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "admin_snapshot_unavailable" };
   }

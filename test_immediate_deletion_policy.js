@@ -55,6 +55,16 @@ test("the revoke stub is probed in parallel with the in-store verification", () 
   assert.match(deletionEngine, /fast_probe=true/, "the early confirmation is logged for owner verification");
 });
 
+test("a cold admin snapshot refreshes once instead of leaving the message undeleted", () => {
+  const guardIndex = generalPolicy.indexOf("if (!officialGroupAdminSnapshotReady())");
+  assert.ok(guardIndex > 0, "the admin-snapshot guard exists");
+  const guardBlock = generalPolicy.slice(guardIndex, guardIndex + 900);
+  const refreshIndex = guardBlock.indexOf("readGroupSnapshot(groupId)");
+  const skipIndex = guardBlock.indexOf("admin_snapshot_unavailable");
+  assert.ok(refreshIndex > 0 && refreshIndex < skipIndex, "the refresh runs before the skip");
+  assert.ok(guardBlock.indexOf("updateOfficialGroupAdminSnapshot(") > refreshIndex, "a successful refresh is applied");
+});
+
 test("deletion timing is recorded for owner verification", () => {
   assert.match(deletionEngine, /sinceMessageMs=\$\{/, "the start log records the arrival latency");
   assert.match(deletionEngine, /sinceMessageMs: sourceLatencyMs/, "the audit stores the arrival latency");
