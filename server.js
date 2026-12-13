@@ -25154,6 +25154,42 @@ app.get("/api/admin/whatsapp/clear-session", requireAdmin, (_req, res) => {
 // a local stop), and archives the session profile by renaming it. No wallet, ledger or order
 // row is touched here; the database identity move runs once at startup after the owner sets
 // BOT_PHONE/BOT_PHONE_INTL to the target number and redeploys.
+// Owner order 2026-12-13 (bot number moved back to 962779110123): the target number carries a captain
+// account with a small balance, which blocks the rebind by design. This owner-only call moves that exact
+// balance into the bot wallet in one audited, idempotent-safe transaction (net zero for the owner).
+app.post("/api/admin/bot/absorb-conflict-balance", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  if (req.body?.confirm !== true) return res.status(400).json({ error: "تأكيد المالك مطلوب", code: "BOT_ABSORB_CONFIRMATION_REQUIRED", mutation: "none" });
+  const target = phoneWithCountry(String(req.body?.phone || "").trim());
+  const conflictUserId = Number(req.body?.conflictUserId);
+  const amountCents = Number(req.body?.amountCents);
+  if (!isValidJordanPhone(target) || !Number.isInteger(conflictUserId) || conflictUserId < 1 || !Number.isInteger(amountCents) || amountCents < 1) {
+    return res.status(400).json({ error: "رقم وهدف ومبلغ صحيح مطلوب", mutation: "none" });
+  }
+  try {
+    const result = db.transaction(() => {
+      const bot = db.prepare("SELECT id,phone,wallet_cents FROM users WHERE is_bot=1 ORDER BY id LIMIT 1").get();
+      if (!bot) { const error = new Error("لا يوجد حساب بوت مسجل"); error.statusCode = 404; throw error; }
+      const conflict = db.prepare("SELECT id,phone,wallet_cents,role,is_bot FROM users WHERE id=? AND phone=?").get(conflictUserId, target);
+      if (!conflict || Number(conflict.is_bot) === 1 || conflict.role !== "captain") { const error = new Error("حساب التعارض غير مؤهل للنقل"); error.statusCode = 409; throw error; }
+      if (Number(conflict.wallet_cents) !== amountCents) { const error = new Error("رصيد حساب التعارض تغير منذ الفحص؛ أعد الفحص قبل النقل"); error.statusCode = 409; error.code = "BOT_ABSORB_AMOUNT_STALE"; throw error; }
+      const stamp = now();
+      const reference = `BOT-REBIND-${target}-${Date.now()}`;
+      const ledger = db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)");
+      db.prepare("UPDATE users SET wallet_cents=0,updated_at=? WHERE id=?").run(stamp, conflict.id);
+      ledger.run(conflict.id, "bot_rebind_balance_move", -amountCents, 0, reference, "نقل رصيد حساب الكابتن القديم إلى محفظة البوت عند توحيد رقم البوت", stamp, JSON.stringify({ toBotUserId: bot.id, target }), `${reference}-OUT`);
+      const botBalance = Number(bot.wallet_cents || 0) + amountCents;
+      db.prepare("UPDATE users SET wallet_cents=?,updated_at=? WHERE id=?").run(botBalance, stamp, bot.id);
+      ledger.run(bot.id, "bot_rebind_balance_move", amountCents, botBalance, reference, "استلام رصيد حساب الكابتن القديم عند توحيد رقم البوت", stamp, JSON.stringify({ fromUserId: conflict.id, target }), `${reference}-IN`);
+      audit("bot.conflict_balance_absorbed", "system", "bot_rebind", { botUserId: bot.id, conflictUserId: conflict.id, amountCents, botBalanceBeforeCents: bot.wallet_cents, botBalanceAfterCents: botBalance, reference, financialMutation: true });
+      return { botUserId: bot.id, conflictUserId: conflict.id, amountCents, botBalanceBeforeCents: bot.wallet_cents, botBalanceAfterCents: botBalance, reference };
+    })();
+    invalidateV27AdminReadCache();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.json({ success: true, ...result, botBalance: money(result.botBalanceAfterCents), botBalanceCents: result.botBalanceAfterCents, conflictBalanceCents: 0, ownerOnly: true, financialMutation: true });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ error: error.message, code: error.code, mutation: "none" });
+  }
+});
 app.post("/api/admin/bot/rebind", requireOwnerAdmin, async (req, res) => {
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 3)) return res.status(429).json({ error: "Too many bot rebind actions; try again later" });
   if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_REBIND_CONFIRMATION_REQUIRED", mutation: "none" });
