@@ -25183,23 +25183,24 @@ function listArchivedSessionProfiles(phone) {
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
-app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) => {
-  if (!consumeRateLimit(adminActionRate, clientAddress(req), 2)) return res.status(429).json({ error: "Too many revoke actions; try again later" });
-  if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_REVOKE_CONFIRMATION_REQUIRED", mutation: "none" });
-  const phone = phoneWithCountry(String(req.body?.phone || "").trim());
-  if (!isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
-  const activeBotPhone = phoneWithCountry(BOT_PHONE_INTL || BOT_PHONE);
-  if (activeBotPhone === phone) return res.status(409).json({ error: "هذا رقم البوت الحالي؛ استخدم مسار تسجيل الخروج الحالي بدلًا من فك جهاز مؤرشف", code: "BOT_REVOKE_ACTIVE_PHONE", mutation: "none" });
-  const archived = listArchivedSessionProfiles(phone);
-  if (!archived.length) return res.status(404).json({ error: "لا توجد جلسة مؤرشفة لهذا الرقم", code: "BOT_REVOKE_NO_ARCHIVE", mutation: "none" });
-  const clientId = `revoke-${Date.now()}`;
-  const tempProfile = path.join(AUTH_PATH, `session-${clientId}`);
+let botRevokeJob = { id: null, status: "idle", phone: null, startedAt: null, finishedAt: null, stage: null, stageAt: null, result: null, error: null };
+function botRevokeJobSnapshot() {
+  return { ...botRevokeJob };
+}
+async function runBotRevokeJob(jobId, phone, archivedEntry) {
   const startedAt = Date.now();
+  const clientId = `revoke-${startedAt}`;
+  const tempProfile = path.join(AUTH_PATH, `session-${clientId}`);
+  const setStage = (stage) => {
+    botRevokeJob.stage = stage;
+    botRevokeJob.stageAt = new Date().toISOString();
+    console.log(`[WhatsApp] revoke job ${jobId} stage=${stage}`);
+  };
   let revokeClient = null;
   let qrSeen = false;
-  let responseSent = false;
   try {
-    fs.cpSync(archived[0].fullPath, tempProfile, { recursive: true, errorOnExist: false });
+    setStage("copying_profile");
+    fs.cpSync(archivedEntry.fullPath, tempProfile, { recursive: true, errorOnExist: false });
     const webVersionSetting = String(process.env.WHATSAPP_WEB_VERSION || "").trim();
     const webVersionOptions = webVersionSetting.toLowerCase() === "auto"
       ? {}
@@ -25224,66 +25225,13 @@ app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) =
       evalOnNewDoc: grantPersistentStorage,
     });
     revokeClient.on("qr", () => { qrSeen = true; });
+    setStage("authenticating");
     const marker = "__REVOKE_INIT_TIMEOUT__";
     const initResult = await withTimeoutStrict(revokeClient.initialize(), 150000, marker);
     if (initResult === marker || qrSeen) throw new Error("archived_profile_requires_new_qr");
     const connectedPhone = revokeClient.info && revokeClient.info.wid ? phoneWithCountry(revokeClient.info.wid.user) : null;
     if (connectedPhone && connectedPhone !== phone) throw new Error(`archived_profile_account_mismatch:${connectedPhone}`);
-    if (req.body?.probe === true) {
-      const probe = await revokeClient.pupPage.evaluate(() => {
-        const names = [
-          "WAWebCompanionRegClient", "WAWebCompanionDeviceLogout", "WAWebLogoutUtils",
-          "WAWebAppLogout", "WAWebBackendEventBus", "WAWebCmd", "WAWebSocketModel",
-          "WAWebWap", "WAWebConnModel", "WAWebCompanionUtils", "WAWebCompanionWebClient",
-        ];
-        const describe = (value, depth) => {
-          const info = { type: typeof value };
-          if (value && (typeof value === "object" || typeof value === "function")) {
-            info.own = Object.getOwnPropertyNames(value).slice(0, 60);
-            if (value.prototype) info.proto = Object.getOwnPropertyNames(value.prototype).slice(0, 60);
-            if (typeof value === "function") info.src = String(value).replace(/\s+/g, " ").slice(0, 220);
-          }
-          if (depth > 0 && value && typeof value === "object") {
-            info.children = {};
-            for (const key of Object.getOwnPropertyNames(value).slice(0, 12)) {
-              try { info.children[key] = describe(value[key], depth - 1); } catch (error) { info.children[key] = "err"; }
-            }
-          }
-          return info;
-        };
-        const out = {};
-        try {
-          const chunks = window.webpackChunkwhatsapp_web_client || [];
-          const registry = new Set();
-          for (const chunk of chunks) {
-            const modules = chunk && chunk[1];
-            if (modules && typeof modules === "object") {
-              for (const key of Object.keys(modules)) registry.add(key);
-            }
-          }
-          out.__registryCount = registry.size;
-          out.__candidates = Array.from(registry).filter((name) => /companion|logout|unlink|device/i.test(name)).slice(0, 120);
-        } catch (error) {
-          out.__registryError = String(error?.message || error).slice(0, 120);
-        }
-        for (const name of names) {
-          try {
-            const mod = window.require(name);
-            out[name] = describe(mod, 1);
-          } catch (error) {
-            out[name] = `missing:${String(error?.message || error).slice(0, 60)}`;
-          }
-        }
-        return out;
-      });
-      audit("bot.revoke_probe", "user", null, { phone, financialMutation: false });
-      responseSent = true;
-      res.json({ success: true, probe: true, phone, modules: probe });
-      return;
-    }
-    // The library logout closes Chromium right after triggering the app-level logout, which can
-    // drop the remove-companion stanza before it reaches WhatsApp. Trigger it here, keep the page
-    // alive until WhatsApp reports the logged-out screen, and only then destroy the client.
+    setStage("logging_out");
     const hardLogout = await revokeClient.pupPage.evaluate(() => {
       const result = { triggered: false, error: null, hadStore: Boolean(window.Store) };
       try {
@@ -25304,27 +25252,100 @@ app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) =
       return result;
     });
     let logoutConfirmed = false;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      const snapshot = await revokeClient.pupPage.evaluate(() => ({ href: location.href, hasStore: Boolean(window.Store) })).catch(() => null);
-      if (snapshot && /post_logout|logout/i.test(String(snapshot.href || ""))) { logoutConfirmed = true; break; }
+    let clickedButton = null;
+    const seenTexts = new Set();
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const snapshot = await revokeClient.pupPage.evaluate(() => {
+        let clicked = null;
+        const nodes = Array.from(document.querySelectorAll('div[role="button"], button, span'));
+        for (const node of nodes) {
+          const text = String(node.innerText || "").trim();
+          if (!text || text.length > 40) continue;
+          if (/^(log out|log out of whatsapp web|yes, log out|تسجيل الخروج|تسجيل خروج|تأكيد تسجيل الخروج)$/i.test(text)) {
+            if (!clicked) {
+              clicked = text;
+              try { node.click(); } catch (_) {}
+            }
+          }
+        }
+        return { href: location.href, clicked };
+      }).catch(() => null);
+      if (snapshot) {
+        if (snapshot.clicked) {
+          seenTexts.add(snapshot.clicked);
+          if (!clickedButton) clickedButton = snapshot.clicked;
+        }
+        if (/post_logout|logout/i.test(String(snapshot.href || ""))) { logoutConfirmed = true; break; }
+      }
     }
-    const result = { success: true, phone, loggedOut: logoutConfirmed, hardLogout, restoredFrom: archived[0].name, durationMs: Date.now() - startedAt, financialMutation: false };
+    const result = {
+      success: true,
+      phone,
+      loggedOut: logoutConfirmed,
+      clickedButton,
+      confirmTexts: Array.from(seenTexts),
+      hardLogout,
+      restoredFrom: archivedEntry.name,
+      durationMs: Date.now() - startedAt,
+      financialMutation: false,
+    };
+    botRevokeJob.status = logoutConfirmed ? "completed" : "completed_unconfirmed";
+    botRevokeJob.result = result;
+    botRevokeJob.finishedAt = new Date().toISOString();
     audit("bot.revoke_archived_device", "user", null, { ...result, archiveKept: true });
-    responseSent = true;
-    res.json(result);
+    return result;
   } catch (error) {
     const message = String(error?.message || error).slice(0, 200);
+    botRevokeJob.status = "failed";
+    botRevokeJob.error = message;
+    botRevokeJob.finishedAt = new Date().toISOString();
     audit("bot.revoke_archived_device_failed", "user", null, { phone, error: message, financialMutation: false });
-    if (!res.headersSent) {
-      responseSent = true;
-      res.status(502).json({ success: false, phone, error: message, hint: "أزل الجهاز من هاتف الرقم القديم: واتساب ← الأجهزة المرتبطة ← بوت ← تسجيل الخروج", mutation: "none" });
-    }
+    console.error(`[WhatsApp] revoke job ${jobId} failed: ${message}`);
+    return null;
   } finally {
     try { if (revokeClient) await revokeClient.destroy(); } catch (_) {}
     try { fs.rmSync(tempProfile, { recursive: true, force: true }); } catch (_) {}
-    console.log(`[WhatsApp] archived device revoke finished: phone=${phone} responseSent=${responseSent} durationMs=${Date.now() - startedAt}`);
+    botRevokeJob.stage = "finished";
+    console.log(`[WhatsApp] archived device revoke finished: phone=${phone} status=${botRevokeJob.status} durationMs=${Date.now() - startedAt}`);
   }
+}
+app.get("/api/admin/bot/revoke-status", requireOwnerAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, job: botRevokeJobSnapshot() });
+});
+app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) => {
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 2)) return res.status(429).json({ error: "Too many revoke actions; try again later" });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_REVOKE_CONFIRMATION_REQUIRED", mutation: "none" });
+  const phone = phoneWithCountry(String(req.body?.phone || "").trim());
+  if (!isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
+  const activeBotPhone = phoneWithCountry(BOT_PHONE_INTL || BOT_PHONE);
+  if (activeBotPhone === phone) return res.status(409).json({ error: "هذا رقم البوت الحالي؛ استخدم مسار تسجيل الخروج الحالي بدلًا من فك جهاز مؤرشف", code: "BOT_REVOKE_ACTIVE_PHONE", mutation: "none" });
+  if (botRevokeJob.status === "running") return res.status(409).json({ error: "عملية إلغاء جهاز قيد التنفيذ", code: "BOT_REVOKE_BUSY", job: botRevokeJobSnapshot(), mutation: "none" });
+  const archived = listArchivedSessionProfiles(phone);
+  if (!archived.length) return res.status(404).json({ error: "لا توجد جلسة مؤرشفة لهذا الرقم", code: "BOT_REVOKE_NO_ARCHIVE", mutation: "none" });
+  const jobId = `revoke-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+  botRevokeJob = {
+    id: jobId,
+    status: "running",
+    phone,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    stage: "queued",
+    stageAt: new Date().toISOString(),
+    result: null,
+    error: null,
+  };
+  void runBotRevokeJob(jobId, phone, archived[0]);
+  res.status(202).json({
+    success: true,
+    accepted: true,
+    jobId,
+    phone,
+    restoredFrom: archived[0].name,
+    statusUrl: "/api/admin/bot/revoke-status",
+    financialMutation: false,
+  });
 });
 app.post("/api/admin/whatsapp/archive-session", requireOwnerAdmin, async (req, res) => {
   if (req.body?.confirmation !== WHATSAPP_SESSION_ARCHIVE_CONFIRMATION) return res.status(400).json({ error: "Owner confirmation is required to archive and reconnect the WhatsApp session", code: "WHATSAPP_SESSION_ARCHIVE_CONFIRMATION_REQUIRED", mutation: "none" });
