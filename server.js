@@ -25164,6 +25164,89 @@ app.post("/api/admin/bot/rebind", requireOwnerAdmin, async (req, res) => {
     next: "حدّث BOT_PHONE و BOT_PHONE_INTL إلى الرقم الجديد ثم أعد النشر لبدء اقتران الرقم الجديد",
   });
 });
+// The rebind flow archives the previous profile by renaming it, and the library logout can fail
+// silently on the current WhatsApp Web build: the device then stays listed under "Linked devices"
+// on the old phone even though nothing is connected anymore. This route restores a TEMPORARY copy
+// of the archived profile, authenticates once, performs a real logout, then destroys the client
+// and deletes the copy. The archive itself stays untouched; no wallet, ledger, order or user row
+// is read or written here.
+function listArchivedSessionProfiles(phone) {
+  const archiveRoot = path.join(AUTH_PATH, ".archived-sessions");
+  if (!fs.existsSync(archiveRoot)) return [];
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (!digits) return [];
+  return fs.readdirSync(archiveRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.includes(digits))
+    .map((entry) => {
+      const fullPath = path.join(archiveRoot, entry.name);
+      return { name: entry.name, fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) => {
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 2)) return res.status(429).json({ error: "Too many revoke actions; try again later" });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_REVOKE_CONFIRMATION_REQUIRED", mutation: "none" });
+  const phone = phoneWithCountry(String(req.body?.phone || "").trim());
+  if (!isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
+  const activeBotPhone = phoneWithCountry(BOT_PHONE_INTL || BOT_PHONE);
+  if (activeBotPhone === phone) return res.status(409).json({ error: "هذا رقم البوت الحالي؛ استخدم مسار تسجيل الخروج الحالي بدلًا من فك جهاز مؤرشف", code: "BOT_REVOKE_ACTIVE_PHONE", mutation: "none" });
+  const archived = listArchivedSessionProfiles(phone);
+  if (!archived.length) return res.status(404).json({ error: "لا توجد جلسة مؤرشفة لهذا الرقم", code: "BOT_REVOKE_NO_ARCHIVE", mutation: "none" });
+  const clientId = `revoke-${Date.now()}`;
+  const tempProfile = path.join(AUTH_PATH, `session-${clientId}`);
+  const startedAt = Date.now();
+  let revokeClient = null;
+  let qrSeen = false;
+  let responseSent = false;
+  try {
+    fs.cpSync(archived[0].fullPath, tempProfile, { recursive: true, errorOnExist: false });
+    const webVersionSetting = String(process.env.WHATSAPP_WEB_VERSION || "").trim();
+    const webVersionOptions = webVersionSetting.toLowerCase() === "auto"
+      ? {}
+      : {
+          webVersion: webVersionSetting || "2.3000.1058029178-alpha",
+          webVersionCache: { type: "local", path: path.join(__dirname, "wa-version-cache"), strict: true },
+        };
+    function grantPersistentStorage() {
+      try {
+        const storage = typeof navigator !== "undefined" ? navigator.storage : null;
+        if (!storage) return;
+        const granted = () => Promise.resolve(true);
+        Object.defineProperty(storage, "persist", { value: granted, configurable: true, writable: true });
+        Object.defineProperty(storage, "persisted", { value: granted, configurable: true, writable: true });
+      } catch (_) {}
+    }
+    revokeClient = new Client({
+      authStrategy: new LocalAuth({ clientId, dataPath: AUTH_PATH }),
+      ...webVersionOptions,
+      authTimeoutMs: operationalSettings().authTimeoutMs,
+      puppeteer: puppeteerConfig,
+      evalOnNewDoc: grantPersistentStorage,
+    });
+    revokeClient.on("qr", () => { qrSeen = true; });
+    const marker = "__REVOKE_INIT_TIMEOUT__";
+    const initResult = await withTimeoutStrict(revokeClient.initialize(), 150000, marker);
+    if (initResult === marker || qrSeen) throw new Error("archived_profile_requires_new_qr");
+    const connectedPhone = revokeClient.info && revokeClient.info.wid ? phoneWithCountry(revokeClient.info.wid.user) : null;
+    if (connectedPhone && connectedPhone !== phone) throw new Error(`archived_profile_account_mismatch:${connectedPhone}`);
+    await withTimeout(revokeClient.logout(), 60000, null);
+    const result = { success: true, phone, loggedOut: true, restoredFrom: archived[0].name, durationMs: Date.now() - startedAt, financialMutation: false };
+    audit("bot.revoke_archived_device", "user", null, { ...result, archiveKept: true });
+    responseSent = true;
+    res.json(result);
+  } catch (error) {
+    const message = String(error?.message || error).slice(0, 200);
+    audit("bot.revoke_archived_device_failed", "user", null, { phone, error: message, financialMutation: false });
+    if (!res.headersSent) {
+      responseSent = true;
+      res.status(502).json({ success: false, phone, error: message, hint: "أزل الجهاز من هاتف الرقم القديم: واتساب ← الأجهزة المرتبطة ← بوت ← تسجيل الخروج", mutation: "none" });
+    }
+  } finally {
+    try { if (revokeClient) await revokeClient.destroy(); } catch (_) {}
+    try { fs.rmSync(tempProfile, { recursive: true, force: true }); } catch (_) {}
+    console.log(`[WhatsApp] archived device revoke finished: phone=${phone} responseSent=${responseSent} durationMs=${Date.now() - startedAt}`);
+  }
+});
 app.post("/api/admin/whatsapp/archive-session", requireOwnerAdmin, async (req, res) => {
   if (req.body?.confirmation !== WHATSAPP_SESSION_ARCHIVE_CONFIRMATION) return res.status(400).json({ error: "Owner confirmation is required to archive and reconnect the WhatsApp session", code: "WHATSAPP_SESSION_ARCHIVE_CONFIRMATION_REQUIRED", mutation: "none" });
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 3)) return res.status(429).json({ error: "Too many session archive actions; try again later" });
