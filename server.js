@@ -25281,8 +25281,35 @@ app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) =
       res.json({ success: true, probe: true, phone, modules: probe });
       return;
     }
-    await withTimeout(revokeClient.logout(), 60000, null);
-    const result = { success: true, phone, loggedOut: true, restoredFrom: archived[0].name, durationMs: Date.now() - startedAt, financialMutation: false };
+    // The library logout closes Chromium right after triggering the app-level logout, which can
+    // drop the remove-companion stanza before it reaches WhatsApp. Trigger it here, keep the page
+    // alive until WhatsApp reports the logged-out screen, and only then destroy the client.
+    const hardLogout = await revokeClient.pupPage.evaluate(() => {
+      const result = { triggered: false, error: null, hadStore: Boolean(window.Store) };
+      try {
+        window.require("WAWebBackendEventBus").BackendEventBus.triggerLogout();
+        result.triggered = true;
+      } catch (error) {
+        result.error = String((error && error.message) || error).slice(0, 160);
+        try {
+          if (window.Store && window.Store.AppState) {
+            window.Store.AppState.logout();
+            result.triggered = true;
+            result.viaStore = true;
+          }
+        } catch (inner) {
+          result.storeError = String((inner && inner.message) || inner).slice(0, 160);
+        }
+      }
+      return result;
+    });
+    let logoutConfirmed = false;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const snapshot = await revokeClient.pupPage.evaluate(() => ({ href: location.href, hasStore: Boolean(window.Store) })).catch(() => null);
+      if (snapshot && /post_logout|logout/i.test(String(snapshot.href || ""))) { logoutConfirmed = true; break; }
+    }
+    const result = { success: true, phone, loggedOut: logoutConfirmed, hardLogout, restoredFrom: archived[0].name, durationMs: Date.now() - startedAt, financialMutation: false };
     audit("bot.revoke_archived_device", "user", null, { ...result, archiveKept: true });
     responseSent = true;
     res.json(result);
