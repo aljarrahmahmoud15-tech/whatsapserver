@@ -25236,11 +25236,26 @@ app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) =
           "WAWebAppLogout", "WAWebBackendEventBus", "WAWebCmd", "WAWebSocketModel",
           "WAWebWap", "WAWebConnModel", "WAWebCompanionUtils", "WAWebCompanionWebClient",
         ];
+        const describe = (value, depth) => {
+          const info = { type: typeof value };
+          if (value && (typeof value === "object" || typeof value === "function")) {
+            info.own = Object.getOwnPropertyNames(value).slice(0, 60);
+            if (value.prototype) info.proto = Object.getOwnPropertyNames(value.prototype).slice(0, 60);
+            if (typeof value === "function") info.src = String(value).replace(/\s+/g, " ").slice(0, 220);
+          }
+          if (depth > 0 && value && typeof value === "object") {
+            info.children = {};
+            for (const key of Object.getOwnPropertyNames(value).slice(0, 12)) {
+              try { info.children[key] = describe(value[key], depth - 1); } catch (error) { info.children[key] = "err"; }
+            }
+          }
+          return info;
+        };
         const out = {};
         for (const name of names) {
           try {
             const mod = window.require(name);
-            out[name] = mod ? Object.keys(mod).slice(0, 40) : "empty";
+            out[name] = describe(mod, 1);
           } catch (error) {
             out[name] = `missing:${String(error?.message || error).slice(0, 60)}`;
           }
