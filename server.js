@@ -194,6 +194,13 @@ const CAPTAIN_ACCESS_CARD_DEFAULT = false;
 function captainAccessCardEnabled() {
   return readBooleanSetting(CAPTAIN_ACCESS_CARD_SETTING_KEY, CAPTAIN_ACCESS_CARD_DEFAULT);
 }
+// Owner order 2026-12-13 («عندما يتم الشحن يدويًا إلى أي captain، قم بإرسال إشعار إلى القروب الرسمي باسم الذي تم الشحن له»):
+// every successful direct wallet credit announces the credited captain in the official group (option A: name + amount).
+const WALLET_CREDIT_GROUP_NOTICE_SETTING_KEY = "wallet_credit_group_notice_enabled";
+const WALLET_CREDIT_GROUP_NOTICE_DEFAULT = true;
+function walletCreditGroupNoticeEnabled() {
+  return readBooleanSetting(WALLET_CREDIT_GROUP_NOTICE_SETTING_KEY, WALLET_CREDIT_GROUP_NOTICE_DEFAULT);
+}
 const CAPTAIN_LOW_BALANCE_WARNING_CENTS = Number(process.env.CAPTAIN_LOW_BALANCE_WARNING_CENTS || 100);
 const CAPTAIN_BALANCE_POLICY_INTERVAL_MS = Math.max(60 * 1000, Number(process.env.CAPTAIN_BALANCE_POLICY_INTERVAL_MS || 5 * 60 * 1000));
 const configuredUnquotedAcceptanceWindowMs = Number(process.env.UNQUOTED_ACCEPTANCE_WINDOW_MS || 10 * 60 * 1000);
@@ -9413,6 +9420,85 @@ async function sendGroupBrandedMessage(groupId, title, lines) {
     return null;
   }
 }
+// Owner-approved format (2026-12-13, option A): captain name + credited amount, no phone, no balance,
+// no internal reason. The bot signature («وصلني الآن») is appended by sendWhatsAppAtMostOnce.
+function walletCreditGroupNoticeText({ captainName, amountCents }) {
+  const name = String(captainName || "").trim() || "غير محدد";
+  return [
+    "💳 تم شحن رصيد كابتن",
+    "",
+    `👤 الكابتن: ${name}`,
+    `💰 المبلغ: ${money(amountCents)} د.أ`,
+  ].join("\n");
+}
+function walletCreditGroupNoticePolicyResponse() {
+  const enabled = walletCreditGroupNoticeEnabled();
+  return {
+    enabled,
+    effective: enabled,
+    defaultEnabled: WALLET_CREDIT_GROUP_NOTICE_DEFAULT,
+    target: "official_group",
+    sources: ["admin.direct_credit", "dashboard.wallet_adjustment.direct"],
+    excluded: ["topup_card_issue", "topup_card_redeem", "bulk_topup_scripts", "wallet_debit"],
+    preview: walletCreditGroupNoticeText({ captainName: "اسم الكابتن", amountCents: 500 }),
+    financialMutation: false,
+    orderMutation: false,
+  };
+}
+const walletCreditGroupNoticeInFlight = new Set();
+// Sends one group announcement per successful manual credit. Idempotent per ledger row: a retried
+// request (alreadyApplied) never reaches this function, and a duplicate call for the same ledger id
+// is refused by the notifications receipt, so the group never sees the same credit twice.
+async function notifyOfficialGroupWalletCredit({ captain, amountCents, ledgerId, source = "manual_owner_credit" } = {}) {
+  if (!walletCreditGroupNoticeEnabled()) return { status: "skipped", reason: "owner_switch_disabled" };
+  const targetGroupId = String(configuredRuntimeGroupId() || "").trim();
+  if (!targetGroupId || !isOfficialGroupTarget(targetGroupId) || !isServer2OutboundTargetAllowed(targetGroupId)) {
+    audit("official_group.wallet_credit_notice.blocked", "group", targetGroupId || "unconfigured", { source, financialMutation: false, orderMutation: false });
+    return { status: "blocked", reason: "official_group_target_not_allowed" };
+  }
+  const name = String(captain?.name || "").trim();
+  const cents = Math.round(Number(amountCents) || 0);
+  const ledgerKey = Number(ledgerId) > 0 ? String(Number(ledgerId)) : `${Number(captain?.id) || 0}-${cents}-${Date.now()}`;
+  if (!name || cents < 1) return { status: "invalid", reason: "missing_captain_name_or_amount" };
+  const idempotencyKey = `GROUP-WALLET-CREDIT-${targetGroupId}-${ledgerKey}`;
+  if (walletCreditGroupNoticeInFlight.has(idempotencyKey)) return { status: "already_in_flight", idempotencyKey };
+  const existing = db.prepare("SELECT id,delivery_status,message_id FROM notifications WHERE idempotency_key=? LIMIT 1").get(idempotencyKey);
+  if (existing && (existing.delivery_status === "sent" || existing.delivery_status === "uncertain")) {
+    return { status: "already_sent", notificationId: existing.id, messageId: existing.message_id || null };
+  }
+  const message = walletCreditGroupNoticeText({ captainName: name, amountCents: cents });
+  let notificationId = existing?.id || null;
+  if (!notificationId) {
+    const inserted = db.prepare("INSERT OR IGNORE INTO notifications(recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key,created_at) VALUES(?,'group','captain.wallet.credited_group_notice','تم شحن رصيد كابتن',?,'pending',?,?,?)").run(targetGroupId, message, ledgerKey, idempotencyKey, now());
+    notificationId = inserted.lastInsertRowid || db.prepare("SELECT id FROM notifications WHERE idempotency_key=? LIMIT 1").get(idempotencyKey)?.id || null;
+  }
+  if (!notificationId) return { status: "duplicate", idempotencyKey };
+  walletCreditGroupNoticeInFlight.add(idempotencyKey);
+  try {
+    const result = !client || !isReady || typeof client.sendMessage !== "function"
+      ? { status: "unavailable", message: null, error: "whatsapp_not_ready" }
+      : await sendWhatsAppAtMostOnce(targetGroupId, message, undefined, 30000);
+    const deliveryStatus = result?.status === "sent" ? "sent" : result?.status === "uncertain" ? "uncertain" : "failed";
+    const sentMessageId = result?.message?.id?._serialized || result?.message?.id?.id || null;
+    try {
+      db.prepare("UPDATE notifications SET delivery_status=?,message_id=? WHERE id=? AND idempotency_key=? AND delivery_status='pending'").run(deliveryStatus, sentMessageId, notificationId, idempotencyKey);
+    } catch (_) {}
+    audit("official_group.wallet_credit_notice", "group", targetGroupId, {
+      captainId: Number(captain?.id) || null,
+      ledgerId: Number(ledgerId) || null,
+      amountCents: cents,
+      source,
+      deliveryStatus,
+      notificationId,
+      financialMutation: false,
+      orderMutation: false,
+    });
+    if (deliveryStatus !== "sent") console.error(`[WhatsApp] wallet credit group notice ${deliveryStatus}: ${String(result?.error || result?.errorCode || "unknown").slice(0, 160)}`);
+    return { status: deliveryStatus, notificationId, messageId: sentMessageId, idempotencyKey };
+  } finally {
+    walletCreditGroupNoticeInFlight.delete(idempotencyKey);
+  }
+}
 function finalBookingConfirmationText({ orderNo, executorName, orderId = null, settlementState = null, priceCents = null } = {}) {
   const normalizedOrderNo = String(orderNo || "غير محدد");
   let state = settlementState;
@@ -16542,6 +16628,27 @@ app.patch("/api/admin/settings/captain-access-card", requireOwnerAdmin, adminMut
     return res.status(500).json({ error: "تعذر حفظ سياسة بطاقة الدخول", detail: String(error?.message || error).slice(0, 180) });
   }
 });
+// Owner order 2026-12-13: one switch controls the official-group announcement for every manual
+// wallet credit (V26 direct credit and the dashboard wallet adjustment). Default is enabled.
+app.get("/api/admin/settings/wallet-credit-group-notice", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, policy: walletCreditGroupNoticePolicyResponse(), ownerOnly: true, mutation: "none" });
+});
+app.patch("/api/admin/settings/wallet-credit-group-notice", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  if (body.enabled !== undefined && typeof body.enabled !== "boolean") return res.status(400).json({ error: "enabled يجب أن يكون true أو false" });
+  const before = walletCreditGroupNoticePolicyResponse();
+  const enabled = body.enabled === undefined ? before.enabled : body.enabled;
+  try {
+    setSetting(WALLET_CREDIT_GROUP_NOTICE_SETTING_KEY, enabled ? "1" : "0");
+    audit("admin.wallet_credit_group_notice.changed", "system", "wallet_credit_group_notice", { before, after: walletCreditGroupNoticePolicyResponse(), financialMutation: false, orderMutation: false });
+    invalidateV27AdminReadCache();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.json({ success: true, message: enabled ? "تم تفعيل إشعار القروب الرسمي عند الشحن اليدوي." : "تم إيقاف إشعار القروب الرسمي عند الشحن اليدوي.", policy: walletCreditGroupNoticePolicyResponse() });
+  } catch (error) {
+    return res.status(500).json({ error: "تعذر حفظ سياسة إشعار الشحن", detail: String(error?.message || error).slice(0, 180) });
+  }
+});
 app.patch("/api/admin/settings/captain-actions", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
   const body = req.body && typeof req.body === "object" ? req.body : {};
   if (body.removalPaused !== undefined && typeof body.removalPaused !== "boolean") return res.status(400).json({ error: "removalPaused يجب أن يكون true أو false" });
@@ -17659,9 +17766,10 @@ app.post("/api/dashboard/captains/redeem", requireDashboardApi, (req, res) => {
 
 app.post("/api/dashboard/captains/:id/wallet-adjustment", requireCompanyOwner, async (req, res) => {
   const id = Number(req.params.id);
-  const captain = db.prepare("SELECT id,phone,name,wallet_cents,active FROM users WHERE id=? AND role='captain'").get(id);
+  const captain = db.prepare("SELECT id,phone,name,wallet_cents,active,account_status FROM users WHERE id=? AND role='captain'").get(id);
   if (!captain) return res.status(404).json({ error: "Captain not found" });
   const direction = String(req.body?.direction || "").toLowerCase();
+  const creditMode = String(req.body?.creditMode || "card").toLowerCase();
   if (direction === "debit") return res.status(403).json({ error: "الخصم اليدوي العام غير متاح", code: "MANUAL_WALLET_DEBIT_DISABLED", financialMutation: false });
   const amount = Number(req.body?.amount);
   const reason = String(req.body?.reason || "").trim();
@@ -17682,6 +17790,7 @@ app.post("/api/dashboard/captains/:id/wallet-adjustment", requireCompanyOwner, a
       return result.lastInsertRowid;
     })();
     void notifyOperations({ event: "captain.wallet.credited_direct", title: "تأكيد إضافة رصيد مباشرة", captainPhone: captain.phone, lines: ["الكابتن: " + captain.name, "تمت إضافة: " + money(amountCents) + " JOD", "الرصيد الحالي: " + money(nextBalance) + " JOD", "السبب: " + reason, "تم تسجيل الحركة المباشرة في دفتر الشركة."], ownersOnly: true });
+    void notifyOfficialGroupWalletCredit({ captain, amountCents, ledgerId, source: "dashboard.wallet_adjustment.direct" });
     return res.status(201).json({ success: true, mode: "direct", ledgerId, reference, balance: money(nextBalance), balanceCents: nextBalance, credited: money(amountCents) });
   }
   if (direction === "credit") {
@@ -19076,6 +19185,7 @@ function handleAdminDirectWalletCredit(req, res) {
     ],
     ownersOnly: true
   });
+  void notifyOfficialGroupWalletCredit({ captain, amountCents, ledgerId, source: "admin.direct_credit" });
   return res.status(201).json({ success: true, mode: "direct", alreadyApplied: false, ledgerId, reference, balance: money(nextBalance), balanceCents: nextBalance, credited: money(amountCents), delivery: "wallet_only" });
 }
 function handleAdminDirectWalletDebit(req, res) {
