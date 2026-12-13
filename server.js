@@ -25229,6 +25229,29 @@ app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) =
     if (initResult === marker || qrSeen) throw new Error("archived_profile_requires_new_qr");
     const connectedPhone = revokeClient.info && revokeClient.info.wid ? phoneWithCountry(revokeClient.info.wid.user) : null;
     if (connectedPhone && connectedPhone !== phone) throw new Error(`archived_profile_account_mismatch:${connectedPhone}`);
+    if (req.body?.probe === true) {
+      const probe = await revokeClient.pupPage.evaluate(() => {
+        const names = [
+          "WAWebCompanionRegClient", "WAWebCompanionDeviceLogout", "WAWebLogoutUtils",
+          "WAWebAppLogout", "WAWebBackendEventBus", "WAWebCmd", "WAWebSocketModel",
+          "WAWebWap", "WAWebConnModel", "WAWebCompanionUtils", "WAWebCompanionWebClient",
+        ];
+        const out = {};
+        for (const name of names) {
+          try {
+            const mod = window.require(name);
+            out[name] = mod ? Object.keys(mod).slice(0, 40) : "empty";
+          } catch (error) {
+            out[name] = `missing:${String(error?.message || error).slice(0, 60)}`;
+          }
+        }
+        return out;
+      });
+      audit("bot.revoke_probe", "user", null, { phone, financialMutation: false });
+      responseSent = true;
+      res.json({ success: true, probe: true, phone, modules: probe });
+      return;
+    }
     await withTimeout(revokeClient.logout(), 60000, null);
     const result = { success: true, phone, loggedOut: true, restoredFrom: archived[0].name, durationMs: Date.now() - startedAt, financialMutation: false };
     audit("bot.revoke_archived_device", "user", null, { ...result, archiveKept: true });
