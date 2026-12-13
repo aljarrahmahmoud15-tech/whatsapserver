@@ -113,24 +113,21 @@ test('captain settlement receipt uses the approved Arabic format and the settlem
   assert.equal(harness.sentMessages.length, 1);
   assert.equal(harness.sentMessages[0].to, '962770000042@c.us');
   assert.equal(harness.sentMessages[0].text, [
-    'تم تنفيذ الطلب #11582',
-    'المسار: اربد ← المنارة',
-    'قيمة الطلب: 10.00 د.أ',
-    'تم خصم 2.00 د.أ من محفظتك (عمولة تنفيذ الطلب).',
+    'تم تنفيذ الرحلة بنجاح',
     'الرصيد المتبقي: 48.00 د.أ',
-    'لا يوجد أي خصم آخر على هذا الطلب.',
   ].join('\n'));
-  assert.ok(harness.sentMessages[0].text.length > 70, 'the approved receipt is intentionally longer than the short status notices');
+  assert.ok(harness.sentMessages[0].text.length < 60, 'the owner-approved receipt is short: success line plus remaining balance only');
   assert.equal(harness.notifications.size, 1);
   assert.equal(harness.notifications.get('ORDER-EXECUTED-CAPTAIN-501-42').delivery_status, 'sent');
   assert.equal(harness.sqlStatements.some((sql) => /UPDATE\s+users\s+SET\s+wallet_cents|INSERT\s+INTO\s+wallet_ledger/i.test(sql)), false);
 });
 
-test('captain settlement receipt does not use producer_cents as the deducted amount', async () => {
+test('captain settlement receipt carries no order number, route, price, or deduction detail', async () => {
   const harness = createHarness();
   await runReceipt(harness, baseArgs({ settlement: { confirmingCaptainFeeCents: 150 } }));
-  assert.match(harness.sentMessages[0].text, /تم خصم 1\.50 د\.أ من محفظتك/);
-  assert.doesNotMatch(harness.sentMessages[0].text, /9\.00 د\.أ من محفظتك/);
+  const text = harness.sentMessages[0].text;
+  assert.doesNotMatch(text, /11582|اربد|المنارة|قيمة الطلب|تم خصم|عمولة|لا يوجد أي خصم آخر/);
+  assert.match(text, /^تم تنفيذ الرحلة بنجاح\nالرصيد المتبقي: 48\.00 د\.أ$/);
 });
 
 test('captain settlement receipt is idempotent once per order and captain', async () => {

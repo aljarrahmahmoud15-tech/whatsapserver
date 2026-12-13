@@ -3374,14 +3374,14 @@ async function sendCaptainStatusText({ phone, event, title, text, idempotencyKey
   });
   return { status: deliveryStatus, notificationId, messageId };
 }
+// Owner order 2026-12-13: the private receipt sent to the executing captain is only the success line
+// followed by the remaining balance. No order number, route, price, or deduction detail is included.
 function captainSettlementReceiptText({ order, deductedCents, remainingCents }) {
+  void order;
+  void deductedCents;
   return [
-    `تم تنفيذ الطلب #${order.order_no}`,
-    `المسار: ${order.origin || "غير محدد"} ← ${order.destination || "غير محدد"}`,
-    `قيمة الطلب: ${money(order.price_cents)} د.أ`,
-    `تم خصم ${money(deductedCents)} د.أ من محفظتك (عمولة تنفيذ الطلب).`,
+    "تم تنفيذ الرحلة بنجاح",
     `الرصيد المتبقي: ${money(remainingCents)} د.أ`,
-    "لا يوجد أي خصم آخر على هذا الطلب.",
   ].join("\n");
 }
 async function sendCaptainSettlementReceipt({ order, captain, chargedWallet, settlement }) {
@@ -3399,7 +3399,7 @@ async function sendCaptainSettlementReceipt({ order, captain, chargedWallet, set
   return sendCaptainStatusText({
     phone: captain.phone,
     event: "captain.order_settlement.receipt",
-    title: "تم تنفيذ الطلب وخصم العمولة",
+    title: "تم تنفيذ الرحلة بنجاح",
     text: captainSettlementReceiptText({ order, deductedCents, remainingCents }),
     idempotencyKey: `ORDER-EXECUTED-CAPTAIN-${order.id}-${captain.id}`,
     sourceMessageId: order.accepted_message_id || null,
