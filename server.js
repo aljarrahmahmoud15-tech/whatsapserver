@@ -25252,6 +25252,20 @@ app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) =
           return info;
         };
         const out = {};
+        try {
+          const chunks = window.webpackChunkwhatsapp_web_client || [];
+          const registry = new Set();
+          for (const chunk of chunks) {
+            const modules = chunk && chunk[1];
+            if (modules && typeof modules === "object") {
+              for (const key of Object.keys(modules)) registry.add(key);
+            }
+          }
+          out.__registryCount = registry.size;
+          out.__candidates = Array.from(registry).filter((name) => /companion|logout|unlink|device/i.test(name)).slice(0, 120);
+        } catch (error) {
+          out.__registryError = String(error?.message || error).slice(0, 120);
+        }
         for (const name of names) {
           try {
             const mod = window.require(name);
