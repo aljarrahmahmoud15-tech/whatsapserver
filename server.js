@@ -187,6 +187,13 @@ function captainRemovalPaused() {
 }
 // Backwards-compatible alias for legacy references and the documented pause marker.
 const CAPTAIN_REMOVAL_PAUSED = CAPTAIN_REMOVAL_PAUSED_DEFAULT;
+// Owner order 2026-12-13 («أوقف بطاقة الدخول الكابتن»): the captain login card (auto-login link card
+// sent to the captain on WhatsApp) is permanently stopped unless the owner explicitly enables it.
+const CAPTAIN_ACCESS_CARD_SETTING_KEY = "captain_access_card_enabled";
+const CAPTAIN_ACCESS_CARD_DEFAULT = false;
+function captainAccessCardEnabled() {
+  return readBooleanSetting(CAPTAIN_ACCESS_CARD_SETTING_KEY, CAPTAIN_ACCESS_CARD_DEFAULT);
+}
 const CAPTAIN_LOW_BALANCE_WARNING_CENTS = Number(process.env.CAPTAIN_LOW_BALANCE_WARNING_CENTS || 100);
 const CAPTAIN_BALANCE_POLICY_INTERVAL_MS = Math.max(60 * 1000, Number(process.env.CAPTAIN_BALANCE_POLICY_INTERVAL_MS || 5 * 60 * 1000));
 const configuredUnquotedAcceptanceWindowMs = Number(process.env.UNQUOTED_ACCEPTANCE_WINDOW_MS || 10 * 60 * 1000);
@@ -6417,6 +6424,10 @@ function ensureCaptainAccessCredentials(captain) {
   return { ...current, captain_pin_hash: pinHash, captain_pin_ciphertext: null, temporaryPin: CAPTAIN_SHARED_PIN };
 }
 async function sendCaptainAppLink(captain, baseUrl = process.env.PUBLIC_BASE_URL || "") {
+  if (!captainAccessCardEnabled()) {
+    console.log(`[CaptainAccessCard] suppressed (owner switch OFF) phone=${captain && captain.phone ? String(captain.phone).replace(/^\+/, "") : "unknown"}`);
+    return false;
+  }
   const prepared = ensureCaptainAccessCredentials(captain);
   const phone = phoneWithCountry(prepared && prepared.phone);
   if (!isValidJordanPhone(phone)) return false;
@@ -15219,7 +15230,7 @@ app.post("/api/admin/captain-invites/:id/decision", requireAdmin, adminMutationL
   const autoTopup = await issueApprovalTopupCard({ captain: { ...captain, role: "captain", active: 1, account_status: "active", is_bot: 0 }, approvalId: id, req });
   const membership = await addCaptainToConfiguredGroup(captain).catch((error) => ({ status: "failed", error: error.message }));
   audit("captain.group_membership.sync", "user", captainId, { membership });
-  void notifyOperations({ event: "captain.join.approved", title: "تأكيد اعتماد كابتن", lines: [`الكابتن: ${invite.name}`, `الهاتف: ${invite.phone}`, accessCardSent ? "تم اعتماد التسجيل وإرسال بطاقة الدخول التلقائي." : "تم اعتماد التسجيل، وتعذر إرسال بطاقة الدخول حاليًا.", `حالة القروب: ${membership.status || "غير محددة"}`], ownersOnly: true });
+  void notifyOperations({ event: "captain.join.approved", title: "تأكيد اعتماد كابتن", lines: [`الكابتن: ${invite.name}`, `الهاتف: ${invite.phone}`, accessCardSent ? "تم اعتماد التسجيل وإرسال بطاقة الدخول التلقائي." : (captainAccessCardEnabled() ? "تم اعتماد التسجيل، وتعذر إرسال بطاقة الدخول حاليًا." : "تم اعتماد التسجيل (بطاقة الدخول موقوفة بأمر المالك)."), `حالة القروب: ${membership.status || "غير محددة"}`], ownersOnly: true });
   res.json({ success: true, status: "approved", captainId, notified, accessCardSent, membership, autoTopup });
 });
 app.post("/api/admin/captains/:id/approval-notification-test", requireAdmin, async (req, res) => {
@@ -16505,6 +16516,31 @@ function captainActionsPolicyResponse() {
 app.get("/api/admin/settings/captain-actions", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   res.json({ success: true, policy: captainActionsPolicyResponse(), ownerOnly: true, mutation: "none" });
+});
+// Owner order 2026-12-13 («لا ترسل بطاقة دخول الكابتن أوقفها»): one owner switch controls every
+// captain login card path (registration approval, captain creation, group sync, manual resend).
+function captainAccessCardPolicyResponse() {
+  const enabled = captainAccessCardEnabled();
+  return { enabled, effective: enabled, defaultEnabled: CAPTAIN_ACCESS_CARD_DEFAULT, senders: ["captain.approval", "captain.create", "captain.group_sync", "captain.resend"], financialMutation: false, orderMutation: false };
+}
+app.get("/api/admin/settings/captain-access-card", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, policy: captainAccessCardPolicyResponse(), ownerOnly: true, mutation: "none" });
+});
+app.patch("/api/admin/settings/captain-access-card", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  if (body.enabled !== undefined && typeof body.enabled !== "boolean") return res.status(400).json({ error: "enabled يجب أن يكون true أو false" });
+  const before = captainAccessCardPolicyResponse();
+  const enabled = body.enabled === undefined ? before.enabled : body.enabled;
+  try {
+    setSetting(CAPTAIN_ACCESS_CARD_SETTING_KEY, enabled ? "1" : "0");
+    audit("admin.captain_access_card_policy.changed", "system", "captain_access_card", { before, after: captainAccessCardPolicyResponse(), financialMutation: false, orderMutation: false });
+    invalidateV27AdminReadCache();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.json({ success: true, message: enabled ? "تم تفعيل إرسال بطاقة دخول الكابتن." : "تم إيقاف إرسال بطاقة دخول الكابتن نهائيًا.", policy: captainAccessCardPolicyResponse() });
+  } catch (error) {
+    return res.status(500).json({ error: "تعذر حفظ سياسة بطاقة الدخول", detail: String(error?.message || error).slice(0, 180) });
+  }
 });
 app.patch("/api/admin/settings/captain-actions", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -18159,7 +18195,7 @@ async function sendGroupMemberInvitesInBackground({ operationId, sourceGroupId, 
 }
 async function runDirectGroupInviteMessages({ operationId, groupId, phones, inviteUrl }) {
   const title = "دعوة القروب الرسمي";
-  const message = `مرحباً بك، هذا رابط الانضمام إلى القروب الرسمي: ${inviteUrl}\nبعد الانضمام ستصلك بطاقة دخول النظام.`;
+  const message = `مرحباً بك، هذا رابط الانضمام إلى القروب الرسمي: ${inviteUrl}\nبعد الانضمام يمكنك الدخول إلى حسابك من بوابة الكابتن برقمك الذي يبدأ بـ07.`;
   const results = phones.map((phone) => ({ phone, status: "pending", error: null }));
   groupDirectInviteState = { ...groupDirectInviteState, status: "sending", participants: results };
   try {
@@ -18608,7 +18644,7 @@ app.post("/api/admin/captain-balances/negative-floor/apply", requireOwnerAdmin, 
     res.status(409).json({ error: error.message || "تعذر تصفير الأرصدة السالبة", financialMutation: false });
   }
 });
-app.post("/api/admin/captains", requireAdminOrDashboardApi, adminMutationLimiter, (req, res) => {
+app.post("/api/admin/captains", requireAdminOrDashboardApi, adminMutationLimiter, async (req, res) => {
   const phone = phoneWithCountry(String(req.body.phone || ""));
   const name = String(req.body.name || "").trim();
   const vehicleType = String(req.body?.vehicleType || "").trim().slice(0, 80) || null;
@@ -18629,14 +18665,14 @@ app.post("/api/admin/captains", requireAdminOrDashboardApi, adminMutationLimiter
     db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_group_membership_auto_suspended=0,captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(name, name, vehicleType, vehicleModel, authMethod, pinHash, stamp, stamp, stamp, existing.id);
     audit("captain.reactivated", "user", existing.id, { phone, name, authMethod });
     void addCaptainToConfiguredGroup({ phone, name });
-    void sendCaptainAppLink({ phone, name }, captainInviteBaseUrl(req));
-    return res.json({ success: true, id: existing.id, reactivated: true, accountLinkSent: true });
+    const accountLinkSent = await sendCaptainAppLink({ phone, name }, captainInviteBaseUrl(req));
+    return res.json({ success: true, id: existing.id, reactivated: true, accountLinkSent, accessCardDisabled: !captainAccessCardEnabled() });
   }
   const result = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?, 'captain',0,1,0,?, ?,'active',?,?,?,?)").run(phone, name, name, vehicleType, vehicleModel, pinHash, authMethod, stamp, stamp, stamp, stamp);
   audit("captain.created", "user", result.lastInsertRowid, { phone, name, authMethod });
   void addCaptainToConfiguredGroup({ phone, name });
-  void sendCaptainAppLink({ phone, name }, captainInviteBaseUrl(req));
-  res.status(201).json({ success: true, id: result.lastInsertRowid, accountLinkSent: true });
+  const accountLinkSent = await sendCaptainAppLink({ phone, name }, captainInviteBaseUrl(req));
+  res.status(201).json({ success: true, id: result.lastInsertRowid, accountLinkSent, accessCardDisabled: !captainAccessCardEnabled() });
 });
 app.get("/api/admin/captains/:id/profile", requireAdmin, adminReadLimiter, v27AdminReadCache("captain-profile", 3000), (req, res) => {
   const id = Number(req.params.id);
@@ -18934,6 +18970,7 @@ app.post("/api/admin/captains/resend-access-card", requireAdmin, async (req, res
   if (!captain) return res.status(404).json({ error: "الكابتن غير مسجل في النظام" });
   if (!captain.active) return res.status(409).json({ error: "حساب الكابتن غير نشط" });
   if (!client || !isReady) return res.status(503).json({ error: "WhatsApp غير جاهز حاليًا" });
+  if (!captainAccessCardEnabled()) return res.status(409).json({ error: "بطاقة دخول الكابتن موقوفة بأمر المالك؛ لن تُرسل أي بطاقة دخول.", code: "CAPTAIN_ACCESS_CARD_DISABLED", cardSent: false, mutation: "none" });
   const deletedPreviousPlain = false;
   const deletedMessageId = null;
   const sent = await sendCaptainAppLink(captain, captainInviteBaseUrl(req));
