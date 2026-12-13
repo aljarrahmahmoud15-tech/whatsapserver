@@ -25314,6 +25314,33 @@ app.get("/api/admin/bot/revoke-status", requireOwnerAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   res.json({ success: true, job: botRevokeJobSnapshot() });
 });
+// Final cut for a retired bot number: delete every archived session directory that belongs to it
+// so no stored credential can ever reconnect. Only WhatsApp session folders are removed; users,
+// wallets, ledger rows and orders are never touched here.
+app.post("/api/admin/bot/purge-archived-sessions", requireOwnerAdmin, async (req, res) => {
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 2)) return res.status(429).json({ error: "Too many purge actions; try again later" });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_PURGE_CONFIRMATION_REQUIRED", mutation: "none" });
+  const phone = phoneWithCountry(String(req.body?.phone || "").trim());
+  if (!isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
+  const activeBotPhone = phoneWithCountry(BOT_PHONE_INTL || BOT_PHONE);
+  if (activeBotPhone === phone) return res.status(409).json({ error: "لا يمكن حذف جلسة رقم البوت الحالي", code: "BOT_PURGE_ACTIVE_PHONE", mutation: "none" });
+  const archived = listArchivedSessionProfiles(phone);
+  const removed = [];
+  const failed = [];
+  for (const entry of archived) {
+    try {
+      fs.rmSync(entry.fullPath, { recursive: true, force: true });
+      removed.push(entry.name);
+    } catch (error) {
+      failed.push({ name: entry.name, error: String(error?.message || error).slice(0, 120) });
+    }
+  }
+  const stillArchived = listArchivedSessionProfiles(phone);
+  const result = { success: stillArchived.length === 0, phone, removed, failed, remaining: stillArchived.map((item) => item.name), financialMutation: false };
+  audit("bot.purge_archived_sessions", "user", null, result);
+  console.log(`[WhatsApp] archived sessions purged: phone=${phone} removed=${removed.length} remaining=${stillArchived.length}`);
+  res.json(result);
+});
 app.post("/api/admin/bot/revoke-archived", requireOwnerAdmin, async (req, res) => {
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 2)) return res.status(429).json({ error: "Too many revoke actions; try again later" });
   if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_REVOKE_CONFIRMATION_REQUIRED", mutation: "none" });
