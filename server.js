@@ -108,8 +108,8 @@ const { pipeline } = require("stream/promises");
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const AUTH_PATH = process.env.AUTH_PATH || path.join(DATA_DIR, ".wwebjs_auth");
 const BAILEYS_AUTH_PATH = process.env.BAILEYS_AUTH_PATH || path.join(DATA_DIR, ".baileys_auth");
-const CANONICAL_APP_URL = "https://whatsapserver-2-9lma.onrender.com";
-const LEGACY_APP_HOSTS = new Set(["whatsapserver-2.onrender.com", "meta-bot-2026.onrender.com"]);
+const CANONICAL_APP_URL = "https://alwatan-vip-frankfurt-dvlp.onrender.com";
+const LEGACY_APP_HOSTS = new Set(["whatsapserver-2.onrender.com", "whatsapserver-2-9lma.onrender.com", "meta-bot-2026.onrender.com", "alwatan-vip.onrender.com"]);
 function canonicalAppUrl(value) {
   const raw = String(value || "").trim();
   if (!raw) return CANONICAL_APP_URL;
@@ -5894,6 +5894,12 @@ function runtimeHealth() {
 }
 function ensureSystemUsers() {
   const stamp = now();
+  try {
+    const rebind = applyPendingBotRebind(stamp);
+    if (rebind) console.log(`[BotIdentity] pending rebind processed: ${JSON.stringify(rebind)}`);
+  } catch (error) {
+    console.error(`[BotIdentity] pending rebind failed: ${error.message}`);
+  }
   normalizeBotIdentity(stamp);
   // Every human subscriber is a captain. Only the internal company and bot
   // identities and the protected owner retain their operational roles.
@@ -5956,6 +5962,38 @@ function ensureSystemUsers() {
   }
   if (getSetting("currency") === null) setSetting("currency", "JOD");
   if (getSetting("captain_public_invite_token") === null) setSetting("captain_public_invite_token", crypto.randomBytes(24).toString("base64url"));
+}
+// Owner-ordered bot number change (2026-12-13). The owner prepares the switch from the
+// owner-only endpoint, which stores the target phone and cuts the old WhatsApp session.
+// The database move happens once, at startup, after BOT_PHONE/BOT_PHONE_INTL point to the
+// new number. Wallets, ledger entries and order history are never touched: the same bot
+// row keeps its id and balance, and any stale zero-balance row holding the new number is
+// archived (merged), never deleted.
+function applyPendingBotRebind(stamp = now()) {
+  const target = phoneWithCountry(getSetting("bot_rebind_target", "") || "");
+  if (!target) return null;
+  const envPhone = phoneWithCountry(BOT_PHONE_INTL || BOT_PHONE);
+  if (envPhone !== target) {
+    console.log(`[BotIdentity] rebind to ${target} is prepared but waits for BOT_PHONE/BOT_PHONE_INTL (current ${envPhone || "unset"})`);
+    return null;
+  }
+  const bot = db.prepare("SELECT id,phone,wallet_cents FROM users WHERE is_bot=1 ORDER BY id LIMIT 1").get();
+  if (!bot) return null;
+  let archivedConflict = null;
+  const conflict = db.prepare("SELECT id,phone,name,wallet_cents,account_status FROM users WHERE phone=? AND id<>? LIMIT 1").get(target, bot.id);
+  if (conflict) {
+    if (Number(conflict.wallet_cents || 0) !== 0) {
+      console.warn(`[BotIdentity] rebind blocked: ${target} belongs to user ${conflict.id} with balance ${conflict.wallet_cents}`);
+      return { blocked: true, conflictUserId: conflict.id, balanceCents: conflict.wallet_cents };
+    }
+    const archived = db.prepare("UPDATE users SET phone=?,active=0,account_status='merged',merged_into_user_id=?,archived_at=?,archive_reason=?,captain_group_membership_auto_suspended=0,captain_pin_hash=NULL,captain_pin_ciphertext=NULL,updated_at=? WHERE id=? AND role='captain' AND is_bot=0").run(`merged-${conflict.id}-${target}`, bot.id, stamp, "حساب قديم بلا رصيد أُرشف عند نقل رقم البوت", stamp, conflict.id);
+    if (archived.changes) archivedConflict = { id: conflict.id, phone: conflict.phone, walletCents: conflict.wallet_cents };
+  }
+  const previousPhone = bot.phone;
+  db.prepare("UPDATE users SET phone=?, updated_at=? WHERE id=? AND is_bot=1").run(target, stamp, bot.id);
+  setSetting("bot_rebind_target", "");
+  audit("bot.identity_rebound", "user", bot.id, { previousPhone, newPhone: target, walletCents: bot.wallet_cents, archivedConflictId: archivedConflict ? archivedConflict.id : null, financialMutation: false });
+  return { botUserId: bot.id, previousPhone, newPhone: target, walletCents: bot.wallet_cents, archivedConflict };
 }
 function normalizeBotIdentity(stamp = now()) {
   const primary = phoneWithCountry(BOT_PHONE_INTL || BOT_PHONE);
@@ -25065,6 +25103,66 @@ app.post("/api/admin/logout", requireOwnerAdmin, async (req, res) => {
 app.get("/api/admin/whatsapp/clear-session", requireAdmin, (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   return res.status(405).json({ error: "GET cannot clear the WhatsApp session; use POST /api/admin/logout with owner confirmation", code: "WHATSAPP_SESSION_CLEAR_POST_REQUIRED", mutation: "none" });
+});
+// Owner-ordered bot number change (2026-12-13): prepare the identity switch from the root.
+// It records the target number, unlinks the current WhatsApp device (real logout, not only
+// a local stop), and archives the session profile by renaming it. No wallet, ledger or order
+// row is touched here; the database identity move runs once at startup after the owner sets
+// BOT_PHONE/BOT_PHONE_INTL to the target number and redeploys.
+app.post("/api/admin/bot/rebind", requireOwnerAdmin, async (req, res) => {
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 3)) return res.status(429).json({ error: "Too many bot rebind actions; try again later" });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_REBIND_CONFIRMATION_REQUIRED", mutation: "none" });
+  const target = phoneWithCountry(String(req.body?.phone || "").trim());
+  if (!isValidJordanPhone(target)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
+  const bot = db.prepare("SELECT id,phone,wallet_cents FROM users WHERE is_bot=1 ORDER BY id LIMIT 1").get();
+  if (!bot) return res.status(404).json({ error: "لا يوجد حساب بوت مسجل", code: "BOT_REBIND_NO_BOT" });
+  const conflict = db.prepare("SELECT id,phone,name,wallet_cents,account_status FROM users WHERE phone=? AND id<>? LIMIT 1").get(target, bot.id);
+  if (conflict && Number(conflict.wallet_cents || 0) !== 0) {
+    return res.status(409).json({ error: "الرقم الجديد مرتبط بحساب له رصيد؛ يلزم قرار مالي صريح قبل النقل", code: "BOT_REBIND_BALANCE_CONFLICT", conflict: { id: conflict.id, phone: conflict.phone, walletCents: conflict.wallet_cents }, mutation: "none" });
+  }
+  setSetting("bot_rebind_target", target);
+  let loggedOut = false;
+  let logoutError = null;
+  if (client) {
+    try {
+      await withTimeout(client.logout(), 45000, null);
+      loggedOut = true;
+    } catch (error) {
+      logoutError = error.message;
+    }
+  }
+  await destroyClient();
+  qrCodeData = null;
+  lastQrTime = null;
+  resetLiveWhatsAppQrCache("bot-rebind");
+  const archived = archiveWhatsAppSessionDirectories({ includeActiveProfile: true });
+  whatsappState = "session_archived";
+  whatsappLastEvent = "session_archived";
+  whatsappLastError = null;
+  recordOwnerControlCheckpoint("whatsapp.bot_rebind", { force: true });
+  audit("bot.rebind_prepared", "user", bot.id, {
+    from: bot.phone,
+    to: target,
+    loggedOut,
+    logoutError,
+    archivedSessions: archived.archived.map((item) => item.name),
+    archivedConflictId: conflict ? conflict.id : null,
+    financialMutation: false,
+  });
+  res.json({
+    success: true,
+    prepared: true,
+    botUserId: bot.id,
+    currentPhone: bot.phone,
+    targetPhone: target,
+    walletCents: bot.wallet_cents,
+    conflict: conflict ? { id: conflict.id, phone: conflict.phone, walletCents: conflict.wallet_cents } : null,
+    loggedOut,
+    logoutError,
+    archivedSessions: archived.archived,
+    archiveRoot: archived.archiveRoot,
+    next: "حدّث BOT_PHONE و BOT_PHONE_INTL إلى الرقم الجديد ثم أعد النشر لبدء اقتران الرقم الجديد",
+  });
 });
 app.post("/api/admin/whatsapp/archive-session", requireOwnerAdmin, async (req, res) => {
   if (req.body?.confirmation !== WHATSAPP_SESSION_ARCHIVE_CONFIRMATION) return res.status(400).json({ error: "Owner confirmation is required to archive and reconnect the WhatsApp session", code: "WHATSAPP_SESSION_ARCHIVE_CONFIRMATION_REQUIRED", mutation: "none" });
