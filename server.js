@@ -17224,8 +17224,16 @@ app.get("/api/admin/group/permissions", requireAdmin, adminReadLimiter, v27Admin
     const botWid = client.info?.wid?._serialized || client.info?.wid?.user || null;
     const botUsers = new Set([String(botWid || "").split("@")[0].split(":")[0], String(client.info?.wid?.user || "")].filter(Boolean));
     const botParticipants = (snapshot?.participants || []).filter((participant) => botUsers.has(String(participant.user || String(participant.id || "").split("@")[0].split(":")[0])));
+    // Newer WhatsApp groups list members by LID, so a phone-based comparison reports a joined
+    // bot as absent. Match the bot's LID candidates as well and expose a small sample for support.
+    const botLidCandidates = [client.info?.me?.lid?._serialized, client.info?.me?.lid?.user, client.info?.lid?._serialized, client.info?.lid?.user, client.info?.wid?._serialized]
+      .filter(Boolean)
+      .map((value) => String(value).split("@")[0].split(":")[0]);
+    const participantKey = (participant) => String(participant?.user || String(participant?.id || "").split("@")[0].split(":")[0]);
+    const botParticipantsByLid = (snapshot?.participants || []).filter((participant) => botLidCandidates.includes(participantKey(participant)));
+    const participantSample = (snapshot?.participants || []).slice(0, 3).map((participant) => ({ id: participant?.id || null, user: participant?.user || null, isAdmin: participant?.isAdmin === true }));
     res.setHeader("Cache-Control", "no-store, max-age=0");
-    return res.json({ success: true, mutation: "none", groupId, ready: true, botWid, botInGroup: botParticipants.length > 0, botParticipants, canDeleteOthers: botParticipants.some((participant) => participant.isAdmin === true), participantSource: snapshot?.participantSource || null, checkedAt: now() });
+    return res.json({ success: true, mutation: "none", groupId, ready: true, botWid, botLidCandidates, botInGroup: botParticipants.length > 0, botInGroupByLid: botParticipantsByLid.length > 0, botParticipants: botParticipants.length ? botParticipants : botParticipantsByLid, participantSample, canDeleteOthers: botParticipants.some((participant) => participant.isAdmin === true), participantSource: snapshot?.participantSource || null, checkedAt: now() });
   } catch (error) {
     return res.status(502).json({ success: false, mutation: "none", groupId, error: boundedDiagnosticText(error?.message || error, 300) });
   }
