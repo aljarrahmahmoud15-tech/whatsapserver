@@ -7590,6 +7590,9 @@ async function suspendCaptainsForOfficialGroupDeparture(notification) {
 }
 async function requestCaptainOfficialGroupAccessCode(user, { source = "captain_login" } = {}) {
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) return { status: "not_available" };
+  const approval = db.prepare("SELECT approved_at,active,account_status FROM users WHERE id=? AND role='captain' AND is_bot=0 LIMIT 1").get(Number(user.id));
+  if (!approval || !approval.active || approval.account_status !== "active") return { status: "inactive" };
+  if (!approval.approved_at) return { status: "owner_approval_required" };
   const membership = await getCaptainOfficialGroupMembership(user.phone);
   if (membership.status === "unavailable") return membership;
   if (membership.status !== "member") {
@@ -7616,6 +7619,8 @@ async function requestCaptainOfficialGroupAccessCode(user, { source = "captain_l
   return { status: "sent", challengeId, expiresAt };
 }
 function respondCaptainGroupAccessCodeIssue(res, result, authMethod) {
+  if (result.status === "owner_approval_required") return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن طلب رمز الدخول قبل موافقة المالك من لوحة الإدارة." });
+  if (result.status === "inactive") return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
   if (result.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
   if (result.status === "not_member") return res.status(403).json({ code: "captain_official_group_membership_required", error: "يجب أن يكون رقمك المسجل عضوًا في القروب الرسمي قبل إرسال رمز الدخول." });
   if (result.status === "delivery_failed") return res.status(503).json({ code: "captain_group_access_code_delivery_failed", error: "تعذر إرسال رمز WhatsApp حاليًا؛ أعد المحاولة بعد قليل." });
@@ -7649,6 +7654,7 @@ async function completeCaptainPhoneLogin(user, res) {
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) {
     return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
   }
+  if (!user.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن دخول بوابة الكابتن قبل موافقة المالك من لوحة الإدارة." });
   const membership = await getCaptainOfficialGroupMembership(user.phone);
   if (membership.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
   if (membership.status !== "member") {
@@ -15000,8 +15006,9 @@ function getCaptainSession(req) {
 }
 async function validateCaptainSessionGroupAccess(session) {
   if (!session || !Number(session.userId)) return { status: "invalid_session" };
-  const user = db.prepare("SELECT id,phone,role,active,account_status,captain_whatsapp_verified_at FROM users WHERE id=? LIMIT 1").get(Number(session.userId));
+  const user = db.prepare("SELECT id,phone,role,active,account_status,approved_at,captain_whatsapp_verified_at FROM users WHERE id=? LIMIT 1").get(Number(session.userId));
   if (!user || user.role !== "captain" || !user.active || user.account_status !== "active") return { status: "inactive" };
+  if (!user.approved_at) return { status: "owner_approval_required" };
   if (!session.groupVerifiedAt || String(session.groupVerifiedAt) !== String(user.captain_whatsapp_verified_at || "") || phoneWithCountry(session.phone) !== phoneWithCountry(user.phone)) return { status: "unverified" };
   const membership = await getCaptainOfficialGroupMembership(user.phone);
   if (membership.status === "unavailable") return membership;
@@ -15019,6 +15026,7 @@ async function requireCaptain(req, res, next) {
     if (access.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
     if (access.status === "not_member") { clearCaptainSessionCookie(res); return res.status(403).json({ code: "captain_official_group_membership_required", error: "تم قفل الوصول لأن الحساب غير موجود حاليًا في القروب الرسمي. انضم إلى القروب ثم سجّل الدخول مجددًا." }); }
     if (access.status === "unverified") { clearCaptainSessionCookie(res); return res.status(401).json({ code: "captain_group_verification_required", error: "يلزم إعادة تسجيل الدخول والتحقق من عضوية القروب الرسمي." }); }
+    if (access.status === "owner_approval_required") { clearCaptainSessionCookie(res); return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن دخول بوابة الكابتن قبل موافقة المالك من لوحة الإدارة." }); }
     if (access.status !== "member") { clearCaptainSessionCookie(res); return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" }); }
     req.captainSession = session;
     return next();
@@ -15567,6 +15575,7 @@ app.post("/api/captain/login", async (req, res) => {
     return res.status(404).json({ error: "لا يوجد حساب كابتن بهذا الرقم؛ تأكد من رقم الهاتف أو سجّل الكابتن لأول مرة" });
   }
   if (!user.active || user.account_status !== "active") return res.status(403).json({ error: "حساب الكابتن غير مفعل" });
+  if (!user.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن دخول بوابة الكابتن قبل موافقة المالك من لوحة الإدارة." });
   if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "محاولات دخول كثيرة؛ حاول بعد قليل" });
   return completeCaptainPhoneLogin(user, res);
 });
@@ -15604,11 +15613,12 @@ app.post("/api/captain/login-link/exchange", async (req, res) => {
   if (token.length < 32 || token.length > 160) return res.status(400).json({ error: "رابط الدخول غير صالح" });
   if (!consumeRateLimit(loginRate, `${clientAddress(req)}:login-link`, 10)) return res.status(429).json({ error: "محاولات كثيرة؛ اطلب رابط دخول جديدًا" });
   const stamp = now();
-  const link = db.prepare(`SELECT l.id,l.captain_user_id,l.expires_at,l.used_at,l.revoked_at,u.phone,u.name,u.role,u.active,u.is_bot,u.account_status
+  const link = db.prepare(`SELECT l.id,l.captain_user_id,l.expires_at,l.used_at,l.revoked_at,u.phone,u.name,u.role,u.active,u.is_bot,u.account_status,u.approved_at
     FROM captain_login_links l JOIN users u ON u.id=l.captain_user_id WHERE l.token_hash=? LIMIT 1`).get(inviteTokenHash(token));
   if (!link) return res.status(401).json({ error: "رابط الدخول غير صالح أو منتهي" });
   if (link.used_at || link.revoked_at || link.expires_at <= stamp) return res.status(410).json({ error: "انتهت صلاحية رابط الدخول؛ اطلب رابطًا جديدًا" });
   if (link.role !== "captain" || Number(link.is_bot) === 1 || Number(link.active) !== 1 || link.account_status !== "active") return res.status(403).json({ error: "حساب الكابتن غير مفعل" });
+  if (!link.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن استخدام رابط الدخول قبل موافقة المالك من لوحة الإدارة." });
   if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${link.phone}:request`, 4)) return res.status(429).json({ error: "تم طلب عدة رموز؛ حاول بعد قليل" });
   const membership = await getCaptainOfficialGroupMembership(link.phone);
   if (membership.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
@@ -15655,6 +15665,7 @@ async function completeCaptainGroupAccessVerification(req, res) {
   if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${phone}:verify`, 8)) return res.status(429).json({ error: "محاولات كثيرة؛ حاول لاحقًا" });
   const user = findCaptainByPhone(phone, { activeOnly: true });
   if (!user || user.role !== "captain" || Number(user.is_bot) === 1) return res.status(401).json({ error: "تعذر التحقق من الحساب" });
+  if (!user.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن إكمال الدخول قبل موافقة المالك من لوحة الإدارة." });
   const verification = await verifyCaptainOfficialGroupAccessCode(user, code);
   if (verification.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة دون طلب رمز جديد." });
   if (verification.status === "not_member") return res.status(403).json({ code: "captain_official_group_membership_required", error: "تم قفل الوصول لأن الرقم غير موجود حاليًا في القروب الرسمي. انضم ثم اطلب رمزًا جديدًا." });
@@ -18610,7 +18621,7 @@ app.delete("/api/admin/users/:id", requireAdmin, (req, res) => {
 });
 app.get("/api/admin/captains", requireAdmin, adminReadLimiter, v27AdminReadCache("captains", 3000), (req, res) => {
   normalizeBotIdentity();
-  const rows = db.prepare(`SELECT u.id,u.phone,u.name,COALESCE(NULLIF(u.registration_name,''),u.name) AS registration_name,u.vehicle_type,u.vehicle_model,u.role,u.wallet_cents,u.active,u.account_status,u.captain_auth_method,u.captain_whatsapp_verified_at,u.captain_last_login_at,u.is_bot,u.created_at,u.updated_at,
+  const rows = db.prepare(`SELECT u.id,u.phone,u.name,COALESCE(NULLIF(u.registration_name,''),u.name) AS registration_name,u.vehicle_type,u.vehicle_model,u.role,u.wallet_cents,u.active,u.account_status,u.approved_at,u.captain_auth_method,u.captain_whatsapp_verified_at,u.captain_last_login_at,u.is_bot,u.created_at,u.updated_at,
     COALESCE((SELECT COUNT(*) FROM order_settlements s JOIN orders o ON o.id=s.order_id WHERE s.producer_user_id=u.id AND s.status='applied' AND o.status IN ('accepted','completed')),0) AS posted_orders,
     COALESCE((SELECT COUNT(*) FROM order_settlements s JOIN orders o ON o.id=s.order_id WHERE s.captain_user_id=u.id AND s.status='applied' AND o.status IN ('accepted','completed')),0) AS executed_orders,
     COALESCE((SELECT SUM(s.price_cents) FROM order_settlements s JOIN orders o ON o.id=s.order_id WHERE s.captain_user_id=u.id AND s.status='applied' AND o.status IN ('accepted','completed')),0) AS gross_fares_cents,
@@ -18636,6 +18647,19 @@ app.get("/api/admin/captains", requireAdmin, adminReadLimiter, v27AdminReadCache
     executedOrders: Number(row.executed_orders || 0),
     netEarnings: money(Number(row.posted_share_cents || 0) - Number(row.executed_debit_cents || 0)),
   })) });
+});
+app.post("/api/admin/captains/:id/access-approval", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "معرف الكابتن غير صالح" });
+  const captain = db.prepare("SELECT id,phone,name,role,is_bot,active,account_status,approved_at FROM users WHERE id=? LIMIT 1").get(id);
+  if (!captain || captain.role !== "captain" || Number(captain.is_bot) === 1 || captain.account_status === "merged") return res.status(404).json({ error: "الكابتن غير موجود" });
+  if (!captain.active || captain.account_status !== "active") return res.status(409).json({ error: "يجب تفعيل حساب الكابتن أولًا", code: "CAPTAIN_INACTIVE", mutation: "none", financialMutation: false });
+  const stamp = now();
+  const updated = db.prepare("UPDATE users SET approved_at=COALESCE(approved_at,?),updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active'").run(stamp, stamp, id);
+  invalidateV27AdminReadCache();
+  audit("captain.owner_access.approved", "user", id, { phone: captain.phone, alreadyApproved: Boolean(captain.approved_at), financialMutation: false, walletMutation: false, orderMutation: false });
+  const current = db.prepare("SELECT id,phone,name,active,account_status,approved_at FROM users WHERE id=? LIMIT 1").get(id);
+  res.json({ success: true, status: "approved", alreadyApproved: Boolean(captain.approved_at), changed: Boolean(updated.changes), mutation: "access_approval_only", financialMutation: false, walletMutation: false, orderMutation: false, captain: current });
 });
 app.get("/api/admin/captains/archived", requireAdmin, adminReadLimiter, v27AdminReadCache("captains-archived", 5000), (req, res) => {
   normalizeBotIdentity();
