@@ -3383,6 +3383,10 @@ async function sendCaptainStatusText({ phone, event, title, text, idempotencyKey
 }
 // Owner order 2026-12-13: the private receipt sent to the executing captain is only the success line
 // followed by the remaining balance. No order number, route, price, or deduction detail is included.
+// Owner order 2026-12-14: stop the private captain/producer settlement notices. The only
+// settlement-facing messages left enabled are the official-group final booking confirmation
+// and the official-group manual wallet-credit notice.
+const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = false;
 function captainSettlementReceiptText({ order, deductedCents, remainingCents }) {
   void order;
   void deductedCents;
@@ -3392,6 +3396,7 @@ function captainSettlementReceiptText({ order, deductedCents, remainingCents }) 
   ].join("\n");
 }
 async function sendCaptainSettlementReceipt({ order, captain, chargedWallet, settlement }) {
+  if (!CAPTAIN_SETTLEMENT_NOTICE_ENABLED) return { status: "skipped", reason: "owner_settlement_notice_disabled" };
   if (!order?.id || !captain?.phone || captain.role !== "captain" || Number(captain.is_bot) === 1) {
     return { status: "skipped", reason: "not_human_executor" };
   }
@@ -3418,6 +3423,7 @@ function producerSettlementNoticeText() {
   return "تم تنفيذ الرحلة بنجاح.";
 }
 async function sendProducerSettlementNotice({ order, captain, settlement }) {
+  if (!CAPTAIN_SETTLEMENT_NOTICE_ENABLED) return { status: "skipped", reason: "owner_settlement_notice_disabled" };
   const trace = (reason, extra = {}) => {
     console.log(`[ProducerNotice] order=${order?.id || "-"} result=${reason} ${JSON.stringify(extra)}`);
     return { status: "skipped", reason };
@@ -9336,6 +9342,7 @@ async function renderTopupCardMedia({ cardId, code, valueCents, captainName, app
   return new MessageMedia("image/png", png.toString("base64"), `waslni-topup-card-${cardId}.png`);
 }
 async function renderOperationsMessageMedia(title, lines = []) {
+  if (!GENERIC_BRANDED_MEDIA_ENABLED) return null;
   const logoPath = path.join(__dirname, "public", "waslni-logo-mark-card.png");
   const portalPath = path.join(__dirname, "public", "waslni-portal-bg-card.png");
   let logoData = "";
@@ -9409,7 +9416,12 @@ async function renderCaptainWelcomeCardMedia(name, baseUrl = process.env.PUBLIC_
   const png = await sharp(Buffer.from(svg)).png().toBuffer();
   return new MessageMedia("image/png", png.toString("base64"), "alezwa-captain-welcome-card.png");
 }
+// Owner order 2026-12-14: no generic branded/media cards for captain or official-group
+// notices. Final booking confirmation is a separate text-only path and remains enabled;
+// manual wallet-credit notice is also a separate text-only path and remains enabled.
+const GENERIC_BRANDED_MEDIA_ENABLED = false;
 async function sendGroupBrandedMessage(groupId, title, lines) {
+  if (!GENERIC_BRANDED_MEDIA_ENABLED) return null;
   if (!isServer2OutboundTargetAllowed(groupId)) return null;
   try {
     const media = await withTimeout(renderOperationsMessageMedia(title, lines), 30000, null);
@@ -15347,6 +15359,7 @@ app.post("/api/admin/captains/:id/approval-notification-test", requireAdmin, asy
   res.json({ success: true, status: notice.status, duplicate: Boolean(notice.duplicate), messageId: notice.messageId || null, message: "تم إرسال إشعار الاختبار دون تغيير حالة الحساب أو الرصيد" });
 });
 app.post("/api/admin/captains/:phone/private-media-test", requireAdmin, async (req, res) => {
+  if (!GENERIC_BRANDED_MEDIA_ENABLED) return res.status(423).json({ error: "تم إيقاف إرسال صور الشعارات الخاصة للكابتن بأمر المالك.", code: "GENERIC_BRANDED_MEDIA_DISABLED", mutation: "none", financialMutation: false, orderMutation: false });
   const phone = phoneWithCountry(String(req.params.phone || ""));
   const operationId = String(req.get("X-Idempotency-Key") || req.body?.operationId || "").trim();
   const confirmation = String(req.body?.confirmation || "").trim();
@@ -25585,6 +25598,7 @@ app.post("/api/admin/whatsapp/archive-session", requireOwnerAdmin, async (req, r
   }
 });
 app.post("/api/admin/group/apply-identity", requireAdmin, async (req, res) => {
+  if (!GENERIC_BRANDED_MEDIA_ENABLED) return res.status(423).json({ error: "تم إيقاف أي شعار أو صورة هوية للقروب الرسمي بأمر المالك؛ المساران المتبقيان فقط هما تثبيت الرحلة وإشعار المحفظة.", code: "GENERIC_GROUP_BRANDING_DISABLED", mutation: "none", financialMutation: false, orderMutation: false });
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 3)) return res.status(429).json({ error: "Too many group identity actions; try again later" });
   if (req.body.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required" });
   if (!client || !isReady) return res.status(503).json({ error: "Bot not ready" });
@@ -25606,6 +25620,7 @@ app.post("/api/admin/group/apply-identity", requireAdmin, async (req, res) => {
   }
 });
 app.post("/api/admin/group/send-test-media", requireAdmin, async (req, res) => {
+  if (!GENERIC_BRANDED_MEDIA_ENABLED) return res.status(423).json({ error: "تم إيقاف إرسال أي صورة شعار تجريبية إلى القروب الرسمي بأمر المالك.", code: "GENERIC_BRANDED_MEDIA_DISABLED", mutation: "none", financialMutation: false, orderMutation: false });
   const officialGroupId = configuredRuntimeGroupId();
   const groupId = String(req.body?.groupId || "").trim();
   const operationId = String(req.body?.operationId || req.get("X-Idempotency-Key") || crypto.randomUUID()).slice(0, 120);
