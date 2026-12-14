@@ -191,6 +191,7 @@ const CAPTAIN_REMOVAL_PAUSED = CAPTAIN_REMOVAL_PAUSED_DEFAULT;
 // sent to the captain on WhatsApp) is permanently stopped unless the owner explicitly enables it.
 const CAPTAIN_ACCESS_CARD_SETTING_KEY = "captain_access_card_enabled";
 const CAPTAIN_ACCESS_CARD_DEFAULT = false;
+const CAPTAIN_ACCESS_REAPPROVAL_RESET_SETTING_KEY = "captain_access_reapproval_reset_v1";
 function captainAccessCardEnabled() {
   return readBooleanSetting(CAPTAIN_ACCESS_CARD_SETTING_KEY, CAPTAIN_ACCESS_CARD_DEFAULT);
 }
@@ -6005,6 +6006,26 @@ function ensureSystemUsers() {
   }
   if (getSetting("currency") === null) setSetting("currency", "JOD");
   if (getSetting("captain_public_invite_token") === null) setSetting("captain_public_invite_token", crypto.randomBytes(24).toString("base64url"));
+  // Owner-approved policy (2026-12-15): every existing human captain must receive
+  // a fresh owner approval before entering the captain portal. This is a one-time
+  // access-metadata migration only; wallets, ledgers, orders and settlements are
+  // deliberately untouched, and later approvals persist across restarts.
+  if (getSetting(CAPTAIN_ACCESS_REAPPROVAL_RESET_SETTING_KEY) === null) {
+    const resetCaptainAccess = db.transaction(() => {
+      const result = db.prepare("UPDATE users SET approved_at=NULL,updated_at=? WHERE role='captain' AND is_bot=0").run(stamp);
+      setSetting(CAPTAIN_ACCESS_REAPPROVAL_RESET_SETTING_KEY, stamp);
+      audit("captain.owner_access.reapproval_reset", "system", "captain-access", {
+        resetCount: result.changes,
+        financialMutation: false,
+        walletMutation: false,
+        orderMutation: false,
+        settlementMutation: false,
+      });
+      return result.changes;
+    });
+    const resetCount = resetCaptainAccess();
+    console.log(`[CaptainAccess] one-time owner reapproval reset completed: ${resetCount} captain account(s)`);
+  }
 }
 // Owner-ordered bot number change (2026-12-13). The owner prepares the switch from the
 // owner-only endpoint, which stores the target phone and cuts the old WhatsApp session.
@@ -6670,7 +6691,7 @@ function activateHumanCaptainAccount({ phone, name, reactivate = false, reactiva
     return { status: existing.role === "captain" && existing.active === 1 && existing.account_status === "active" ? "existing_captain" : "activated_captain", phone: normalized, userId: existing.id, name: resolvedName };
   }
   const result = db.prepare("INSERT INTO users(phone,name,registration_name,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, 'captain',0,1,0,?,NULL,'whatsapp','active',?,?,?,?)")
-    .run(normalized, displayName, displayName, hashCaptainSharedPin(), stamp, stamp, stamp, stamp);
+    .run(normalized, displayName, displayName, hashCaptainSharedPin(), null, stamp, stamp, stamp);
   return { status: "registered", phone: normalized, userId: result.lastInsertRowid, name: displayName };
 }
 const REQUESTED_CAPTAIN_NAME = "محمود الجراح";
@@ -15342,7 +15363,7 @@ app.post("/api/admin/captain-invites/:id/decision", requireAdmin, adminMutationL
     db.prepare("UPDATE users SET name=?,registration_name=?,vehicle_type=?,vehicle_model=?,role='captain',active=1,is_bot=0,account_status='active',captain_group_membership_auto_suspended=0,captain_auth_method=?,captain_pin_hash=?,captain_pin_ciphertext=NULL,approved_at=COALESCE(approved_at,?),activated_at=COALESCE(activated_at,?),updated_at=? WHERE id=?").run(invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, authMethod, hashCaptainSharedPin(), stamp, stamp, stamp, existing.id);
     captainId = existing.id;
   } else {
-    captainId = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?,\'captain\',0,1,0,?,NULL,?,'active',?,?,?,?)").run(invite.phone, invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, hashCaptainSharedPin(), authMethod, stamp, stamp, stamp, stamp).lastInsertRowid;
+    captainId = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_pin_ciphertext,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?,\'captain\',0,1,0,?,NULL,?,'active',?,?,?,?)").run(invite.phone, invite.name, invite.name, invite.vehicle_type || null, invite.vehicle_model || null, hashCaptainSharedPin(), authMethod, null, stamp, stamp, stamp).lastInsertRowid;
   }
   db.prepare("UPDATE captain_invites SET status='approved',approved_user_id=?,decision_note=?,decided_at=?,updated_at=? WHERE id=? AND status='pending'").run(captainId, note || "تمت الموافقة", stamp, stamp, id);
   audit("captain.join.approved", "captain_invite", id, { captainId, phone: invite.phone });
@@ -18837,7 +18858,7 @@ app.post("/api/admin/captains", requireAdminOrDashboardApi, adminMutationLimiter
     const accountLinkSent = await sendCaptainAppLink({ phone, name }, captainInviteBaseUrl(req));
     return res.json({ success: true, id: existing.id, reactivated: true, accountLinkSent, accessCardDisabled: !captainAccessCardEnabled() });
   }
-  const result = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?, 'captain',0,1,0,?, ?,'active',?,?,?,?)").run(phone, name, name, vehicleType, vehicleModel, pinHash, authMethod, stamp, stamp, stamp, stamp);
+  const result = db.prepare("INSERT INTO users(phone,name,registration_name,vehicle_type,vehicle_model,role,wallet_cents,active,is_bot,captain_pin_hash,captain_auth_method,account_status,approved_at,activated_at,created_at,updated_at) VALUES(?,?,?, ?,?, 'captain',0,1,0,?, ?,'active',?,?,?,?)").run(phone, name, name, vehicleType, vehicleModel, pinHash, authMethod, null, stamp, stamp, stamp);
   audit("captain.created", "user", result.lastInsertRowid, { phone, name, authMethod });
   void addCaptainToConfiguredGroup({ phone, name });
   const accountLinkSent = await sendCaptainAppLink({ phone, name }, captainInviteBaseUrl(req));

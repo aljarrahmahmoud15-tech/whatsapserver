@@ -11,6 +11,12 @@ assert.match(server, /if \(!link\.approved_at\).*captain_owner_approval_required
 assert.match(server, /SELECT l\.id,l\.captain_user_id,[\s\S]*u\.approved_at/);
 assert.match(server, /SELECT id,phone,role,active,account_status,approved_at,captain_whatsapp_verified_at/);
 assert.match(server, /financialMutation: false, walletMutation: false, orderMutation: false/);
+assert.match(server, /CAPTAIN_ACCESS_REAPPROVAL_RESET_SETTING_KEY = "captain_access_reapproval_reset_v1"/);
+assert.match(server, /UPDATE users SET approved_at=NULL,updated_at=\? WHERE role='captain' AND is_bot=0/);
+assert.match(server, /captain\.owner_access\.reapproval_reset/);
+assert.match(server, /settlementMutation: false/);
+assert.match(server, /hashCaptainSharedPin\(\), null, stamp, stamp, stamp\)/);
+assert.doesNotMatch(server, /hashCaptainSharedPin\(\), stamp, stamp, stamp, stamp\)\.lastInsertRowid/);
 assert.match(panel, /data-captain-access-approval/);
 assert.match(panel, /approveCaptainAccess/);
 assert.match(panel, /data-safe-action="debit">خصم يدوي/);
