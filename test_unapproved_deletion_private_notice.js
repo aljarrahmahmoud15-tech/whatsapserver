@@ -1,8 +1,7 @@
 "use strict";
 
-// Owner order 2026-12-10: general unapproved deletion is enabled, and every confirmed deletion
-// sends one private notice to the captain: «تم حذف الغير معتمد فقط». The notice must never be
-// published in the group and must not touch money or orders.
+// Owner order 2026-12-14: general unapproved deletion remains enabled, but all private
+// WhatsApp messages to captains are suppressed. The deletion path must not touch money or orders.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
@@ -16,6 +15,7 @@ const slice = (startMarker, endMarker) => {
 
 assert.match(source, /const UNAPPROVED_DELETION_CAPTAIN_NOTICE_TEXT = "تم حذف الغير معتمد فقط"/);
 assert.match(source, /UNAPPROVED_DELETION_CAPTAIN_NOTICE_COOLDOWN_MS = 5 \* 60 \* 1000/);
+assert.match(source, /const CAPTAIN_PRIVATE_MESSAGES_ENABLED = false;/);
 
 const notice = slice("async function notifyCaptainUnapprovedMessageDeleted(", "\nfunction messageHasApprovedGeneralMarker");
 assert.match(notice, /findActiveRegisteredUser\(normalizedPhone\)/);

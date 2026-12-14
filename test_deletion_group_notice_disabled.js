@@ -1,7 +1,8 @@
 "use strict";
 // Owner order 2026-12-12: «فقط لا ترسل عند كل حذف ... فقط ارسل إلى الكابتن على الخاص تم حذف الغير
 // معتمد ... هذا القروب فقط للشغل الرسمي». This proves, without booting the server, that the group
-// never receives a deletion notice, while the private captain notice stays in place.
+// never receives a deletion notice, and the private captain notice is now suppressed by the
+// owner's all-private-messages kill switch.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -59,14 +60,15 @@ this.notify = notifyOfficialGroupMessageDeletionReason;`, sandbox);
   assert.equal(sent.length, 0, "nothing is published in the official group");
 });
 
-test("the private captain notice stays exactly as approved", () => {
+test("the private captain notice remains defined but is blocked by the owner kill switch", () => {
   assert.match(source, /const UNAPPROVED_DELETION_CAPTAIN_NOTICE_TEXT = "تم حذف الغير معتمد فقط";/);
+  assert.match(source, /const CAPTAIN_PRIVATE_MESSAGES_ENABLED = false;/);
   assert.match(source, /'captain\.unapproved_message\.deleted'/);
   assert.match(source, /privateOnly: true/);
   const fn = slice("async function notifyCaptainUnapprovedMessageDeleted", "\nfunction isCaptionedImageMessage");
   assert.doesNotMatch(fn, /UNAPPROVED_DELETION_DOWNLOAD_INSTRUCTIONS/, "the private notice carries no download instructions");
   assert.doesNotMatch(fn, /MESSAGE_DELETION_GROUP_NOTICE_ENABLED/, "the private notice is independent of the group switch");
-  assert.match(fn, /sendWhatsAppAtMostOnce\(recipient, UNAPPROVED_DELETION_CAPTAIN_NOTICE_TEXT/, "the captain receives the short text only");
+  assert.match(fn, /sendWhatsAppAtMostOnce\(recipient, UNAPPROVED_DELETION_CAPTAIN_NOTICE_TEXT/, "the legacy call remains behind the central send guard");
 });
 
 test("the download instructions stay defined but are never published while the group notice is off", () => {

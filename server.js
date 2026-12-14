@@ -2605,6 +2605,25 @@ const randomCode = () => {
 };
 const displayPhone = (phone) => phone ? `+${phone}` : "غير معروف";
 const isValidJordanPhone = (phone) => /^9627\d{8}$/.test(String(phone));
+// Owner order 2026-12-14: stop every private WhatsApp message sent by the system to captains.
+// Group traffic, inbound processing, orders, settlements and wallet rows are deliberately outside
+// this switch. The target is resolved against this service's own captain records, including LIDs.
+const CAPTAIN_PRIVATE_MESSAGES_ENABLED = false;
+function isCaptainPrivateMessageTarget(target) {
+  const value = String(target || "").trim();
+  if (!value || value.endsWith("@g.us")) return false;
+  let phone = "";
+  if (value.endsWith("@lid")) {
+    const mapped = db.prepare("SELECT phone FROM whatsapp_identities WHERE whatsapp_lid=? AND active=1 LIMIT 1").get(value);
+    phone = phoneWithCountry(mapped?.phone || "");
+  } else if (value.endsWith("@c.us")) {
+    phone = phoneWithCountry(value.slice(0, -5));
+  }
+  return Boolean(phone && findCaptainByPhone(phone));
+}
+function captainPrivateMessageSuppressed(target) {
+  return !CAPTAIN_PRIVATE_MESSAGES_ENABLED && isCaptainPrivateMessageTarget(target);
+}
 const captainBalanceImportService = createCaptainBalanceImportService({
   db,
   normalizePhone: phoneWithCountry,
@@ -2857,6 +2876,7 @@ function getPersistedWhatsAppMessageReceipt(messageId) {
 }
 const WHATSAPP_SEND_TIMEOUT = Symbol("whatsapp_send_timeout");
 async function sendWhatsAppAtMostOnce(to, content, options = undefined, timeoutMs = 20000) {
+  if (captainPrivateMessageSuppressed(to)) return { status: "suppressed", message: null, error: "captain_private_messages_disabled", errorCode: "captain_private_messages_disabled" };
   if (!isServer2OutboundTargetAllowed(to)) return { status: "blocked", message: null, error: "server2_target_not_allowed", errorCode: "server2_target_not_allowed" };
   if (!client || !isReady || typeof client.sendMessage !== "function") return { status: "unavailable", message: null, error: "whatsapp_not_ready", errorCode: "whatsapp_not_ready" };
   try {
@@ -3194,6 +3214,7 @@ async function mediaFromRemoteVideoUrl(url, index = 0) {
   }
 }
 async function sendServer2DirectAtMostOnce(to, content, options = undefined, timeoutMs = 20000) {
+  if (captainPrivateMessageSuppressed(to)) return null;
   if (!isServer2OutboundTargetAllowed(to)) return null;
   if (!client || !isReady || typeof client.sendMessage !== "function") return null;
   try {
@@ -3216,6 +3237,7 @@ function ensureCustomerLead(phone, chatId, name, messageId, body) {
   return db.prepare("SELECT * FROM customer_leads WHERE phone=?").get(phone);
 }
 async function sendBotTextRaw(to, text) {
+  if (captainPrivateMessageSuppressed(to)) return false;
   if (!isServer2OutboundTargetAllowed(to)) return false;
   if (!client || !isReady) return false;
   try {
@@ -3229,6 +3251,7 @@ async function sendBotTextRaw(to, text) {
 const NEXORA_OTP_TEXT_PATTERN = /^رمز الدخول إلى NEXORA Ride:\s*\d{6}$/;
 async function sendNexoraOtpText(phone, text) {
   if (!isValidJordanPhone(phone) || isBlockedPhone(phone)) return { status: "invalid" };
+  if (captainPrivateMessageSuppressed(`${phone}@c.us`)) return { status: "suppressed", reason: "captain_private_messages_disabled" };
   if (!client || !isReady || typeof client.sendMessage !== "function") return { status: "unavailable" };
   try {
     const sent = await withTimeoutStrict(client.sendMessage(`${phone}@c.us`, text), 20000, WHATSAPP_SEND_TIMEOUT);
@@ -23099,6 +23122,7 @@ async function sendCaptainPinNoticeAtMostOnce(captain, content, timeoutMs = 3000
   const captainId = Number(captain?.id);
   const expectedPhone = phoneWithCountry(captain?.phone);
   if (!Number.isInteger(captainId) || captainId < 1 || !isValidJordanPhone(expectedPhone) || !String(content || "").trim()) return null;
+  if (captainPrivateMessageSuppressed(`${expectedPhone}@c.us`)) return null;
   const stored = db.prepare("SELECT id,phone,role,is_bot,account_status FROM users WHERE id=? LIMIT 1").get(captainId);
   if (!stored || stored.role !== "captain" || Number(stored.is_bot) === 1 || String(stored.account_status || "") === "merged" || phoneWithCountry(stored.phone) !== expectedPhone) return null;
   if (!client || !isReady || typeof client.sendMessage !== "function") return null;
