@@ -192,6 +192,8 @@ const CAPTAIN_REMOVAL_PAUSED = CAPTAIN_REMOVAL_PAUSED_DEFAULT;
 const CAPTAIN_ACCESS_CARD_SETTING_KEY = "captain_access_card_enabled";
 const CAPTAIN_ACCESS_CARD_DEFAULT = false;
 const CAPTAIN_ACCESS_REAPPROVAL_RESET_SETTING_KEY = "captain_access_reapproval_reset_v1";
+const CAPTAIN_ACCESS_REQUEST_TTL_MS = 15 * 60 * 1000;
+const CAPTAIN_ACCESS_APPROVAL_TTL_MS = 10 * 60 * 1000;
 function captainAccessCardEnabled() {
   return readBooleanSetting(CAPTAIN_ACCESS_CARD_SETTING_KEY, CAPTAIN_ACCESS_CARD_DEFAULT);
 }
@@ -1826,6 +1828,24 @@ CREATE TABLE IF NOT EXISTS captain_login_links (
   FOREIGN KEY(captain_user_id) REFERENCES users(id)
 );
 CREATE INDEX IF NOT EXISTS idx_captain_login_links_captain ON captain_login_links(captain_user_id, used_at, revoked_at, expires_at);
+CREATE TABLE IF NOT EXISTS captain_access_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_token_hash TEXT NOT NULL UNIQUE,
+  request_token_last8 TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  captain_user_id INTEGER,
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','consumed','rejected','expired')) DEFAULT 'pending',
+  source TEXT NOT NULL DEFAULT 'phone_login',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  approved_at TEXT,
+  expires_at TEXT,
+  consumed_at TEXT,
+  decision_note TEXT,
+  FOREIGN KEY(captain_user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_captain_access_requests_status_created ON captain_access_requests(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_captain_access_requests_phone_status ON captain_access_requests(phone, status, created_at DESC);
 CREATE TABLE IF NOT EXISTS captain_phone_aliases (
   phone TEXT PRIMARY KEY,
   captain_user_id INTEGER NOT NULL,
@@ -2089,6 +2109,7 @@ db.exec("CREATE INDEX IF NOT EXISTS idx_orders_captain_phone_snapshot ON orders(
 db.exec("CREATE INDEX IF NOT EXISTS idx_captain_auth_challenges_phone ON captain_auth_challenges(phone,created_at)");
 const existingCaptainAuthChallengeColumns = db.prepare("PRAGMA table_info(captain_auth_challenges)").all().map((column) => column.name);
 if (!existingCaptainAuthChallengeColumns.includes("purpose")) db.exec("ALTER TABLE captain_auth_challenges ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login'");
+if (!existingCaptainAuthChallengeColumns.includes("access_request_id")) db.exec("ALTER TABLE captain_auth_challenges ADD COLUMN access_request_id INTEGER REFERENCES captain_access_requests(id)");
 const existingRideRatingColumns = db.prepare("PRAGMA table_info(ride_ratings)").all().map((column) => column.name);
 if (!existingRideRatingColumns.includes("reminder_sent_at")) db.exec("ALTER TABLE ride_ratings ADD COLUMN reminder_sent_at TEXT");
 const existingCardColumns = db.prepare("PRAGMA table_info(topup_cards)").all().map((column) => column.name);
@@ -7609,11 +7630,11 @@ async function suspendCaptainsForOfficialGroupDeparture(notification) {
   }
   return summary;
 }
-async function requestCaptainOfficialGroupAccessCode(user, { source = "captain_login" } = {}) {
+async function requestCaptainOfficialGroupAccessCode(user, { source = "captain_login", accessRequestId = null } = {}) {
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) return { status: "not_available" };
   const approval = db.prepare("SELECT approved_at,active,account_status FROM users WHERE id=? AND role='captain' AND is_bot=0 LIMIT 1").get(Number(user.id));
   if (!approval || !approval.active || approval.account_status !== "active") return { status: "inactive" };
-  if (!approval.approved_at) return { status: "owner_approval_required" };
+  if (!accessRequestId || !db.prepare("SELECT id FROM captain_access_requests WHERE id=? AND captain_user_id=? AND status='approved' AND expires_at>? LIMIT 1").get(Number(accessRequestId), Number(user.id), now())) return { status: "owner_approval_required" };
   const membership = await getCaptainOfficialGroupMembership(user.phone);
   if (membership.status === "unavailable") return membership;
   if (membership.status !== "member") {
@@ -7625,7 +7646,7 @@ async function requestCaptainOfficialGroupAccessCode(user, { source = "captain_l
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
   const challengeId = db.transaction(() => {
     db.prepare("DELETE FROM captain_auth_challenges WHERE captain_user_id=? AND purpose=? AND verified_at IS NULL").run(user.id, CAPTAIN_GROUP_ACCESS_PURPOSE);
-    const inserted = db.prepare("INSERT INTO captain_auth_challenges(captain_user_id,phone,purpose,code_hash,attempts,expires_at,created_at) VALUES(?,?,?,?,?,?,?)").run(user.id, user.phone, CAPTAIN_GROUP_ACCESS_PURPOSE, captainAuthCodeHash(user.phone, code), 0, expiresAt, stamp);
+    const inserted = db.prepare("INSERT INTO captain_auth_challenges(captain_user_id,phone,purpose,code_hash,attempts,expires_at,created_at,access_request_id) VALUES(?,?,?,?,?,?,?,?)").run(user.id, user.phone, CAPTAIN_GROUP_ACCESS_PURPOSE, captainAuthCodeHash(user.phone, code), 0, expiresAt, stamp, Number(accessRequestId));
     return Number(inserted.lastInsertRowid);
   })();
   let sent = false;
@@ -7668,14 +7689,15 @@ async function verifyCaptainOfficialGroupAccessCode(user, code) {
     if (!marked.changes) return { status: "expired" };
     const updated = db.prepare("UPDATE users SET captain_whatsapp_verified_at=?,captain_last_login_at=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active'").run(verifiedAt, verifiedAt, verifiedAt, user.id);
     if (!updated.changes) return { status: "inactive" };
+    if (!consumeCaptainAccessRequest(challenge.access_request_id, user.id)) return { status: "request_consumed" };
     return { status: "verified", verifiedAt, challengeId: Number(challenge.id) };
   })();
 }
-async function completeCaptainPhoneLogin(user, res) {
+async function completeCaptainPhoneLogin(user, res, accessRequestId) {
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) {
     return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
   }
-  if (!user.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن دخول بوابة الكابتن قبل موافقة المالك من لوحة الإدارة." });
+  if (!accessRequestId || !db.prepare("SELECT id FROM captain_access_requests WHERE id=? AND captain_user_id=? AND status='approved' AND expires_at>? LIMIT 1").get(Number(accessRequestId), Number(user.id), now())) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن دخول بوابة الكابتن قبل موافقة المالك على محاولة الدخول الحالية." });
   const membership = await getCaptainOfficialGroupMembership(user.phone);
   if (membership.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
   if (membership.status !== "member") {
@@ -7685,6 +7707,7 @@ async function completeCaptainPhoneLogin(user, res) {
   const verifiedAt = now();
   const updated = db.prepare("UPDATE users SET captain_whatsapp_verified_at=?,captain_last_login_at=?,updated_at=? WHERE id=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active'").run(verifiedAt, verifiedAt, verifiedAt, user.id);
   if (!updated.changes) return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
+  if (!consumeCaptainAccessRequest(accessRequestId, user.id)) return res.status(409).json({ code: "captain_access_request_consumed", error: "انتهت محاولة الدخول؛ اطلب موافقة جديدة." });
   const token = jwt.sign({ role: "captain", userId: user.id, phone: user.phone, groupVerifiedAt: verifiedAt }, CAPTAIN_SESSION_SECRET, { expiresIn: "7d" });
   setCaptainSessionCookie(res, token);
   audit("captain.phone_only_login.membership_verified", "user", user.id, { authMethod: "phone_only", membershipVerified: true, otpSent: false });
@@ -15029,7 +15052,6 @@ async function validateCaptainSessionGroupAccess(session) {
   if (!session || !Number(session.userId)) return { status: "invalid_session" };
   const user = db.prepare("SELECT id,phone,role,active,account_status,approved_at,captain_whatsapp_verified_at FROM users WHERE id=? LIMIT 1").get(Number(session.userId));
   if (!user || user.role !== "captain" || !user.active || user.account_status !== "active") return { status: "inactive" };
-  if (!user.approved_at) return { status: "owner_approval_required" };
   if (!session.groupVerifiedAt || String(session.groupVerifiedAt) !== String(user.captain_whatsapp_verified_at || "") || phoneWithCountry(session.phone) !== phoneWithCountry(user.phone)) return { status: "unverified" };
   const membership = await getCaptainOfficialGroupMembership(user.phone);
   if (membership.status === "unavailable") return membership;
@@ -15097,6 +15119,41 @@ function validCaptainPin(value) {
 }
 function inviteTokenHash(token) {
   return crypto.createHash("sha256").update(String(token || "")).digest("hex");
+}
+function expireCaptainAccessRequests() {
+  const stamp = now();
+  db.prepare("UPDATE captain_access_requests SET status='expired',updated_at=? WHERE status IN ('pending','approved') AND expires_at IS NOT NULL AND expires_at<=?").run(stamp, stamp);
+}
+function createCaptainAccessRequest(phone, { captainUserId = null, source = "phone_login" } = {}) {
+  const normalized = phoneWithCountry(phone);
+  if (!normalized) return null;
+  expireCaptainAccessRequests();
+  db.prepare("UPDATE captain_access_requests SET status='expired',updated_at=? WHERE phone=? AND status IN ('pending','approved')").run(now(), normalized);
+  const token = crypto.randomBytes(32).toString("base64url");
+  const stamp = now();
+  const expiresAt = new Date(Date.now() + CAPTAIN_ACCESS_REQUEST_TTL_MS).toISOString();
+  const result = db.prepare("INSERT INTO captain_access_requests(request_token_hash,request_token_last8,phone,captain_user_id,status,source,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)")
+    .run(inviteTokenHash(token), token.slice(-8), normalized, captainUserId || null, "pending", String(source || "phone_login").slice(0, 40), stamp, stamp, expiresAt);
+  audit("captain.access_request.created", "captain_access_request", result.lastInsertRowid, { phoneLast4: normalized.slice(-4), captainUserId: captainUserId || null, source, status: "pending", financialMutation: false, walletMutation: false, orderMutation: false });
+  void notifyOperations({ event: "captain.access_request.pending", title: "طلب دخول كابتن بانتظار موافقة المالك", lines: [`الهاتف: ****${normalized.slice(-4)}`, captainUserId ? "حساب كابتن مسجل" : "رقم غير مسجل بعد", "لم يُرسل رمز ولم تُنشأ جلسة. يجب اعتماد الطلب من زر المالك."], ownersOnly: true });
+  return { id: Number(result.lastInsertRowid), token, status: "pending", expiresAt, reused: false };
+}
+function getCaptainAccessRequestByToken(token) {
+  const value = String(token || "").trim();
+  if (value.length < 32 || value.length > 160) return null;
+  expireCaptainAccessRequests();
+  return db.prepare("SELECT r.*,u.name AS captain_name,u.role AS captain_role,u.active AS captain_active,u.account_status AS captain_account_status,u.is_bot AS captain_is_bot FROM captain_access_requests r LEFT JOIN users u ON u.id=r.captain_user_id WHERE r.request_token_hash=? LIMIT 1").get(inviteTokenHash(value));
+}
+function approvedCaptainAccessRequest(token, phone, captainUserId = null) {
+  const request = getCaptainAccessRequestByToken(token);
+  const normalized = phoneWithCountry(phone);
+  if (!request || request.status !== "approved" || request.phone !== normalized || (captainUserId && Number(request.captain_user_id) !== Number(captainUserId))) return null;
+  if (!request.expires_at || request.expires_at <= now()) return null;
+  return request;
+}
+function consumeCaptainAccessRequest(id, userId) {
+  const stamp = now();
+  return db.prepare("UPDATE captain_access_requests SET status='consumed',consumed_at=?,updated_at=? WHERE id=? AND captain_user_id=? AND status='approved' AND expires_at>? ").run(stamp, stamp, Number(id), Number(userId), stamp).changes > 0;
 }
 function expireCaptainInvites() {
   db.prepare("UPDATE captain_invites SET status='expired',updated_at=? WHERE status IN ('issued','pending') AND expires_at<=?").run(now(), now());
@@ -15588,17 +15645,27 @@ app.post("/api/captain/login", async (req, res) => {
   if (!phone || !isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف كابتن محلي صحيح مطلوب" });
   if (!consumeRateLimit(loginRate, `${clientAddress(req)}:${phone}`, 10)) return res.status(429).json({ error: "محاولات كثيرة؛ حاول لاحقًا" });
   const user = findCaptainByPhone(phone) || findCaptainByPhone(rawPhone);
-  if (!user) {
-    const invite = db.prepare("SELECT status FROM captain_invites WHERE phone=? ORDER BY id DESC LIMIT 1").get(phone) || db.prepare("SELECT status FROM captain_invites WHERE phone=? ORDER BY id DESC LIMIT 1").get(rawPhone);
-    if (invite?.status === "pending") return res.status(409).json({ error: "تسجيلك قيد مراجعة الشركة؛ لا يمكن الدخول قبل اعتماد الكابتن" });
-    if (invite?.status === "issued") return res.status(409).json({ error: "أكمل تسجيل الكابتن لأول مرة من رابط التسجيل قبل محاولة الدخول" });
-    if (invite?.status === "rejected") return res.status(403).json({ error: "تم رفض طلب تسجيل الكابتن؛ راجع الشركة لإعادة التفعيل" });
-    return res.status(404).json({ error: "لا يوجد حساب كابتن بهذا الرقم؛ تأكد من رقم الهاتف أو سجّل الكابتن لأول مرة" });
+  const accessRequestToken = String(req.body?.accessRequestToken || "").trim();
+  if (!accessRequestToken) {
+    const created = createCaptainAccessRequest(phone, { captainUserId: user?.id || null, source: "phone_login" });
+    return res.status(202).json({ success: true, status: "pending_owner_approval", code: "captain_owner_approval_pending", accessRequestToken: created.token, requestId: created.id, expiresAt: created.expiresAt, message: "تم إرسال طلب الدخول إلى لوحة المالك. لن يُرسل رمز ولن تُنشأ جلسة قبل الموافقة." });
   }
+  const accessRequest = getCaptainAccessRequestByToken(accessRequestToken);
+  if (!accessRequest || accessRequest.phone !== phone) return res.status(401).json({ code: "captain_access_request_invalid", error: "طلب الدخول غير صالح أو لا يطابق الرقم." });
+  if (accessRequest.status === "pending") return res.status(202).json({ success: true, status: "pending_owner_approval", code: "captain_owner_approval_pending", accessRequestToken, requestId: accessRequest.id, expiresAt: accessRequest.expires_at, message: "طلبك ما زال بانتظار موافقة المالك." });
+  if (accessRequest.status === "rejected") return res.status(403).json({ code: "captain_access_request_rejected", error: "رفض المالك محاولة الدخول هذه." });
+  if (accessRequest.status !== "approved") return res.status(410).json({ code: "captain_access_request_expired", error: "انتهت محاولة الدخول؛ ابدأ طلب موافقة جديدًا." });
+  if (!user) return res.status(409).json({ code: "captain_registration_required", error: "تمت الموافقة على الرقم، لكنه غير مسجل. أكمل تسجيل الكابتن أولًا." });
   if (!user.active || user.account_status !== "active") return res.status(403).json({ error: "حساب الكابتن غير مفعل" });
-  if (!user.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن دخول بوابة الكابتن قبل موافقة المالك من لوحة الإدارة." });
+  if (Number(accessRequest.captain_user_id || 0) !== Number(user.id)) return res.status(409).json({ code: "captain_access_request_identity_changed", error: "أعد بدء طلب الدخول من جديد." });
   if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "محاولات دخول كثيرة؛ حاول بعد قليل" });
-  return completeCaptainPhoneLogin(user, res);
+  return completeCaptainPhoneLogin(user, res, accessRequest.id);
+});
+app.get("/api/captain/access-requests/:token", (req, res) => {
+  const request = getCaptainAccessRequestByToken(req.params.token);
+  if (!request) return res.status(404).json({ code: "captain_access_request_not_found", error: "طلب الدخول غير موجود أو انتهت صلاحيته." });
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ success: true, status: request.status, requestId: request.id, expiresAt: request.expires_at, decisionNote: request.decision_note || null });
 });
 app.delete("/api/captain/account", requireCaptain, (req, res) => {
   const captainId = Number(req.captainSession.userId);
@@ -15631,27 +15698,37 @@ app.post("/api/captain/pin-recovery/reset", (req, res) => {
 });
 app.post("/api/captain/login-link/exchange", async (req, res) => {
   const token = String(req.body?.token || "").trim();
+  const accessRequestToken = String(req.body?.accessRequestToken || "").trim();
   if (token.length < 32 || token.length > 160) return res.status(400).json({ error: "رابط الدخول غير صالح" });
   if (!consumeRateLimit(loginRate, `${clientAddress(req)}:login-link`, 10)) return res.status(429).json({ error: "محاولات كثيرة؛ اطلب رابط دخول جديدًا" });
   const stamp = now();
-  const link = db.prepare(`SELECT l.id,l.captain_user_id,l.expires_at,l.used_at,l.revoked_at,u.phone,u.name,u.role,u.active,u.is_bot,u.account_status,u.approved_at
+  const link = db.prepare(`SELECT l.id,l.captain_user_id,l.expires_at,l.used_at,l.revoked_at,u.phone,u.name,u.role,u.active,u.is_bot,u.account_status
     FROM captain_login_links l JOIN users u ON u.id=l.captain_user_id WHERE l.token_hash=? LIMIT 1`).get(inviteTokenHash(token));
   if (!link) return res.status(401).json({ error: "رابط الدخول غير صالح أو منتهي" });
   if (link.used_at || link.revoked_at || link.expires_at <= stamp) return res.status(410).json({ error: "انتهت صلاحية رابط الدخول؛ اطلب رابطًا جديدًا" });
   if (link.role !== "captain" || Number(link.is_bot) === 1 || Number(link.active) !== 1 || link.account_status !== "active") return res.status(403).json({ error: "حساب الكابتن غير مفعل" });
-  if (!link.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن استخدام رابط الدخول قبل موافقة المالك من لوحة الإدارة." });
+  if (!accessRequestToken) {
+    const created = createCaptainAccessRequest(link.phone, { captainUserId: link.captain_user_id, source: "magic_link" });
+    return res.status(202).json({ success: true, status: "pending_owner_approval", code: "captain_owner_approval_pending", accessRequestToken: created.token, requestId: created.id, expiresAt: created.expiresAt, message: "تم إرسال طلب الرابط إلى لوحة المالك. لن يُرسل رمز قبل الموافقة." });
+  }
+  const rawAccessRequest = getCaptainAccessRequestByToken(accessRequestToken);
+  if (!rawAccessRequest || rawAccessRequest.phone !== link.phone || Number(rawAccessRequest.captain_user_id) !== Number(link.captain_user_id)) return res.status(401).json({ error: "طلب الدخول غير صالح" });
+  if (rawAccessRequest.status === "pending") return res.status(202).json({ success: true, status: "pending_owner_approval", code: "captain_owner_approval_pending", accessRequestToken, message: "طلب الرابط ما زال بانتظار موافقة المالك." });
+  if (rawAccessRequest.status === "rejected") return res.status(403).json({ code: "captain_access_request_rejected", error: "رفض المالك محاولة الدخول هذه." });
+  const accessRequest = approvedCaptainAccessRequest(accessRequestToken, link.phone, link.captain_user_id);
+  if (!accessRequest) return res.status(410).json({ code: "captain_access_request_expired", error: "انتهت محاولة الدخول؛ ابدأ طلب موافقة جديدًا." });
   if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${link.phone}:request`, 4)) return res.status(429).json({ error: "تم طلب عدة رموز؛ حاول بعد قليل" });
   const membership = await getCaptainOfficialGroupMembership(link.phone);
   if (membership.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
   if (membership.status !== "member") { revokeCaptainOfficialGroupVerification(link.captain_user_id, "not_official_group_member"); return res.status(403).json({ code: "captain_official_group_membership_required", error: "يجب أن يكون رقمك المسجل عضوًا في القروب الرسمي قبل إرسال رمز الدخول." }); }
   const consumed = db.prepare("UPDATE captain_login_links SET used_at=?,updated_at=? WHERE id=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>? ").run(stamp, stamp, link.id, stamp);
   if (!consumed.changes) return res.status(409).json({ error: "تم استخدام رابط الدخول أو لم يعد صالحًا" });
-  const issued = await requestCaptainOfficialGroupAccessCode({ id: link.captain_user_id, phone: link.phone, role: link.role, is_bot: link.is_bot }, { source: "magic_link" });
+  const issued = await requestCaptainOfficialGroupAccessCode({ id: link.captain_user_id, phone: link.phone, role: link.role, is_bot: link.is_bot }, { source: "magic_link", accessRequestId: accessRequest.id });
   if (issued.status !== "sent") {
     db.prepare("UPDATE captain_login_links SET used_at=NULL,updated_at=? WHERE id=? AND used_at=? AND revoked_at IS NULL").run(now(), link.id, stamp);
     return respondCaptainGroupAccessCodeIssue(res, issued, "magic_link");
   }
-  audit("captain.login_link.exchanged", "user", link.captain_user_id, { linkId: link.id, verificationRequired: true });
+  audit("captain.login_link.exchanged", "user", link.captain_user_id, { linkId: link.id, verificationRequired: true, accessRequestId: accessRequest.id });
   return respondCaptainGroupAccessCodeIssue(res, issued, "magic_link");
 });
 app.post("/api/internal/nexora/otp", async (req, res) => {
@@ -15686,12 +15763,12 @@ async function completeCaptainGroupAccessVerification(req, res) {
   if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${phone}:verify`, 8)) return res.status(429).json({ error: "محاولات كثيرة؛ حاول لاحقًا" });
   const user = findCaptainByPhone(phone, { activeOnly: true });
   if (!user || user.role !== "captain" || Number(user.is_bot) === 1) return res.status(401).json({ error: "تعذر التحقق من الحساب" });
-  if (!user.approved_at) return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن إكمال الدخول قبل موافقة المالك من لوحة الإدارة." });
   const verification = await verifyCaptainOfficialGroupAccessCode(user, code);
   if (verification.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة دون طلب رمز جديد." });
   if (verification.status === "not_member") return res.status(403).json({ code: "captain_official_group_membership_required", error: "تم قفل الوصول لأن الرقم غير موجود حاليًا في القروب الرسمي. انضم ثم اطلب رمزًا جديدًا." });
   if (verification.status === "expired") return res.status(410).json({ code: "captain_group_access_code_expired", error: "انتهت صلاحية الرمز أو استُنفدت المحاولات؛ اطلب رمزًا جديدًا." });
   if (verification.status === "invalid_code") return res.status(401).json({ code: "captain_group_access_code_invalid", error: "رمز التحقق غير صحيح." });
+  if (verification.status === "request_consumed") return res.status(409).json({ code: "captain_access_request_consumed", error: "انتهت محاولة الدخول؛ اطلب موافقة جديدة." });
   if (verification.status !== "verified") return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" });
   const token = jwt.sign({ role: "captain", userId: user.id, phone: user.phone, groupVerifiedAt: verification.verifiedAt, groupChallengeId: verification.challengeId }, CAPTAIN_SESSION_SECRET, { expiresIn: "7d" });
   setCaptainSessionCookie(res, token);
@@ -18668,6 +18745,30 @@ app.get("/api/admin/captains", requireAdmin, adminReadLimiter, v27AdminReadCache
     executedOrders: Number(row.executed_orders || 0),
     netEarnings: money(Number(row.posted_share_cents || 0) - Number(row.executed_debit_cents || 0)),
   })) });
+});
+app.get("/api/admin/captain-access-requests", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  expireCaptainAccessRequests();
+  const rows = db.prepare(`SELECT r.id,r.phone,r.status,r.source,r.created_at,r.updated_at,r.approved_at,r.expires_at,r.decision_note,r.captain_user_id,u.name AS captain_name,u.active AS captain_active,u.account_status AS captain_account_status
+    FROM captain_access_requests r LEFT JOIN users u ON u.id=r.captain_user_id
+    WHERE r.status IN ('pending','approved') ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END,r.created_at DESC LIMIT 200`).all();
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ success: true, requests: rows.map((row) => ({ id: row.id, phone: row.phone, status: row.status, source: row.source, createdAt: row.created_at, updatedAt: row.updated_at, approvedAt: row.approved_at, expiresAt: row.expires_at, decisionNote: row.decision_note || null, captainUserId: row.captain_user_id, captainName: row.captain_name || null, registered: Boolean(row.captain_user_id), active: Boolean(row.captain_active), accountStatus: row.captain_account_status || null })) });
+});
+app.post("/api/admin/captain-access-requests/:id/decision", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const id = Number(req.params.id);
+  const decision = String(req.body?.decision || "").trim().toLowerCase();
+  if (!Number.isInteger(id) || id < 1 || !["approve", "reject"].includes(decision)) return res.status(400).json({ error: "قرار طلب الدخول غير صالح" });
+  expireCaptainAccessRequests();
+  const request = db.prepare("SELECT * FROM captain_access_requests WHERE id=? LIMIT 1").get(id);
+  if (!request) return res.status(404).json({ error: "طلب الدخول غير موجود" });
+  if (request.status !== "pending" || request.expires_at <= now()) return res.status(409).json({ error: "طلب الدخول لم يعد معلقًا أو انتهت صلاحيته" });
+  const stamp = now();
+  const status = decision === "approve" ? "approved" : "rejected";
+  const expiresAt = decision === "approve" ? new Date(Date.now() + CAPTAIN_ACCESS_APPROVAL_TTL_MS).toISOString() : request.expires_at;
+  const updated = db.prepare("UPDATE captain_access_requests SET status=?,approved_at=?,expires_at=?,decision_note=?,updated_at=? WHERE id=? AND status='pending'").run(status, decision === "approve" ? stamp : null, expiresAt, decision === "approve" ? "تمت الموافقة من المالك لهذه المحاولة فقط" : "تم رفض محاولة الدخول من المالك", stamp, id);
+  if (!updated.changes) return res.status(409).json({ error: "تغيرت حالة الطلب؛ أعد تحميل القائمة" });
+  audit(`captain.access_request.${status}`, "captain_access_request", id, { phoneLast4: String(request.phone).slice(-4), captainUserId: request.captain_user_id || null, financialMutation: false, walletMutation: false, orderMutation: false });
+  return res.json({ success: true, status, requestId: id, expiresAt });
 });
 app.post("/api/admin/captains/:id/access-approval", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
   const id = Number(req.params.id);

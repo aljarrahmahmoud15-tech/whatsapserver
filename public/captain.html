@@ -249,6 +249,10 @@
     let installPrompt = null;
     let pendingGroupAccessMethod = null;
     let captainAccessTimer = null;
+    let captainLoginAccessToken = sessionStorage.getItem('waslni.captain.accessRequestToken') || '';
+    let captainLoginPhone = sessionStorage.getItem('waslni.captain.accessRequestPhone') || '';
+    let captainLoginMode = sessionStorage.getItem('waslni.captain.accessRequestMode') || 'phone';
+    let captainLoginApprovalPoll = null;
     async function api(url, options = {}) {
       const headers = {...(options.body ? {'Content-Type':'application/json'} : {}), ...(options.headers || {})};
       const response = await fetch(url, {...options, headers, credentials:'same-origin'});
@@ -264,15 +268,34 @@
       history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
       autoLoginToken = null;
     }
+    function clearCaptainAccessRequest() {
+      captainLoginAccessToken = ''; captainLoginPhone = ''; captainLoginMode = 'phone';
+      sessionStorage.removeItem('waslni.captain.accessRequestToken'); sessionStorage.removeItem('waslni.captain.accessRequestPhone'); sessionStorage.removeItem('waslni.captain.accessRequestMode');
+      if (captainLoginApprovalPoll) clearInterval(captainLoginApprovalPoll); captainLoginApprovalPoll = null;
+    }
+    function beginCaptainAccessRequestWait(result, phone = '', mode = 'phone') {
+      captainLoginAccessToken = String(result?.accessRequestToken || captainLoginAccessToken || ''); captainLoginPhone = String(phone || captainLoginPhone || ''); captainLoginMode = mode;
+      sessionStorage.setItem('waslni.captain.accessRequestToken', captainLoginAccessToken); sessionStorage.setItem('waslni.captain.accessRequestPhone', captainLoginPhone); sessionStorage.setItem('waslni.captain.accessRequestMode', captainLoginMode);
+      setText('pending-title', 'بانتظار موافقة المالك'); setText('pending-message', result?.message || 'تم تسجيل طلب الدخول في لوحة المالك. لن يُرسل رمز التحقق ولن تُنشأ جلسة قبل الموافقة.'); showSection('pending');
+      if (captainLoginApprovalPoll) clearInterval(captainLoginApprovalPoll);
+      const poll = async () => {
+        try {
+          const state = await api('/api/captain/access-requests/' + encodeURIComponent(captainLoginAccessToken));
+          if (state.status === 'approved') { clearInterval(captainLoginApprovalPoll); captainLoginApprovalPoll = null; setText('pending-title','تمت الموافقة'); setText('pending-message','تمت الموافقة على محاولة الدخول. جارٍ إكمال الدخول…'); if (captainLoginMode === 'magic_link') await loginWithAutoLink(); else await loginCaptain(captainLoginPhone, true); }
+          else if (state.status === 'rejected' || state.status === 'expired') { clearCaptainAccessRequest(); setText('pending-title', state.status === 'rejected' ? 'تم رفض الدخول' : 'انتهت صلاحية الطلب'); setText('pending-message', state.decisionNote || 'ابدأ محاولة دخول جديدة لطلب موافقة جديدة.'); }
+        } catch (_) {}
+      };
+      void poll(); captainLoginApprovalPoll = setInterval(poll, 5000);
+    }
     async function loginWithAutoLink() {
       const token = autoLoginToken;
       if (!token) throw new Error('رابط الدخول غير موجود');
-      const result = await api('/api/captain/login-link/exchange', {method:'POST', body:JSON.stringify({token})});
-      clearAutoLoginToken();
+      const body = {token}; if (captainLoginAccessToken) body.accessRequestToken = captainLoginAccessToken;
+      const result = await api('/api/captain/login-link/exchange', {method:'POST', body:JSON.stringify(body)});
+      if (result.status === 'pending_owner_approval') { beginCaptainAccessRequestWait(result, '', 'magic_link'); return; }
+      clearCaptainAccessRequest(); clearAutoLoginToken();
       if (result.requiresGroupVerification) { beginGroupVerification(result, ''); return; }
-      await loadOverview();
-      showSection('app');
-      startCaptainAccessWatch();
+      await loadOverview(); showSection('app'); startCaptainAccessWatch();
     }
     function setText(id, value) { const node = document.getElementById(id); if (node) node.textContent = value ?? '0.00'; }
     function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char])); }
@@ -448,9 +471,11 @@
       if (!inviteToken) return;
       try { const data = await api('/api/captain/invites/' + encodeURIComponent(inviteToken)); updateInviteStatus(data.invite); if (data.invite.status === 'approved' || data.invite.status === 'rejected') { clearInterval(invitePoll); if (data.invite.status === 'approved' && submittedCaptain) await loginApprovedCaptain(); } } catch (error) { clearInterval(invitePoll); $('#register-error').textContent = error.message; }
     }
-    async function loginCaptain(phone) {
-      const result = await api('/api/captain/login', {method:'POST', body:JSON.stringify({phone})});
-      await loadOverview(); showSection('app'); startCaptainAccessWatch(); return result;
+    async function loginCaptain(phone, approved = false) {
+      const body = {phone}; if (approved && captainLoginAccessToken) body.accessRequestToken = captainLoginAccessToken;
+      const result = await api('/api/captain/login', {method:'POST', body:JSON.stringify(body)});
+      if (result.status === 'pending_owner_approval') { beginCaptainAccessRequestWait(result, phone, 'phone'); return result; }
+      clearCaptainAccessRequest(); await loadOverview(); showSection('app'); startCaptainAccessWatch(); return result;
     }
     $('#registration-form').addEventListener('submit', async (event) => {
       event.preventDefault(); const button = $('#register-btn'); button.disabled = true; $('#register-error').textContent = '';
@@ -481,10 +506,10 @@
 
     $('#captain-topup-toggle')?.addEventListener('click', () => { const app = document.getElementById('app'); const open = !app?.classList.contains('captain-topup-open'); setCaptainTopupOpen(open); if (open) document.querySelector('.topup-window')?.scrollIntoView({behavior:'smooth', block:'start'}); });
     $('#captain-minimal-refresh')?.addEventListener('click', async (event) => { const button = event.currentTarget; button.disabled = true; const previous = button.textContent; button.textContent = 'جارٍ التحديث…'; try { await loadOverview(); } catch (error) { $('#withdrawal-request-status').textContent = error.message || 'تعذر تحديث البيانات.'; } finally { button.disabled = false; button.textContent = previous; } });
-    $('#logout').addEventListener('click', async () => { if (captainAccessTimer) clearInterval(captainAccessTimer); captainAccessTimer=null; await api('/api/captain/logout', {method:'POST'}).catch(() => {}); showSection('entry'); });
+    $('#logout').addEventListener('click', async () => { if (captainAccessTimer) clearInterval(captainAccessTimer); captainAccessTimer=null; clearCaptainAccessRequest(); await api('/api/captain/logout', {method:'POST'}).catch(() => {}); showSection('entry'); });
     const demoMode = new URLSearchParams(location.search).get('demo') === '1';
     const demoData = {user:{name:'كابتن تجريبي',phone:'demo-captain'},wallet:{balance:'125.00',balanceCents:12500,reserve:'1.00',reserveCents:100,spendable:'124.00',spendableCents:12400},earnings:{net:'210.00',fees:'15.00'},trips:[{order_no:'DEMO-1024',trip_time:'اليوم 10:30',origin:'عمّان',destination:'العقبة',status:'completed',price:'300.00',grossEarnings:'45.00',netEarnings:'38.25',walletFee:'6.75'},{order_no:'DEMO-1023',trip_time:'أمس 18:15',origin:'الزرقاء',destination:'عمّان',status:'accepted',price:'180.00',grossEarnings:'27.00',netEarnings:'22.95',walletFee:'4.05'}],entries:[{note:'رصيد افتتاحي تجريبي',type:'demo_credit',reference:'DEMO-OPEN',amount_cents:12500,amount:'125.00',balanceAfter:'125.00',created_at:'بيانات توضيحية'},{note:'خصم رسوم رحلة تجريبية',type:'demo_fee',reference:'DEMO-1024',amount_cents:-675,amount:'-6.75',balanceAfter:'125.00',created_at:'بيانات توضيحية'}]};
-    (async () => { if (demoMode) { document.title = 'معاينة واجهة الكابتن | وصلني الآن'; $('#demo-banner').classList.remove('hidden'); render(demoData); showSection('app'); return; } try { await loadOverview(); clearAutoLoginToken(); showSection('app'); startCaptainAccessWatch(); } catch (error) { if (error.code === 'captain_official_group_membership_required' || error.code === 'captain_group_verification_unavailable') { lockCaptainApp(error); } else if (autoLoginToken) { try { await loginWithAutoLink(); } catch (linkError) { clearAutoLoginToken(); showSection('login'); $('#login-error').textContent = linkError.message || 'انتهت صلاحية رابط الدخول؛ اطلب بطاقة دخول جديدة.'; } } else if (inviteToken) { try { const data = await api('/api/captain/invites/' + encodeURIComponent(inviteToken)); updateInviteStatus(data.invite); if (data.invite.status === 'pending') invitePoll = setInterval(pollInvite, 10000); } catch (inviteError) { showSection('registration'); $('#register-error').textContent = inviteError.message; } } else { const initialSection = new URLSearchParams(location.search).get('mode') === 'login' ? 'login' : 'registration'; showSection(initialSection === 'registration' ? 'entry' : initialSection); if (error.status !== 401) $('#login-error').textContent = error.message; } } })();
+    (async () => { if (demoMode) { document.title = 'معاينة واجهة الكابتن | وصلني الآن'; $('#demo-banner').classList.remove('hidden'); render(demoData); showSection('app'); return; } try { await loadOverview(); clearAutoLoginToken(); showSection('app'); startCaptainAccessWatch(); } catch (error) { if (error.code === 'captain_official_group_membership_required' || error.code === 'captain_group_verification_unavailable') { lockCaptainApp(error); } else if (autoLoginToken) { try { await loginWithAutoLink(); } catch (linkError) { clearAutoLoginToken(); showSection('login'); $('#login-error').textContent = linkError.message || 'انتهت صلاحية رابط الدخول؛ اطلب بطاقة دخول جديدة.'; } } else if (inviteToken) { try { const data = await api('/api/captain/invites/' + encodeURIComponent(inviteToken)); updateInviteStatus(data.invite); if (data.invite.status === 'pending') invitePoll = setInterval(pollInvite, 10000); } catch (inviteError) { showSection('registration'); $('#register-error').textContent = inviteError.message; } } else if (captainLoginAccessToken) { beginCaptainAccessRequestWait({accessRequestToken: captainLoginAccessToken, message:'لديك طلب دخول بانتظار قرار المالك.'}, captainLoginPhone, captainLoginMode); } else { const initialSection = new URLSearchParams(location.search).get('mode') === 'login' ? 'login' : 'registration'; showSection(initialSection === 'registration' ? 'entry' : initialSection); if (error.status !== 401) $('#login-error').textContent = error.message; } } })();
   </script>
 </body>
 </html>
