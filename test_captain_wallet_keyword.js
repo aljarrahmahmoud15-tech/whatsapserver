@@ -6,12 +6,12 @@ const vm = require('node:vm');
 const source = fs.readFileSync('server.js', 'utf8');
 
 const APPROVED_CAPTAIN_LINK = 'https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login';
-const APPROVED_WALLET_TEXT = ['عمر الشرمان', 'Orange', '0775200256', 'الاتحاد FADI137137', 'فادي الجراح'].join('\n');
+const APPROVED_WALLET_TEXT = 'الاتحاد FADI137137';
 
 function walletInstructionsFromSource() {
   assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[/, 'wallet instruction constant exists');
-  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[\s*\n\s*"عمر الشرمان",\s*\n\s*"Orange",\s*\n\s*"0775200256",\s*\n\s*"الاتحاد FADI137137",\s*\n\s*"فادي الجراح",/,
-    'the reply is the wallet holder, the Orange brand, the approved number, the bank alias and the bank holder');
+  assert.match(source, /const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = \[\s*\n\s*"الاتحاد FADI137137",\s*\n\s*\]\.join\("\\n"\);/,
+    'the reply is exactly the approved bank alias line');
   return APPROVED_WALLET_TEXT;
 }
 
@@ -57,14 +57,14 @@ async function runGroupInstruction({ groupId, instructions }) {
   return { result, sentMessages, sqlStatements, audits };
 }
 
-test('wallet instructions are fixed to the approved Omar account only', () => {
+test('wallet instructions are fixed to the approved bank alias only', () => {
   const configured = walletInstructionsFromSource();
   assert.equal(configured, APPROVED_WALLET_TEXT);
-  assert.equal((configured.match(/^Orange$/gm) || []).length, 1);
-  assert.deepEqual(configured.split('\n'), ['عمر الشرمان', 'Orange', '0775200256', 'الاتحاد FADI137137', 'فادي الجراح'],
-    'the wallet reply is the holder, the Orange brand, the approved number, the bank alias and the bank holder');
+  assert.equal((configured.match(/^Orange$/gm) || []).length, 0, 'the Orange line is removed');
+  assert.deepEqual(configured.split('\n'), ['الاتحاد FADI137137'],
+    'the wallet reply is exactly the approved bank alias');
   assert.doesNotMatch(configured, /captain\?mode=login/, 'the captain link is no longer part of the wallet reply');
-  assert.match(configured, /\n0775200256\n/, 'the approved Omar Al-Sharman wallet number is present');
+  assert.doesNotMatch(configured, /0775200256|عمر الشرمان|فادي الجراح/, 'no other wallet identity remains in the reply');
   assert.doesNotMatch(configured, /0779110123|0775969880|0796229162|0787100977/,
     'no other wallet number may leak into the reply');
   assert.doesNotMatch(source, /process\.env\.CAPTAIN_WALLET_TOPUP_INSTRUCTIONS/,
@@ -79,7 +79,7 @@ test('captain wallet keyword sends configured instructions only to the approved 
   assert.equal(allowed.sentMessages.length, 1);
   assert.equal(allowed.sentMessages[0].to, 'approved-group@g.us');
   assert.equal(allowed.sentMessages[0].text, APPROVED_WALLET_TEXT);
-  assert.equal((allowed.sentMessages[0].text.match(/^Orange$/gm) || []).length, 1);
+  assert.equal(allowed.sentMessages[0].text, 'الاتحاد FADI137137');
   assert.equal(allowed.sqlStatements.every((sql) => /notifications/i.test(sql)), true);
   assert.equal(allowed.sqlStatements.some((sql) => /UPDATE\s+users\s+SET\s+wallet_cents|INSERT\s+INTO\s+wallet_ledger/i.test(sql)), false);
   assert.equal(allowed.audits[0][3].financialMutation, false);
