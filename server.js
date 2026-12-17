@@ -19675,19 +19675,19 @@ app.get("/api/admin/captains/owner-weekly-charge/preview", requireOwnerAdmin, ad
       excludedSummary: r.excluded.reduce((acc, x) => (acc[x.reason] = (acc[x.reason] || 0) + 1, acc), {}) });
   } catch (error) { return res.status(500).json({ error: error.message }); }
 });
-app.post("/api/admin/captains/owner-weekly-charge/apply", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
-  if (String(req.body?.confirmation || "").trim() !== OWNER_WEEKLY_CHARGE_CONFIRMATION) return res.status(400).json({ error: "تأكيد المالك مطلوب", financialMutation: false });
+async function executeOwnerWeeklyCharge(trigger = "manual_owner") {
+  const send = (status, body) => ({ status, body });
   let r;
-  try { r = await ownerWeeklyChargeCandidates(); } catch (error) { return res.status(500).json({ error: error.message }); }
-  if (r.error) return res.status(r.error.status).json({ error: r.error.message, financialMutation: false });
+  try { r = await ownerWeeklyChargeCandidates(); } catch (error) { return send(500, { error: error.message }); }
+  if (r.error) return send(r.error.status, { error: r.error.message, financialMutation: false });
   let backupPath = null;
   try {
     const dir = path.join(DATA_DIR, "backups");
     fs.mkdirSync(dir, { recursive: true });
     backupPath = path.join(dir, `owner-weekly-charge-${r.week}-${Date.now()}.sqlite`);
     db.exec(`VACUUM INTO '${backupPath.replace(/'/g, "''")}'`);
-  } catch (error) { return res.status(500).json({ error: `تعذر النسخة الاحتياطية: ${error.message}`, financialMutation: false }); }
-  audit("captain.owner_weekly_charge.started", "system", r.week, { week: r.week, backup: path.basename(backupPath), candidates: r.eligible.length, amountCents: OWNER_WEEKLY_CHARGE_CENTS, actor: "owner" });
+  } catch (error) { return send(500, { error: `تعذر النسخة الاحتياطية: ${error.message}`, financialMutation: false }); }
+  audit("captain.owner_weekly_charge.started", "system", r.week, { trigger, week: r.week, backup: path.basename(backupPath), candidates: r.eligible.length, amountCents: OWNER_WEEKLY_CHARGE_CENTS, actor: "owner" });
   const applied = [], skipped = [];
   for (const c of r.eligible) {
     try {
@@ -19708,8 +19708,13 @@ app.post("/api/admin/captains/owner-weekly-charge/apply", requireOwnerAdmin, adm
       else skipped.push({ id: c.id, reason: outcome.state });
     } catch (error) { skipped.push({ id: c.id, reason: error.message }); }
   }
-  audit("captain.owner_weekly_charge.completed", "system", r.week, { week: r.week, appliedCount: applied.length, skippedCount: skipped.length, totalCents: applied.length * OWNER_WEEKLY_CHARGE_CENTS, actor: "owner", notifications: "none" });
-  return res.status(201).json({ success: true, week: r.week, appliedCount: applied.length, skippedCount: skipped.length, totalDeducted: money(applied.length * OWNER_WEEKLY_CHARGE_CENTS), applied, skipped, backup: path.basename(backupPath), notifications: "none", financialMutation: applied.length > 0, walletMutation: applied.length > 0, orderMutation: false });
+  audit("captain.owner_weekly_charge.completed", "system", r.week, { trigger, week: r.week, appliedCount: applied.length, skippedCount: skipped.length, totalCents: applied.length * OWNER_WEEKLY_CHARGE_CENTS, actor: "owner", notifications: "none" });
+  return send(201, { success: true, week: r.week, appliedCount: applied.length, skippedCount: skipped.length, totalDeducted: money(applied.length * OWNER_WEEKLY_CHARGE_CENTS), applied, skipped, backup: path.basename(backupPath), notifications: "none", financialMutation: applied.length > 0, walletMutation: applied.length > 0, orderMutation: false });
+}
+app.post("/api/admin/captains/owner-weekly-charge/apply", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  if (String(req.body?.confirmation || "").trim() !== OWNER_WEEKLY_CHARGE_CONFIRMATION) return res.status(400).json({ error: "تأكيد المالك مطلوب", financialMutation: false });
+  const out = await executeOwnerWeeklyCharge("manual_owner");
+  return res.status(out.status).json(out.body);
 });
 app.get("/api/admin/captains/bulk-owner-deduction/preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   const rows = bulkOwnerDeductTargets();
@@ -26686,6 +26691,44 @@ function startReadinessMonitor() {
 reconcileConfiguredGroupFromEnvironment();
 startStorageInventoryWarmup();
 
+// Weekly owner charge: every Thursday 23:00 Asia/Amman (UTC+03:00, no DST since 2022). One run per ISO week.
+const OWNER_WEEKLY_SCHEDULE_DAY = 4; // Thursday (1=Mon)
+const OWNER_WEEKLY_SCHEDULE_HOUR_UTC = 20; // 23:00 Amman
+const OWNER_WEEKLY_CATCHUP_WINDOW_MS = 6 * 60 * 60 * 1000;
+function nextOwnerWeeklyChargeAt(fromMs = Date.now()) {
+  const d = new Date(fromMs);
+  const utcDay = d.getUTCDay() || 7; // 1=Mon..7=Sun
+  const daysAhead = (OWNER_WEEKLY_SCHEDULE_DAY - utcDay + 7) % 7;
+  let target = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + daysAhead, OWNER_WEEKLY_SCHEDULE_HOUR_UTC, 0, 0);
+  if (target <= fromMs) target += 7 * 86400000;
+  return target;
+}
+let ownerWeeklyChargeRunning = false;
+async function runScheduledOwnerWeeklyCharge() {
+  if (ownerWeeklyChargeRunning) return;
+  const nowMs = Date.now();
+  const utcDay = new Date(nowMs).getUTCDay() || 7;
+  if (utcDay !== OWNER_WEEKLY_SCHEDULE_DAY) return;
+  const todayTarget = Date.UTC(new Date(nowMs).getUTCFullYear(), new Date(nowMs).getUTCMonth(), new Date(nowMs).getUTCDate(), OWNER_WEEKLY_SCHEDULE_HOUR_UTC, 0, 0);
+  if (nowMs < todayTarget || nowMs - todayTarget > OWNER_WEEKLY_CATCHUP_WINDOW_MS) return;
+  if (!client || !isReady) return;
+  const week = ownerWeeklyIsoWeek();
+  if (db.prepare("SELECT id FROM wallet_ledger WHERE idempotency_key LIKE ? LIMIT 1").get(`OWNER-WEEKLY-${week}-%`)) return;
+  ownerWeeklyChargeRunning = true;
+  try {
+    const out = await executeOwnerWeeklyCharge("scheduled_thursday_2300_amman");
+    console.log(`[OwnerWeekly] scheduled run status=${out.status} applied=${out.body?.appliedCount} total=${out.body?.totalDeducted}`);
+  } catch (error) {
+    audit("captain.owner_weekly_charge.scheduled_error", "system", week, { week, error: String(error?.message || error).slice(0, 200) });
+    console.error("[OwnerWeekly] scheduled run failed:", error.message);
+  } finally { ownerWeeklyChargeRunning = false; }
+}
+setInterval(() => { void runScheduledOwnerWeeklyCharge(); }, 5 * 60 * 1000);
+setTimeout(() => { void runScheduledOwnerWeeklyCharge(); }, 3 * 60 * 1000);
+app.get("/api/admin/captains/owner-weekly-charge/schedule", requireOwnerAdmin, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ success: true, schedule: "كل خميس 23:00 بتوقيت الأردن", nextRunUtc: new Date(nextOwnerWeeklyChargeAt()).toISOString(), running: ownerWeeklyChargeRunning, financialMutation: false });
+});
 const httpServer = app.listen(PORT, () => {
   console.log(`[HTTP] listening on ${PORT}`);
   // Keep origin connections alive longer than the CDN/proxy idle window so that
