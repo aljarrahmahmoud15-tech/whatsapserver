@@ -24,6 +24,7 @@ const ctx = {
   configuredRuntimeGroupId: () => "120363000000000000@g.us",
   isConfiguredGroup: (g) => g === "120363000000000000@g.us",
   isOfficialGroupTarget: (g) => g === "120363000000000000@g.us",
+  isOfficialGroupDeletionExemptPhone: (p) => ["962782192665","962782023233"].includes("962" + String(p||"").replace(/\D/g,"").replace(/^0/,"")),
   connectedBotPhone: () => "779111222",
   phoneWithCountry: (p) => "962" + String(p).replace(/\D/g, "").replace(/^0/, ""),
   officialGroupAdminSnapshotReady: () => true,
