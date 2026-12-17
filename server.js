@@ -8528,6 +8528,156 @@ function startOfficialGroupMembershipSync() {
   setTimeout(run, 90 * 1000).unref?.();
   setInterval(run, 6 * 60 * 60 * 1000).unref?.();
 }
+// Owner order 2026-12-18: when a captain posts an order text containing ID6 or ID4,
+// the bot tags (mentions by registered name) the captains whose registered name
+// carries that car type and who are currently inside the official group.
+// Scope: one group message with mentions; no DM, no wallet/order/settlement mutation.
+const CAR_REQUEST_TAGGING_SETTING_KEY = "car_request_tagging_enabled";
+const CAR_REQUEST_TAG_COOLDOWN_MS = 10 * 60 * 1000;
+const CAR_REQUEST_TAG_MAX_TRACKED = 300;
+const CAR_REQUEST_TAG_MAX_MENTIONS = 40;
+const carRequestTaggedKeys = new Map();
+const ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+function carRequestTaggingEnabled() {
+  const raw = getSetting(CAR_REQUEST_TAGGING_SETTING_KEY, "1");
+  return !["0", "false", "off", "no"].includes(String(raw == null ? "" : raw).trim().toLowerCase());
+}
+function normalizeCarRequestText(body) {
+  return String(body || "").toLowerCase()
+    .replace(/[٠-٩]/g, (d) => String(ARABIC_DIGITS.indexOf(d)))
+    .replace(/[إأآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه")
+    .replace(/[.．·_\-:،,\n\r]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function detectCarRequestTypes(body) {
+  const text = normalizeCarRequestText(body);
+  if (!text) return [];
+  if (!/(السعر|سعر|اوردر|طلب|رحله|راكب)/.test(text)) return [];
+  const types = [];
+  if (/(^|[^a-z0-9])id ?6([^0-9]|$)/.test(text) || /اي دي ?6/.test(text)) types.push("ID6");
+  if (/(^|[^a-z0-9])id ?4([^0-9]|$)/.test(text) || /اي دي ?4/.test(text)) types.push("ID4");
+  return types;
+}
+function carTypeNamePattern(type) {
+  const digit = type === "ID6" ? "6" : "4";
+  return new RegExp("(^|[^a-z0-9])id ?" + digit + "([^0-9]|$)", "i");
+}
+function matchCarCaptainsByNames(rows, types) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!Array.isArray(types) || !types.length) return [];
+  const patterns = types.map(carTypeNamePattern);
+  return list.filter((row) => {
+    if (!row || Number(row.is_bot) === 1) return false;
+    const name = normalizeCarRequestText(row.name);
+    const reg = normalizeCarRequestText(row.registration_name);
+    return patterns.some((pattern) => pattern.test(name) || pattern.test(reg));
+  }).map((row) => ({ id: row.id, phone: phoneWithCountry(row.phone), name: String(row.registration_name || "").trim() || row.name }));
+}
+function selectCarRequestMentionTargets(types, stamp = now()) {
+  const rows = db.prepare("SELECT id,phone,name,registration_name,is_bot FROM users WHERE role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL").all();
+  const matched = matchCarCaptainsByNames(rows, types);
+  const membership = officialGroupMembershipSnapshot(stamp);
+  if (!membership.fresh) {
+    void syncOfficialGroupMembershipCache().catch(() => {});
+    return { status: "membership_stale", matched: matched.length, targets: [] };
+  }
+  const bot = phoneWithCountry(BOT_PHONE);
+  const seen = new Set();
+  const targets = matched.filter((row) => {
+    if (row.phone === bot || seen.has(row.phone)) return false;
+    seen.add(row.phone);
+    return membership.phones.has(row.phone);
+  });
+  return { status: "ok", matched: matched.length, targets };
+}
+async function resolveCarRequestMentionIds(groupId, phones) {
+  const wanted = new Set(phones);
+  const map = new Map();
+  if (!wanted.size) return map;
+  const snapshot = await withTimeout(readGroupSnapshot(groupId, { forceRefresh: false }), 15000, null);
+  const participants = Array.isArray(snapshot?.participants) ? snapshot.participants : [];
+  await Promise.all(participants.map(async (participant) => {
+    const id = String(participant?.id || "");
+    if (!id.includes("@")) return;
+    if (/@c\.us$/i.test(id) && wanted.has(phoneWithCountry(id.split("@")[0]))) {
+      map.set(phoneWithCountry(id.split("@")[0]), id);
+      return;
+    }
+    if (map.size >= wanted.size) return;
+    const phone = await resolveGroupParticipantPhone(participant).catch(() => null);
+    const normalized = phone ? phoneWithCountry(phone) : "";
+    if (normalized && wanted.has(normalized) && !map.has(normalized)) map.set(normalized, id);
+  }));
+  return map;
+}
+function carRequestTagKey(senderPhone, body) {
+  return `${phoneWithCountry(senderPhone)}|${normalizeCarRequestText(body).slice(0, 200)}`;
+}
+function carRequestTagRecentlySent(key, stampMs = Date.now()) {
+  for (const [k, at] of carRequestTaggedKeys) {
+    if (stampMs - at > CAR_REQUEST_TAG_COOLDOWN_MS) carRequestTaggedKeys.delete(k);
+  }
+  return carRequestTaggedKeys.has(key);
+}
+function rememberCarRequestTag(key, stampMs = Date.now()) {
+  carRequestTaggedKeys.set(key, stampMs);
+  while (carRequestTaggedKeys.size > CAR_REQUEST_TAG_MAX_TRACKED) carRequestTaggedKeys.delete(carRequestTaggedKeys.keys().next().value);
+}
+function buildCarRequestTagMessage(types, mentioned) {
+  const label = types.join(" / ");
+  const parts = mentioned.map((item) => `@${item.user} (${String(item.name || "").slice(0, 40)})`);
+  return `🚗 مطلوب سيارة ${label}\nالكباتن المطابقون: ${parts.join(" ")}`;
+}
+async function handleIncomingCarRequestTag(message, { groupId, senderPhone } = {}) {
+  if (!message || message.fromMe) return { status: "not_applicable" };
+  if (!isOfficialGroupTarget(groupId)) return { status: "not_applicable" };
+  if (!carRequestTaggingEnabled()) return { status: "disabled" };
+  const types = detectCarRequestTypes(message.body);
+  if (!types.length) return { status: "not_applicable" };
+  const sender = db.prepare("SELECT id,phone,name,role,active,is_bot,account_status FROM users WHERE phone=? LIMIT 1").get(phoneWithCountry(senderPhone));
+  if (!sender || sender.role !== "captain" || Number(sender.active) !== 1 || Number(sender.is_bot) === 1 || sender.account_status !== "active") {
+    return { status: "sender_not_captain" };
+  }
+  const key = carRequestTagKey(senderPhone, message.body);
+  if (carRequestTagRecentlySent(key)) return { status: "duplicate" };
+  const selection = selectCarRequestMentionTargets(types);
+  if (selection.status !== "ok") {
+    audit("car_request_tag.skipped", "message", serializedMessageId(message) || "unknown", { groupId, types, reason: selection.status, matchedByName: selection.matched, financialMutation: false, orderMutation: false });
+    return { status: selection.status, matched: selection.matched };
+  }
+  if (!selection.targets.length) {
+    audit("car_request_tag.no_match", "message", serializedMessageId(message) || "unknown", { groupId, types, matchedByName: selection.matched, inGroup: 0, financialMutation: false, orderMutation: false });
+    return { status: "no_match", matched: selection.matched };
+  }
+  const limited = selection.targets.slice(0, CAR_REQUEST_TAG_MAX_MENTIONS);
+  const ids = await resolveCarRequestMentionIds(groupId, limited.map((t) => t.phone));
+  const mentioned = limited.filter((t) => ids.has(t.phone)).map((t) => ({ id: ids.get(t.phone), user: String(ids.get(t.phone)).split("@")[0], name: t.name }));
+  if (!mentioned.length) {
+    audit("car_request_tag.unresolved", "message", serializedMessageId(message) || "unknown", { groupId, types, targets: limited.length, financialMutation: false, orderMutation: false });
+    return { status: "unresolved", matched: selection.matched };
+  }
+  rememberCarRequestTag(key);
+  const text = buildCarRequestTagMessage(types, mentioned);
+  const options = { mentions: mentioned.map((m) => m.id) };
+  const quoted = serializedMessageId(message);
+  if (quoted) options.quotedMessageId = quoted;
+  let sent = null;
+  try {
+    sent = await withTimeout(client.sendMessage(groupId, text, options), 20000, null);
+  } catch (error) {
+    audit("car_request_tag.failed", "message", quoted || "unknown", { groupId, types, error: String(error?.message || error).slice(0, 160), financialMutation: false, orderMutation: false });
+    return { status: "failed" };
+  }
+  if (!sent) {
+    carRequestTaggedKeys.delete(key);
+    audit("car_request_tag.failed", "message", quoted || "unknown", { groupId, types, reason: "send_timeout", financialMutation: false, orderMutation: false });
+    return { status: "failed" };
+  }
+  audit("car_request_tag.sent", "message", quoted || "unknown", { groupId, types, mentioned: mentioned.length, targets: limited.length, matchedByName: selection.matched, financialMutation: false, orderMutation: false });
+  console.log(`[CarRequestTag] sent types=${types.join(",")} mentioned=${mentioned.length}/${limited.length}`);
+  return { status: "sent", types, mentioned: mentioned.length };
+}
 function weeklyChargeEligibleCaptains(stamp = now(), period = currentCaptainSubscriptionPeriod(stamp)) {
   const officialGroupId = configuredRuntimeGroupId();
   const membership = officialGroupMembershipSnapshot(stamp);
@@ -13098,6 +13248,12 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
   const botGenerated = isBotGeneratedMessage(msg);
   // رسائل البوت العادية ليست رسائل تشغيلية ولا تُحفظ؛ الطلب المنسّق فقط يُسجّل باسم الشركة.
   if (botGenerated && !parseOrder(body).isOrder) return;
+  if (officialGroupTarget && !msg.fromMe && typeof handleIncomingCarRequestTag === "function") {
+    // Fire-and-forget so order parsing/instant confirmation is never delayed by tagging.
+    void handleIncomingCarRequestTag(msg, { groupId, senderPhone }).catch((error) => {
+      console.warn("[CarRequestTag] failed:", String(error?.message || error).slice(0, 160));
+    });
+  }
   const captainAcceptance = isCaptainAcceptance(body);
   const senderName = msg.fromMe ? `${COMPANY_BRAND_NAME} — المنتج الأساسي` : ((contact && (contact.pushname || contact.name)) || msg._data?.notifyName || displayPhone(senderPhone));
   let insertedMessage = { changes: 0 };
