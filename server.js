@@ -13254,6 +13254,12 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
       console.warn("[CarRequestTag] failed:", String(error?.message || error).slice(0, 160));
     });
   }
+  if (officialGroupTarget && !msg.fromMe && typeof handleIncomingCarryRequestTag === "function") {
+    // Fire-and-forget so order parsing/instant confirmation is never delayed by tagging.
+    void handleIncomingCarryRequestTag(msg, { groupId, senderPhone }).catch((error) => {
+      console.warn("[CarryRequestTag] failed:", String(error?.message || error).slice(0, 160));
+    });
+  }
   const captainAcceptance = isCaptainAcceptance(body);
   const senderName = msg.fromMe ? `${COMPANY_BRAND_NAME} — المنتج الأساسي` : ((contact && (contact.pushname || contact.name)) || msg._data?.notifyName || displayPhone(senderPhone));
   let insertedMessage = { changes: 0 };
@@ -17939,6 +17945,125 @@ function buildCaptainSevenDayActivityIndex({ groupId, cutoff }) {
   for (const row of auditRows) addCaptainActivity(activityById, row.actor_user_id, `audit:${String(row.action || "activity").slice(0, 80)}`, row.created_at);
   return { activityById, counts: { messages: messageRows.length, receipts: receiptRows.length, reactions: reactionRows.length, unresolved: unresolvedRows.length, acceptances: acceptanceRows.length, orders: orderRows.length, audit: auditRows.length } };
 }
+// Owner order 2026-12-18: an order whose text starts with «حمل <amount>» tags (in the
+// official group only) the last 50 captains who wrote/reacted/acted in the official group
+// within the last 7 days, newest first. One group message, quotes the order, no DM, no money/order mutation.
+const CARRY_REQUEST_TAGGING_SETTING_KEY = "carry_request_tagging_enabled";
+const CARRY_REQUEST_TAG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const CARRY_REQUEST_TAG_LIMIT = 50;
+const CARRY_REQUEST_TAG_COOLDOWN_MS = 10 * 60 * 1000;
+const carryRequestTaggedKeys = new Map();
+function carryRequestTaggingEnabled() {
+  const raw = getSetting(CARRY_REQUEST_TAGGING_SETTING_KEY, "1");
+  return !["0", "false", "off", "no"].includes(String(raw == null ? "" : raw).trim().toLowerCase());
+}
+function detectCarryRequestAmount(body) {
+  const text = String(body || "").toLowerCase()
+    .replace(/[٠-٩]/g, (d) => String(ARABIC_DIGITS.indexOf(d)))
+    .replace(/[إأآ]/g, "ا")
+    .replace(/\s+/g, " ")
+    .replace(/^[#*•\-–\s]+/, "")
+    .trim();
+  const match = text.match(/^حمل ([0-9]+(?:[.,][0-9]+)?)(?:[^0-9]|$)/);
+  if (!match) return null;
+  const amount = match[1].replace(",", ".");
+  return amount ? { amount } : null;
+}
+function selectCarryRequestMentionTargets(stamp = now(), stampMs = Date.now()) {
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId) return { status: "group_not_configured", targets: [], matched: 0 };
+  const cutoff = new Date(stampMs - CARRY_REQUEST_TAG_WINDOW_MS).toISOString();
+  const { activityById } = buildCaptainSevenDayActivityIndex({ groupId, cutoff });
+  const membership = officialGroupMembershipSnapshot(stamp);
+  if (!membership.fresh) {
+    void syncOfficialGroupMembershipCache().catch(() => {});
+    return { status: "membership_stale", targets: [], matched: 0 };
+  }
+  const bot = phoneWithCountry(BOT_PHONE);
+  const rows = db.prepare("SELECT id,phone,name,registration_name FROM users WHERE role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL").all();
+  const candidates = [];
+  for (const row of rows) {
+    const activity = activityById.get(Number(row.id));
+    if (!activity || !activity.lastActivityAt) continue;
+    const phone = phoneWithCountry(row.phone);
+    if (phone === bot || !membership.phones.has(phone)) continue;
+    candidates.push({ phone, name: String(row.registration_name || "").trim() || row.name, at: Date.parse(activity.lastActivityAt) || 0 });
+  }
+  candidates.sort((a, b) => b.at - a.at);
+  const seen = new Set();
+  const targets = candidates.filter((row) => (seen.has(row.phone) ? false : (seen.add(row.phone), true))).slice(0, CARRY_REQUEST_TAG_LIMIT);
+  return { status: "ok", matched: candidates.length, targets };
+}
+function carryRequestTagKey(senderPhone, body) {
+  return `carry|${phoneWithCountry(senderPhone)}|${normalizeCarRequestText(body).slice(0, 200)}`;
+}
+function carryRequestTagRecentlySent(key, stampMs = Date.now()) {
+  for (const [k, at] of carryRequestTaggedKeys) {
+    if (stampMs - at > CARRY_REQUEST_TAG_COOLDOWN_MS) carryRequestTaggedKeys.delete(k);
+  }
+  return carryRequestTaggedKeys.has(key);
+}
+function rememberCarryRequestTag(key, stampMs = Date.now()) {
+  carryRequestTaggedKeys.set(key, stampMs);
+  while (carryRequestTaggedKeys.size > CAR_REQUEST_TAG_MAX_TRACKED) carryRequestTaggedKeys.delete(carryRequestTaggedKeys.keys().next().value);
+}
+function buildCarryRequestTagMessage(amount, mentioned) {
+  const parts = mentioned.map((item) => `@${item.user} (${String(item.name || "").slice(0, 40)})`);
+  return `🚚 حمل ${amount} دينار\nالكباتن النشطون: ${parts.join(" ")}`;
+}
+async function handleIncomingCarryRequestTag(message, { groupId, senderPhone } = {}) {
+  if (!message || message.fromMe) return { status: "not_applicable" };
+  if (!isOfficialGroupTarget(groupId)) return { status: "not_applicable" };
+  if (!carryRequestTaggingEnabled()) return { status: "disabled" };
+  const detected = detectCarryRequestAmount(message.body);
+  if (!detected) return { status: "not_applicable" };
+  const sender = db.prepare("SELECT id,phone,name,role,active,is_bot,account_status FROM users WHERE phone=? LIMIT 1").get(phoneWithCountry(senderPhone));
+  if (!sender || sender.role !== "captain" || Number(sender.active) !== 1 || Number(sender.is_bot) === 1 || sender.account_status !== "active") {
+    return { status: "sender_not_captain" };
+  }
+  const key = carryRequestTagKey(senderPhone, message.body);
+  if (carryRequestTagRecentlySent(key)) return { status: "duplicate" };
+  const selection = selectCarryRequestMentionTargets();
+  if (selection.status !== "ok") {
+    audit("carry_request_tag.skipped", "message", serializedMessageId(message) || "unknown", { groupId, amount: detected.amount, reason: selection.status, financialMutation: false, orderMutation: false });
+    return { status: selection.status };
+  }
+  if (!selection.targets.length) {
+    audit("carry_request_tag.no_match", "message", serializedMessageId(message) || "unknown", { groupId, amount: detected.amount, financialMutation: false, orderMutation: false });
+    return { status: "no_match" };
+  }
+  const ids = await resolveCarRequestMentionIds(groupId, selection.targets.map((t) => t.phone));
+  const mentioned = selection.targets.filter((t) => ids.has(t.phone)).map((t) => ({ id: ids.get(t.phone), user: String(ids.get(t.phone)).split("@")[0], name: t.name }));
+  if (!mentioned.length) {
+    audit("carry_request_tag.unresolved", "message", serializedMessageId(message) || "unknown", { groupId, amount: detected.amount, targets: selection.targets.length, financialMutation: false, orderMutation: false });
+    return { status: "unresolved" };
+  }
+  rememberCarryRequestTag(key);
+  const text = buildCarryRequestTagMessage(detected.amount, mentioned);
+  const options = { mentions: mentioned.map((m) => m.id) };
+  const quoted = serializedMessageId(message);
+  if (quoted) options.quotedMessageId = quoted;
+  let sent = null;
+  try {
+    sent = await withTimeout(client.sendMessage(groupId, text, options), 20000, null);
+  } catch (error) {
+    audit("carry_request_tag.failed", "message", quoted || "unknown", { groupId, error: String(error?.message || error).slice(0, 160), financialMutation: false, orderMutation: false });
+    return { status: "failed" };
+  }
+  if (!sent) {
+    carryRequestTaggedKeys.delete(key);
+    audit("carry_request_tag.failed", "message", quoted || "unknown", { groupId, reason: "send_timeout", financialMutation: false, orderMutation: false });
+    return { status: "failed" };
+  }
+  audit("carry_request_tag.sent", "message", quoted || "unknown", { groupId, amount: detected.amount, mentioned: mentioned.length, candidates: selection.matched, financialMutation: false, orderMutation: false });
+  console.log(`[CarryRequestTag] sent amount=${detected.amount} mentioned=${mentioned.length}/${selection.targets.length}`);
+  return { status: "sent", amount: detected.amount, mentioned: mentioned.length };
+}
+app.get("/api/admin/captains/carry-tag-preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const selection = selectCarryRequestMentionTargets();
+  return res.json({ success: true, readOnly: true, mutation: "none", enabled: carryRequestTaggingEnabled(), windowDays: 7, limit: CARRY_REQUEST_TAG_LIMIT, status: selection.status, candidates: selection.matched, count: selection.targets.length, names: selection.targets.map((t, index) => ({ index: index + 1, name: t.name, last4: t.phone.slice(-4), lastActivityAt: new Date(t.at).toISOString() })) });
+});
 app.get("/api/admin/captains/inactivity-preview", requireAdmin, adminReadLimiter, async (req, res) => {
   const days = Number(req.query.days || 7);
   if (days !== 7) return res.status(400).json({ error: "Only the protected seven-day preview is supported" });
