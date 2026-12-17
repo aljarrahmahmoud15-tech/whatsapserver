@@ -25821,6 +25821,47 @@ app.get("/api/admin/bot/revoke-status", requireOwnerAdmin, (req, res) => {
 // Final cut for a retired bot number: delete every archived session directory that belongs to it
 // so no stored credential can ever reconnect. Only WhatsApp session folders are removed; users,
 // wallets, ledger rows and orders are never touched here.
+function listSessionProfilesForPhone(phone) {
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (!fs.existsSync(AUTH_PATH) || !digits) return [];
+  const found = [];
+  const scan = (root, prefix) => {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.includes(digits) === false) continue;
+      const fullPath = path.join(root, entry.name);
+      let size = 0; try { size = fs.statSync(fullPath).size; } catch (_) {}
+      found.push({ name: `${prefix}${entry.name}`, fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs });
+    }
+  };
+  scan(AUTH_PATH, "");
+  const archiveRoot = path.join(AUTH_PATH, ".archived-sessions");
+  if (fs.existsSync(archiveRoot)) scan(archiveRoot, ".archived-sessions/");
+  return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+app.get("/api/admin/bot/old-session-profiles", requireOwnerAdmin, (req, res) => {
+  const phone = phoneWithCountry(String(req.query.phone || "").trim());
+  if (!isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ success: true, readOnly: true, phone, activeClientId: WHATSAPP_CLIENT_ID, profiles: listSessionProfilesForPhone(phone).map((p) => ({ name: p.name, modifiedAt: new Date(p.mtimeMs).toISOString() })) });
+});
+app.post("/api/admin/bot/purge-old-session-profiles", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  if (req.body?.confirm !== true) return res.status(400).json({ error: "تأكيد المالك مطلوب", mutation: "none" });
+  const phone = phoneWithCountry(String(req.body?.phone || "").trim());
+  if (!isValidJordanPhone(phone)) return res.status(400).json({ error: "رقم هاتف أردني صحيح مطلوب" });
+  if (phoneWithCountry(BOT_PHONE_INTL || BOT_PHONE) === phone) return res.status(409).json({ error: "لا يمكن حذف جلسة رقم البوت الحالي", mutation: "none" });
+  const digits = phone.replace(/\D/g, "");
+  if (String(WHATSAPP_CLIENT_ID).includes(digits)) return res.status(409).json({ error: "هذا الرقم مرتبط بالجلسة الحالية", mutation: "none" });
+  const removed = [], failed = [];
+  for (const entry of listSessionProfilesForPhone(phone)) {
+    try { fs.rmSync(entry.fullPath, { recursive: true, force: true }); removed.push(entry.name); }
+    catch (error) { failed.push({ name: entry.name, error: String(error?.message || error).slice(0, 120) }); }
+  }
+  const remaining = listSessionProfilesForPhone(phone).map((p) => p.name);
+  const result = { success: remaining.length === 0, phone, removed, failed, remaining, financialMutation: false, walletMutation: false, orderMutation: false };
+  audit("bot.purge_old_session_profiles", "user", null, result);
+  console.log(`[WhatsApp] old session profiles purged: removed=${removed.length} remaining=${remaining.length}`);
+  return res.json(result);
+});
 app.post("/api/admin/bot/purge-archived-sessions", requireOwnerAdmin, async (req, res) => {
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 2)) return res.status(429).json({ error: "Too many purge actions; try again later" });
   if (req.body?.confirm !== true) return res.status(400).json({ error: "Owner confirmation is required", code: "BOT_PURGE_CONFIRMATION_REQUIRED", mutation: "none" });
