@@ -24,6 +24,7 @@ const ctx = {
   configuredRuntimeGroupId: () => "120363000000000000@g.us",
   isConfiguredGroup: (g) => g === "120363000000000000@g.us",
   isOfficialGroupTarget: (g) => g === "120363000000000000@g.us",
+  connectedBotPhone: () => "779111222",
   phoneWithCountry: (p) => "962" + String(p).replace(/\D/g, "").replace(/^0/, ""),
   officialGroupAdminSnapshotReady: () => true,
   officialGroupAdminPhones: new Set(["962779000001"]),
@@ -68,5 +69,10 @@ const run = (msg, phone = "779000001") => ctx.handleIncomingAdminMentionAllDelet
   const r6 = await run(m("@الكل"));
   assert.strictEqual(r6.status, "skipped", "toggle off disables");
   settings.admin_mention_all_deletion_enabled = "true";
-  console.log("test_admin_mention_all_deletion: 12/12 pass");
+  // 8 bot number excluded (its own @الكل is never deleted)
+  const r7 = await run(m("@الكل", { id: "BOT1", fromMe: true }), "779111222");
+  assert.strictEqual(r7.status, "skipped", "fromMe bot message excluded");
+  const r8 = await run(m("@الكل", { id: "BOT2" }), "779111222");
+  assert.strictEqual(r8.status, "skipped", "bot number as sender excluded");
+  console.log("test_admin_mention_all_deletion: 14/14 pass");
 })();

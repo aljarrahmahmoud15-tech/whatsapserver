@@ -6891,8 +6891,10 @@ async function handleIncomingAdminMentionAllDeletionPolicy(message, { groupId, s
   if (!message || !groupId || !adminMentionAllDeletionEnabled()) return { status: "skipped", reason: "disabled" };
   if (!isOfficialGroupTarget(groupId)) return { status: "skipped", reason: "not_official_group" };
   if (!isMentionEveryoneMessage(message)) return { status: "not_mention_all" };
+  if (message.fromMe === true) return { status: "skipped", reason: "bot_number_excluded" };
   const normalizedPhone = phoneWithCountry(senderPhone);
   if (!normalizedPhone) return { status: "skipped", reason: "missing_sender" };
+  if (normalizedPhone === phoneWithCountry(connectedBotPhone())) return { status: "skipped", reason: "bot_number_excluded" };
   if (!officialGroupAdminSnapshotReady()) {
     const refreshedSnapshot = await withTimeout(readGroupSnapshot(groupId), 4000, null).catch(() => null);
     if (refreshedSnapshot) updateOfficialGroupAdminSnapshot(groupId, refreshedSnapshot);
@@ -13044,7 +13046,7 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
     }
     return;
   }
-  if (officialGroupTarget && policy.moderation !== false && isMentionEveryoneMessage(msg)) {
+  if (officialGroupTarget && !msg.fromMe && policy.moderation !== false && isMentionEveryoneMessage(msg)) {
     const mentionAllResult = await handleIncomingAdminMentionAllDeletionPolicy(msg, { groupId, senderPhone }).catch((error) => {
       audit("admin_mention_all_deletion.handler_failed", "message", serializedMessageId(msg) || "unknown", { groupId, error: String(error?.message || error).slice(0, 180), financialMutation: false, orderMutation: false });
       return { status: "failed" };
