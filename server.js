@@ -255,6 +255,10 @@ const WHATSAPP_SESSION_ARCHIVE_CONFIRMATION = "ARCHIVE_WHATSAPP_SESSION_AND_RECO
 const LOW_BALANCE_ACCEPTANCE_DELETE_PERMIT = Symbol("low_balance_acceptance_delete_permit");
 const GENERAL_UNAPPROVED_MESSAGE_DELETE_PERMIT = Symbol("general_unapproved_message_delete_permit");
 const VOICE_MESSAGE_DELETE_PERMIT = Symbol("voice_message_delete_permit");
+// Owner order 2026-12-17: any admin/moderator who tags @الكل in the official group gets that message
+// deleted for everyone immediately, silently (no private message, no group notice).
+const ADMIN_MENTION_ALL_DELETE_PERMIT = Symbol("admin_mention_all_delete_permit");
+const ADMIN_MENTION_ALL_DELETION_SETTING_KEY = "admin_mention_all_deletion_enabled";
 const CAPTAIN_ORDER_VISIBILITY_CUTOFF_SETTING = "captain_order_visibility_cutoff_at_v1";
 const CAPTAIN_PENDING_QUEUE_START_SETTING = "captain_pending_queue_start_v1";
 const CAPTAIN_PENDING_ARCHIVE_SCOPE = "captain-pending-archive";
@@ -6870,6 +6874,47 @@ function officialGroupSnapshotReady() {
 function isOfficialGroupAdminPhone(phone) {
   return officialGroupAdminSnapshotReady() && officialGroupAdminPhones.has(phoneWithCountry(phone));
 }
+function adminMentionAllDeletionEnabled() {
+  const value = getSetting(ADMIN_MENTION_ALL_DELETION_SETTING_KEY, "true");
+  return !(value === false || value === "false" || value === "0" || value === 0);
+}
+function isMentionEveryoneMessage(message) {
+  if (!message) return false;
+  const body = String(message.body || "");
+  const rawLists = [message.mentionedIds, message._data?.mentionedJidList];
+  const targets = rawLists.flatMap((list) => (Array.isArray(list) ? list : [])).map((id) => String(id?.id || id || "").trim().toLowerCase());
+  const taggedAll = targets.some((id) => id === "all" || id === "0" || id === "status@broadcast");
+  const textAll = /(?:^|\s)@\s?(?:الكل|كل|all)(?=$|[\s.!،,:؛])/i.test(body);
+  return taggedAll || textAll;
+}
+async function handleIncomingAdminMentionAllDeletionPolicy(message, { groupId, senderPhone }) {
+  if (!message || !groupId || !adminMentionAllDeletionEnabled()) return { status: "skipped", reason: "disabled" };
+  if (!isOfficialGroupTarget(groupId)) return { status: "skipped", reason: "not_official_group" };
+  if (!isMentionEveryoneMessage(message)) return { status: "not_mention_all" };
+  const normalizedPhone = phoneWithCountry(senderPhone);
+  if (!normalizedPhone) return { status: "skipped", reason: "missing_sender" };
+  if (!officialGroupAdminSnapshotReady()) {
+    const refreshedSnapshot = await withTimeout(readGroupSnapshot(groupId), 4000, null).catch(() => null);
+    if (refreshedSnapshot) updateOfficialGroupAdminSnapshot(groupId, refreshedSnapshot);
+  }
+  if (!officialGroupAdminPhones.has(normalizedPhone)) {
+    audit("admin_mention_all_deletion.skipped_not_admin", "message", serializedMessageId(message) || "unknown", { groupId, financialMutation: false, orderMutation: false });
+    return { status: "skipped", reason: "not_admin" };
+  }
+  const messageId = serializedMessageId(message);
+  if (!messageId) return { status: "skipped", reason: "missing_message_id" };
+  const deletion = await deleteWhatsAppMessageForEveryone(messageId, {
+    message,
+    messageIdCandidates: messageIdCandidates(message),
+    reason: "admin_mention_all",
+    groupId,
+    policyAction: "admin_mention_all",
+    [ADMIN_MENTION_ALL_DELETE_PERMIT]: true,
+  });
+  audit("admin_mention_all_deletion.attempted", "message", messageId, { groupId, senderAdmin: true, deleted: Boolean(deletion?.ok), deletionResult: deletion || null, financialMutation: false, orderMutation: false });
+  console.log(`[WhatsApp][MessageDelete] admin_mention_all message=${orderTraceKey(messageId)} deleted=${Boolean(deletion?.ok)}`);
+  return { status: deletion?.ok ? "deleted" : "failed", deletion };
+}
 function incomingMessageMediaClassification(message) {
   const rawType = String(message?.type || "").trim().toLowerCase();
   const mimeType = String(
@@ -12998,6 +13043,13 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
       await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null, senderPhone, captainName: groupCaptain.name || null, ticketCode: cardRequest?.ticketCode || null });
     }
     return;
+  }
+  if (officialGroupTarget && policy.moderation !== false && isMentionEveryoneMessage(msg)) {
+    const mentionAllResult = await handleIncomingAdminMentionAllDeletionPolicy(msg, { groupId, senderPhone }).catch((error) => {
+      audit("admin_mention_all_deletion.handler_failed", "message", serializedMessageId(msg) || "unknown", { groupId, error: String(error?.message || error).slice(0, 180), financialMutation: false, orderMutation: false });
+      return { status: "failed" };
+    });
+    if (mentionAllResult?.status === "deleted" || mentionAllResult?.status === "failed") return;
   }
   if (!policy.processOrders) {
     console.log(`[GroupEvent] passive group message observed: group=${groupId} name=${policy.name}`);
@@ -22190,6 +22242,16 @@ function generalUnapprovedMessageDeletePermitValid(context, groupId) {
 // only for the configured official group, only for the audio reason, and only while the owner's
 // voice policy is effective (enabled and not emergency-stopped). Protected senders stay excluded by
 // the caller, which is the identity guard and is not weakened here.
+function adminMentionAllDeletePermitValid(context, groupId) {
+  const configuredGroupId = String(configuredRuntimeGroupId() || "").trim();
+  return context?.[ADMIN_MENTION_ALL_DELETE_PERMIT] === true
+    && context?.policyAction === "admin_mention_all"
+    && context?.reason === "admin_mention_all"
+    && Boolean(configuredGroupId)
+    && String(groupId || "").trim() === configuredGroupId
+    && isConfiguredGroup(configuredGroupId)
+    && adminMentionAllDeletionEnabled();
+}
 function voiceMessageDeletePermitValid(context, groupId) {
   const configuredGroupId = String(configuredRuntimeGroupId() || "").trim();
   return context?.[VOICE_MESSAGE_DELETE_PERMIT] === true
@@ -22212,7 +22274,8 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
   const deletionKey = orderTraceKey(messageId);
   const permitted = lowBalanceAcceptanceDeletePermitValid(context, deletionContext.groupId)
     || generalUnapprovedMessageDeletePermitValid(context, deletionContext.groupId)
-    || voiceMessageDeletePermitValid(context, deletionContext.groupId);
+    || voiceMessageDeletePermitValid(context, deletionContext.groupId)
+    || adminMentionAllDeletePermitValid(context, deletionContext.groupId);
   if (!permitted) {
     const blocked = { ok: false, requested: false, revoked: false, paused: true, reason: "owner_policy_low_balance_acceptance_only" };
     audit("whatsapp.message_deletion.blocked_by_low_balance_only_policy", "message", deletionKey, {
