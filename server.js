@@ -19625,6 +19625,61 @@ app.post("/api/admin/captain-withdrawal-requests/:id/decision", requireOwnerAdmi
 app.post("/api/admin/users/:id/direct-credit", requireBotWalletOwner, handleAdminDirectWalletCredit);
 app.post("/api/admin/captains/:id/direct-credit", requireBotWalletOwner, handleAdminDirectWalletCredit);
 app.post("/api/admin/captains/:id/direct-debit", requireOwnerAdmin, adminMutationLimiter, handleAdminDirectWalletDebit);
+const BULK_OWNER_DEDUCT_CONFIRMATION = "BULK_DEDUCT_GT10_1JOD_2026-12-17_A";
+const BULK_OWNER_DEDUCT_AMOUNT_CENTS = 100;
+const BULK_OWNER_DEDUCT_MIN_EXCLUSIVE_CENTS = 1000;
+function bulkOwnerDeductTargets() {
+  return db.prepare("SELECT id,phone,name,wallet_cents FROM users WHERE role='captain' AND is_bot=0 AND account_status='active' AND active=1 AND archived_at IS NULL AND wallet_cents>? ORDER BY id").all(BULK_OWNER_DEDUCT_MIN_EXCLUSIVE_CENTS);
+}
+function bulkOwnerDeductKey(batchId, userId) { return `OWNER-BULK-DEBIT-${batchId}-${userId}`.slice(0, 100); }
+app.get("/api/admin/captains/bulk-owner-deduction/preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
+  const rows = bulkOwnerDeductTargets();
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ success: true, readOnly: true, rule: "رصيد > 10.00 د.أ، نشط، غير بوت، غير مدموج، غير مؤرشف", amount: money(BULK_OWNER_DEDUCT_AMOUNT_CENTS), count: rows.length, totalCents: rows.length * BULK_OWNER_DEDUCT_AMOUNT_CENTS,
+    captains: rows.map((r) => ({ id: r.id, name: r.name, last4: String(r.phone || "").slice(-4), before: money(r.wallet_cents), after: money(Number(r.wallet_cents) - BULK_OWNER_DEDUCT_AMOUNT_CENTS) })) });
+});
+app.post("/api/admin/captains/bulk-owner-deduction/apply", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  if (String(req.body?.confirmation || "").trim() !== BULK_OWNER_DEDUCT_CONFIRMATION) return res.status(400).json({ error: "تأكيد المالك مطلوب", financialMutation: false });
+  const batchId = String(req.body?.batchId || "").trim();
+  if (!/^[a-z0-9-]{8,40}$/.test(batchId)) return res.status(400).json({ error: "معرف الدفعة غير صالح", financialMutation: false });
+  let backupPath = null;
+  try {
+    const dir = path.join(DATA_DIR, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    backupPath = path.join(dir, `bulk-owner-deduction-${batchId}-${Date.now()}.sqlite`);
+    db.exec(`VACUUM INTO '${backupPath.replace(/'/g, "''")}'`);
+  } catch (error) {
+    return res.status(500).json({ error: `تعذر إنشاء نسخة احتياطية قبل الخصم: ${error.message}`, financialMutation: false });
+  }
+  audit("captain.bulk_owner_deduction.started", "system", batchId, { batchId, backup: path.basename(backupPath), amountCents: BULK_OWNER_DEDUCT_AMOUNT_CENTS, rule: "wallet_cents>1000", actor: "owner" });
+  const applied = [], skipped = [];
+  for (const target of bulkOwnerDeductTargets()) {
+    try {
+      const key = bulkOwnerDeductKey(batchId, target.id);
+      if (db.prepare("SELECT id FROM wallet_ledger WHERE idempotency_key=? LIMIT 1").get(key)) { skipped.push({ id: target.id, reason: "already_applied" }); continue; }
+      const outcome = db.transaction(() => {
+        const current = db.prepare("SELECT id,phone,name,wallet_cents FROM users WHERE id=? AND role='captain' AND is_bot=0 AND account_status='active' AND active=1 AND archived_at IS NULL").get(target.id);
+        if (!current || Number(current.wallet_cents) <= BULK_OWNER_DEDUCT_MIN_EXCLUSIVE_CENTS) return { state: "skipped", reason: "not_eligible_at_apply" };
+        const before = Number(current.wallet_cents);
+        const after = before - BULK_OWNER_DEDUCT_AMOUNT_CENTS;
+        const stamp = now();
+        const reference = `OWNER-BULK-DEBIT-${batchId}-${current.id}`;
+        const updated = db.prepare("UPDATE users SET wallet_cents=?,updated_at=? WHERE id=? AND wallet_cents=?").run(after, stamp, current.id, before);
+        if (!updated.changes) throw new Error("wallet_changed_concurrently");
+        const ledger = db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)")
+          .run(current.id, "admin_debit", -BULK_OWNER_DEDUCT_AMOUNT_CENTS, after, reference, "خصم يدوي جماعي 1.00 د.أ (رصيد > 10.00) بقرار المالك", stamp, JSON.stringify({ batchId, rule: "wallet_cents>1000", amountCents: BULK_OWNER_DEDUCT_AMOUNT_CENTS, balanceBeforeCents: before, actor: "owner", source: "owner_bulk_deduction", delivery: "none" }), key);
+        audit("captain.wallet.bulk_owner_deducted", "user", current.id, { batchId, phone: current.phone, amountCents: BULK_OWNER_DEDUCT_AMOUNT_CENTS, balanceBeforeCents: before, balanceAfterCents: after, reference, ledgerId: ledger.lastInsertRowid, actor: "owner", notifications: "none" });
+        return { state: "applied", ledgerId: ledger.lastInsertRowid, beforeCents: before, afterCents: after };
+      })();
+      if (outcome.state === "applied") applied.push({ id: target.id, name: target.name, last4: String(target.phone || "").slice(-4), before: money(outcome.beforeCents), after: money(outcome.afterCents), ledgerId: outcome.ledgerId });
+      else skipped.push({ id: target.id, reason: outcome.reason });
+    } catch (error) {
+      skipped.push({ id: target.id, reason: error.message });
+    }
+  }
+  audit("captain.bulk_owner_deduction.completed", "system", batchId, { batchId, appliedCount: applied.length, skippedCount: skipped.length, totalCents: applied.length * BULK_OWNER_DEDUCT_AMOUNT_CENTS, notifications: "none", actor: "owner" });
+  return res.status(201).json({ success: true, batchId, appliedCount: applied.length, skippedCount: skipped.length, totalDeducted: money(applied.length * BULK_OWNER_DEDUCT_AMOUNT_CENTS), applied, skipped, backup: path.basename(backupPath), notifications: "none", financialMutation: applied.length > 0, walletMutation: applied.length > 0, orderMutation: false });
+});
 app.post("/api/admin/captains/:id/wallet-adjustment", requireOwnerAdmin, handleAdminWalletAdjustment);
 app.post("/api/admin/users/:id/wallet-adjustment", requireOwnerAdmin, handleAdminWalletAdjustment);
 app.get("/api/admin/wallet/:phone", requireBotWalletOwner, (req, res) => {
