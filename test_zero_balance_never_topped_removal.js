@@ -1,0 +1,30 @@
+// Isolated test of the decision rule (in-memory sqlite); never starts the server.
+const assert = require("assert");
+const Database = require("better-sqlite3");
+const db = new Database(":memory:");
+db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,phone TEXT,role TEXT,is_bot INTEGER,account_status TEXT,wallet_cents INTEGER);
+CREATE TABLE wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,type TEXT,amount_cents INTEGER);`);
+const u = db.prepare("INSERT INTO users VALUES(?,?,?,?,?,?)");
+u.run(1,"9627700000001","captain",0,"active",0); u.run(2,"9627700000002","captain",0,"active",0);
+u.run(3,"9627700000003","captain",0,"active",-80); u.run(4,"9627700000004","captain",0,"active",0);
+u.run(5,"9627700000005","captain",0,"active",0); u.run(6,"9627700000006","captain",1,"active",0);
+db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents) VALUES(2,'topup',500)").run();
+db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents) VALUES(4,'admin_debit',-100)").run();
+db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents) VALUES(5,'order_payout',300)").run();
+const T=["topup","admin_credit","manual_owner_credit","topup_card_redeem","topup_cards_redeemed","credit"];
+function decide(id, protectedPhones=[]) { const c=db.prepare("SELECT * FROM users WHERE id=?").get(id);
+ if(!c||c.role!=="captain"||c.is_bot===1||c.account_status==="merged")return"not_captain";
+ if(protectedPhones.includes(c.phone))return"protected";
+ if(c.wallet_cents>0)return"has_balance";
+ if(db.prepare(`SELECT 1 FROM wallet_ledger WHERE user_id=? AND amount_cents>0 AND type IN (${T.map(()=>"?").join(",")}) LIMIT 1`).get(id,...T))return"topped_up_before";
+ return"remove"; }
+assert.strictEqual(decide(1),"remove","zero balance, never topped up");
+assert.strictEqual(decide(2),"topped_up_before","has a topup before");
+assert.strictEqual(decide(3),"remove","negative balance (debit only) -> removed");
+assert.strictEqual(decide(4),"remove","debit-only ledger is not a topup");
+assert.strictEqual(decide(5),"remove","order payout credit is not a topup");
+assert.strictEqual(decide(6),"not_captain","bot never removed");
+assert.strictEqual(decide(1,["9627700000001"]),"protected","owner/admin protected");
+db.prepare("UPDATE users SET wallet_cents=500 WHERE id=1").run();
+assert.strictEqual(decide(1),"has_balance","balance >0 never removed");
+console.log("test_zero_balance_never_topped_removal: 8/8 pass");

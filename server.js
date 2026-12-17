@@ -3150,10 +3150,41 @@ function rejectInsufficientBalanceAcceptance({ candidate, messageId, captain, ba
   return rejectAcceptanceForBalance(db, { groupId, candidateId: Number(candidate?.id), captainId: Number(captain?.id), messageId,
     balanceCents, requiredCents, minimumBalanceCents, acceptanceMode, stamp: now(), idsEqual: sourceMessageIdsEqual });
 }
+// Owner order 2026-12-17: a captain with zero/negative balance who was never topped up and sends «تم»
+// on any order is removed from the official group immediately. No wallet, ledger, order or settlement change; no messages.
+const ZERO_BALANCE_NEVER_TOPPED_REMOVAL_SETTING_KEY = "zero_balance_never_topped_acceptance_removal_enabled";
+const TOPUP_LEDGER_TYPES = ["topup", "admin_credit", "manual_owner_credit", "topup_card_redeem", "topup_cards_redeemed", "credit"];
+function zeroBalanceNeverToppedRemovalEnabled() {
+  const raw = getSetting(ZERO_BALANCE_NEVER_TOPPED_REMOVAL_SETTING_KEY, null);
+  if (raw === null) return true;
+  return ["1", "true", "on", "yes"].includes(String(raw).trim().toLowerCase());
+}
+async function maybeRemoveZeroBalanceNeverToppedCaptain({ groupId, captainId, balanceCents }) {
+  if (!zeroBalanceNeverToppedRemovalEnabled()) return { status: "disabled" };
+  const id = Number(captainId);
+  if (!Number.isInteger(id) || id < 1) return { status: "no_captain" };
+  const group = String(groupId || "").trim();
+  if (!group || group !== configuredRuntimeGroupId() || !isConfiguredGroup(group)) return { status: "group_not_allowed" };
+  const captain = db.prepare("SELECT id,phone,name,wallet_cents,role,is_bot,account_status FROM users WHERE id=?").get(id);
+  if (!captain || captain.role !== "captain" || Number(captain.is_bot) === 1 || captain.account_status === "merged") return { status: "not_captain" };
+  const phone = phoneWithCountry(captain.phone);
+  if (!phone || isProtectedOwnerIdentity(phone) || isOfficialGroupAdminPhone(phone)) return { status: "protected" };
+  if (Number(captain.wallet_cents) > 0 || Number(balanceCents) > 0) return { status: "has_balance" };
+  const toppedUp = db.prepare(`SELECT 1 FROM wallet_ledger WHERE user_id=? AND amount_cents>0 AND type IN (${TOPUP_LEDGER_TYPES.map(() => "?").join(",")}) LIMIT 1`).get(id, ...TOPUP_LEDGER_TYPES);
+  if (toppedUp) return { status: "topped_up_before" };
+  if (!client || !isReady) return { status: "whatsapp_not_ready" };
+  const result = await suspendMemberForDebt(group, phone, 0, null, { allowZeroBalanceNeverTopped: true });
+  audit("captain.removed_zero_balance_never_topped_acceptance", "user", id, { groupId: group, phone, walletCents: Number(captain.wallet_cents), status: result.status, financialMutation: false, walletMutation: false, orderMutation: false, settlement: false, notifications: "none" });
+  return result;
+}
 async function deleteAcceptanceMessagesForInsufficientBalance({ groupId, messageId, message, providedMessageIdCandidates, reason, candidateId, captainId, candidateSourceMessageId, balanceCents, requiredCents }) {
   const targetGroupId = String(groupId || "").trim();
   const candidateKey = Number(candidateId || 0);
   const captainKey = Number(captainId || 0);
+  let zeroBalanceRemoval = null;
+  try { zeroBalanceRemoval = await maybeRemoveZeroBalanceNeverToppedCaptain({ groupId: targetGroupId, captainId: captainKey, balanceCents }); }
+  catch (error) { audit("captain.removed_zero_balance_never_topped_acceptance.failed", "user", captainKey || null, { groupId: targetGroupId, error: String(error?.message || error).slice(0, 180), financialMutation: false }); }
+  if (zeroBalanceRemoval && zeroBalanceRemoval.status === "removed") console.log(`[ZeroBalance] removed captain ${captainKey} from official group after «تم» without balance`);
   if (!insufficientBalanceAcceptanceDeletionEnabled()) {
     const deletionResult = { ok: false, requested: false, revoked: false, paused: true, deletedCount: 0, reason: "insufficient_balance_acceptance_deletion_paused" };
     audit("order.acceptance.message_deletion_paused_insufficient_balance", "message", String(messageId || ""), {
@@ -6263,15 +6294,13 @@ async function cacheOfficialGroupChatFromMessage(msg) {
   return chat;
 }
 
-async function suspendMemberForDebt(groupId, phone, balanceCents, removalContext = null) {
-  return { status: "captain_removal_blocked_for_insufficient_balance", financialMutation: false, groupMutation: false, policy: "no_debt_no_removal" };
+async function suspendMemberForDebt(groupId, phone, balanceCents, removalContext = null, options = {}) {
+  const allowZeroBalanceNeverTopped = options?.allowZeroBalanceNeverTopped === true;
+  if (!allowZeroBalanceNeverTopped) return { status: "captain_removal_blocked_for_insufficient_balance", financialMutation: false, groupMutation: false, policy: "no_debt_no_removal" };
   const normalized = phoneWithCountry(phone);
   const officialGroupId = String(groupId || "").trim();
-  if (!isValidJordanPhone(normalized) || Number(balanceCents) > 0) return { status: "not_required" };
+  if (!isValidJordanPhone(normalized)) return { status: "not_required" };
   if (!officialGroupId || !officialGroupId.endsWith("@g.us") || !isConfiguredGroup(officialGroupId)) return { status: "group_not_configured" };
-  const stamp = now();
-  db.prepare("UPDATE users SET active=0,account_status='suspended',updated_at=? WHERE phone=?").run(stamp, normalized);
-  audit("member.suspended_for_negative_balance", "user", normalized, { groupId: officialGroupId, balanceCents, debtLimitCents: CAPTAIN_MIN_BALANCE_CENTS, policy: "remove_any_negative_balance" });
   if (!client || !isReady) return { status: "account_suspended_whatsapp_unavailable" };
   const context = removalContext || await readGroupRemovalContext(officialGroupId);
   const chat = context?.chat || await withTimeout(client.getChatById(officialGroupId), 20000, null);
