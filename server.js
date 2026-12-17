@@ -19632,6 +19632,85 @@ function bulkOwnerDeductTargets() {
   return db.prepare("SELECT id,phone,name,wallet_cents FROM users WHERE role='captain' AND is_bot=0 AND account_status='active' AND active=1 AND archived_at IS NULL AND wallet_cents>? ORDER BY id").all(BULK_OWNER_DEDUCT_MIN_EXCLUSIVE_CENTS);
 }
 function bulkOwnerDeductKey(batchId, userId) { return `OWNER-BULK-DEBIT-${batchId}-${userId}`.slice(0, 100); }
+const OWNER_WEEKLY_CHARGE_CONFIRMATION = "OWNER_WEEKLY_1JOD_IN_OFFICIAL_GROUP_2026-12-17_A";
+const OWNER_WEEKLY_CHARGE_CENTS = 100;
+function ownerWeeklyIsoWeek(stamp = now()) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Amman", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(stamp));
+  const y = Number(parts.find((p) => p.type === "year").value), m = Number(parts.find((p) => p.type === "month").value), d = Number(parts.find((p) => p.type === "day").value);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const day = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - day);
+  const isoYear = dt.getUTCFullYear();
+  const week = Math.ceil((((dt - Date.UTC(isoYear, 0, 1)) / 86400000) + 1) / 7);
+  return `${isoYear}W${String(week).padStart(2, "0")}`;
+}
+async function ownerWeeklyChargeCandidates() {
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId || !isConfiguredGroup(groupId)) return { error: { status: 409, message: "لا يوجد قروب رسمي مضبوط" } };
+  if (!client || !isReady) return { error: { status: 503, message: "WhatsApp غير جاهز" } };
+  const chat = await readGroupSnapshot(groupId) || await resolveGroupChat(groupId);
+  if (!chat || !chat.isGroup) return { error: { status: 404, message: "القروب الرسمي غير متاح" } };
+  const normalize = (value) => phoneWithCountry(String(value || "").replace(/@c\.us$/, "").split(":")[0]);
+  const memberPhones = new Set((chat.participants || []).map(groupParticipantPhone).map(normalize).filter(Boolean));
+  const week = ownerWeeklyIsoWeek();
+  const rows = db.prepare("SELECT id,phone,name,registration_name,wallet_cents FROM users WHERE role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL ORDER BY id").all();
+  const eligible = [], excluded = [];
+  for (const user of rows) {
+    const phone = normalize(user.phone);
+    const base = { id: user.id, name: user.registration_name || user.name, last4: String(user.phone || "").slice(-4), before: money(user.wallet_cents), beforeCents: Number(user.wallet_cents) };
+    if (!memberPhones.has(phone)) { excluded.push({ ...base, reason: "not_in_group" }); continue; }
+    if (isProtectedOwnerIdentity(phone)) { excluded.push({ ...base, reason: "protected_owner" }); continue; }
+    if (db.prepare("SELECT id FROM wallet_ledger WHERE idempotency_key=? LIMIT 1").get(`OWNER-WEEKLY-${week}-${user.id}`)) { excluded.push({ ...base, reason: "already_charged_this_week" }); continue; }
+    if (Number(user.wallet_cents) < OWNER_WEEKLY_CHARGE_CENTS) { excluded.push({ ...base, reason: "balance_below_1" }); continue; }
+    eligible.push({ ...base, after: money(Number(user.wallet_cents) - OWNER_WEEKLY_CHARGE_CENTS) });
+  }
+  return { groupId, groupName: chat.name || null, memberCount: memberPhones.size, activeCaptainCount: rows.length, week, eligible, excluded };
+}
+app.get("/api/admin/captains/owner-weekly-charge/preview", requireOwnerAdmin, adminReadLimiter, async (req, res) => {
+  try {
+    const r = await ownerWeeklyChargeCandidates();
+    if (r.error) return res.status(r.error.status).json({ error: r.error.message });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, readOnly: true, groupName: r.groupName, memberCount: r.memberCount, activeCaptainCount: r.activeCaptainCount, week: r.week, amount: "1.00", count: r.eligible.length, totalCents: r.eligible.length * OWNER_WEEKLY_CHARGE_CENTS, eligible: r.eligible, excluded: r.excluded,
+      excludedSummary: r.excluded.reduce((acc, x) => (acc[x.reason] = (acc[x.reason] || 0) + 1, acc), {}) });
+  } catch (error) { return res.status(500).json({ error: error.message }); }
+});
+app.post("/api/admin/captains/owner-weekly-charge/apply", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  if (String(req.body?.confirmation || "").trim() !== OWNER_WEEKLY_CHARGE_CONFIRMATION) return res.status(400).json({ error: "تأكيد المالك مطلوب", financialMutation: false });
+  let r;
+  try { r = await ownerWeeklyChargeCandidates(); } catch (error) { return res.status(500).json({ error: error.message }); }
+  if (r.error) return res.status(r.error.status).json({ error: r.error.message, financialMutation: false });
+  let backupPath = null;
+  try {
+    const dir = path.join(DATA_DIR, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    backupPath = path.join(dir, `owner-weekly-charge-${r.week}-${Date.now()}.sqlite`);
+    db.exec(`VACUUM INTO '${backupPath.replace(/'/g, "''")}'`);
+  } catch (error) { return res.status(500).json({ error: `تعذر النسخة الاحتياطية: ${error.message}`, financialMutation: false }); }
+  audit("captain.owner_weekly_charge.started", "system", r.week, { week: r.week, backup: path.basename(backupPath), candidates: r.eligible.length, amountCents: OWNER_WEEKLY_CHARGE_CENTS, actor: "owner" });
+  const applied = [], skipped = [];
+  for (const c of r.eligible) {
+    try {
+      const key = `OWNER-WEEKLY-${r.week}-${c.id}`;
+      const outcome = db.transaction(() => {
+        if (db.prepare("SELECT id FROM wallet_ledger WHERE idempotency_key=? LIMIT 1").get(key)) return { state: "already" };
+        const current = db.prepare("SELECT id,phone,name,wallet_cents FROM users WHERE id=? AND role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL").get(c.id);
+        if (!current || Number(current.wallet_cents) < OWNER_WEEKLY_CHARGE_CENTS) return { state: "not_eligible" };
+        const before = Number(current.wallet_cents), after = before - OWNER_WEEKLY_CHARGE_CENTS, stamp = now();
+        const updated = db.prepare("UPDATE users SET wallet_cents=?,updated_at=? WHERE id=? AND wallet_cents=?").run(after, stamp, current.id, before);
+        if (!updated.changes) throw new Error("wallet_changed_concurrently");
+        const ledger = db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)")
+          .run(current.id, "subscription_fee", -OWNER_WEEKLY_CHARGE_CENTS, after, key, `خصم اشتراك أسبوعي 1.00 د.أ - ${r.week}`, stamp, JSON.stringify({ week: r.week, amountCents: OWNER_WEEKLY_CHARGE_CENTS, balanceBeforeCents: before, actor: "owner", source: "owner_weekly_charge", delivery: "none" }), key);
+        audit("captain.wallet.owner_weekly_charged", "user", current.id, { week: r.week, phone: current.phone, amountCents: OWNER_WEEKLY_CHARGE_CENTS, balanceBeforeCents: before, balanceAfterCents: after, ledgerId: ledger.lastInsertRowid, actor: "owner", notifications: "none" });
+        return { state: "applied", beforeCents: before, afterCents: after };
+      })();
+      if (outcome.state === "applied") applied.push({ id: c.id, name: c.name, last4: c.last4, before: money(outcome.beforeCents), after: money(outcome.afterCents) });
+      else skipped.push({ id: c.id, reason: outcome.state });
+    } catch (error) { skipped.push({ id: c.id, reason: error.message }); }
+  }
+  audit("captain.owner_weekly_charge.completed", "system", r.week, { week: r.week, appliedCount: applied.length, skippedCount: skipped.length, totalCents: applied.length * OWNER_WEEKLY_CHARGE_CENTS, actor: "owner", notifications: "none" });
+  return res.status(201).json({ success: true, week: r.week, appliedCount: applied.length, skippedCount: skipped.length, totalDeducted: money(applied.length * OWNER_WEEKLY_CHARGE_CENTS), applied, skipped, backup: path.basename(backupPath), notifications: "none", financialMutation: applied.length > 0, walletMutation: applied.length > 0, orderMutation: false });
+});
 app.get("/api/admin/captains/bulk-owner-deduction/preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   const rows = bulkOwnerDeductTargets();
   res.setHeader("Cache-Control", "no-store");
