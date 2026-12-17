@@ -26745,6 +26745,8 @@ async function runScheduledOwnerWeeklyCharge() {
   if (db.prepare("SELECT id FROM wallet_ledger WHERE idempotency_key LIKE ? LIMIT 1").get(`OWNER-WEEKLY-${week}-%`)) return;
   ownerWeeklyChargeRunning = true;
   try {
+    const membership = await syncOfficialGroupMembershipCache().catch((error) => ({ status: "sync_failed", error: String(error?.message || error).slice(0, 120) }));
+    audit("captain.owner_weekly_charge.membership_refresh", "system", week, { week, membershipStatus: membership?.status || null, actor: "scheduler" });
     const out = await executeOwnerWeeklyCharge("scheduled_thursday_2300_amman");
     console.log(`[OwnerWeekly] scheduled run status=${out.status} applied=${out.body?.appliedCount} total=${out.body?.totalDeducted}`);
   } catch (error) {
