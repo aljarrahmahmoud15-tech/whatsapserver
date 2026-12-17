@@ -6874,6 +6874,19 @@ function officialGroupSnapshotReady() {
 function isOfficialGroupAdminPhone(phone) {
   return officialGroupAdminSnapshotReady() && officialGroupAdminPhones.has(phoneWithCountry(phone));
 }
+// Owner order 2026-12-17: the phones below are exempt from every automatic deletion in the official
+// group (general, voice, admin @الكل). Stored in settings so the owner can change them without code.
+const OFFICIAL_GROUP_DELETION_EXEMPT_PHONES_SETTING_KEY = "official_group_deletion_exempt_phones";
+const DEFAULT_OFFICIAL_GROUP_DELETION_EXEMPT_PHONES = ["962782192665", "962782023233"];
+function officialGroupDeletionExemptPhones() {
+  const raw = getSetting(OFFICIAL_GROUP_DELETION_EXEMPT_PHONES_SETTING_KEY, null);
+  const list = Array.isArray(raw) ? raw : (typeof raw === "string" && raw.trim() ? raw.split(",") : DEFAULT_OFFICIAL_GROUP_DELETION_EXEMPT_PHONES);
+  return new Set(list.map((p) => phoneWithCountry(String(p || "").trim())).filter(Boolean));
+}
+function isOfficialGroupDeletionExemptPhone(phone) {
+  const normalized = phoneWithCountry(phone);
+  return Boolean(normalized) && officialGroupDeletionExemptPhones().has(normalized);
+}
 function adminMentionAllDeletionEnabled() {
   const value = getSetting(ADMIN_MENTION_ALL_DELETION_SETTING_KEY, "true");
   return !(value === false || value === "false" || value === "0" || value === 0);
@@ -6895,6 +6908,7 @@ async function handleIncomingAdminMentionAllDeletionPolicy(message, { groupId, s
   const normalizedPhone = phoneWithCountry(senderPhone);
   if (!normalizedPhone) return { status: "skipped", reason: "missing_sender" };
   if (normalizedPhone === phoneWithCountry(connectedBotPhone())) return { status: "skipped", reason: "bot_number_excluded" };
+  if (isOfficialGroupDeletionExemptPhone(normalizedPhone)) return { status: "skipped", reason: "exempt_sender" };
   if (!officialGroupAdminSnapshotReady()) {
     const refreshedSnapshot = await withTimeout(readGroupSnapshot(groupId), 4000, null).catch(() => null);
     if (refreshedSnapshot) updateOfficialGroupAdminSnapshot(groupId, refreshedSnapshot);
@@ -7063,7 +7077,7 @@ async function handleIncomingVoiceMessagePolicy(message, { groupId, senderPhone 
     return { status: "paused", reason: "owner_emergency_stop" };
   }
   const normalizedPhone = phoneWithCountry(senderPhone);
-  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {
+  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)) {
     audit("voice_message_deletion.skipped_protected_sender", "message", serializedMessageId(message) || "unknown", { groupId, protectedSender: true, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "protected_sender" };
   }
@@ -7187,7 +7201,7 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
     return { status: "paused", reason: "owner_emergency_stop" };
   }
   const normalizedPhone = phoneWithCountry(senderPhone);
-  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {
+  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)) {
     audit("general_message_deletion.skipped_protected_sender", "message", serializedMessageId(message) || "unknown", { groupId, protectedSender: true, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "protected_sender" };
   }
