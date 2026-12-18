@@ -3159,6 +3159,10 @@ function rejectInsufficientBalanceAcceptance({ candidate, messageId, captain, ba
 const ZERO_BALANCE_NEVER_TOPPED_REMOVAL_SETTING_KEY = "zero_balance_never_topped_acceptance_removal_enabled";
 const TOPUP_LEDGER_TYPES = ["topup", "admin_credit", "manual_owner_credit", "topup_card_redeem", "topup_cards_redeemed", "credit"];
 function zeroBalanceNeverToppedRemovalEnabled() {
+  // Owner 2026-12-18: automatic removal of captains is disabled via env override; manual buttons stay.
+  const envOverride = String(process.env.ZERO_BALANCE_NEVER_TOPPED_REMOVAL_ENABLED || "").trim().toLowerCase();
+  if (["0", "false", "off", "no", "disabled"].includes(envOverride)) return false;
+  if (["1", "true", "on", "yes", "enabled"].includes(envOverride)) return true;
   const raw = getSetting(ZERO_BALANCE_NEVER_TOPPED_REMOVAL_SETTING_KEY, null);
   if (raw === null) return true;
   return ["1", "true", "on", "yes"].includes(String(raw).trim().toLowerCase());
