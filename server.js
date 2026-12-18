@@ -15393,6 +15393,26 @@ function createCaptainAccessRequest(phone, { captainUserId = null, source = "pho
   void notifyOperations({ event: "captain.access_request.pending", title: "طلب دخول كابتن بانتظار موافقة المالك", lines: [`الهاتف: ****${normalized.slice(-4)}`, captainUserId ? "حساب كابتن مسجل" : "رقم غير مسجل بعد", "لم يُرسل رمز ولم تُنشأ جلسة. يجب اعتماد الطلب من زر المالك."], ownersOnly: true });
   return { id: Number(result.lastInsertRowid), token, status: "pending", expiresAt, reused: false };
 }
+function createAutoApprovedCaptainAccessRequest(phone, captainUserId) {
+  const normalized = phoneWithCountry(phone);
+  const token = crypto.randomBytes(32).toString("base64url");
+  const stamp = now();
+  const expiresAt = new Date(Date.now() + CAPTAIN_ACCESS_REQUEST_TTL_MS).toISOString();
+  const result = db.prepare("INSERT INTO captain_access_requests(request_token_hash,request_token_last8,phone,captain_user_id,status,source,created_at,updated_at,approved_at,expires_at,decision_note) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+    .run(inviteTokenHash(token), token.slice(-8), normalized, Number(captainUserId), "approved", "auto_official_group_member", stamp, stamp, stamp, expiresAt, "موافقة تلقائية: عضو نشط في القروب الرسمي");
+  audit("captain.access_request.auto_approved", "captain_access_request", result.lastInsertRowid, { phoneLast4: normalized.slice(-4), captainUserId: Number(captainUserId), source: "auto_official_group_member", status: "approved", financialMutation: false, walletMutation: false, orderMutation: false });
+  return { id: Number(result.lastInsertRowid) };
+}
+async function tryAutoApproveOfficialGroupCaptainLogin(user) {
+  if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) return { status: "owner_approval_required" };
+  if (!user.active || user.account_status !== "active") return { status: "owner_approval_required" };
+  const membership = await getCaptainOfficialGroupMembership(user.phone);
+  if (membership.status === "unavailable") return { status: "unavailable" };
+  if (membership.status !== "member") return { status: "owner_approval_required" };
+  const created = createAutoApprovedCaptainAccessRequest(user.phone, user.id);
+  void notifyOperations({ event: "captain.access_request.auto_approved", title: "دخول كابتن تلقائي (عضو في القروب الرسمي)", lines: [`الكابتن: ${user.name || "—"}`, `الهاتف: ****${String(user.phone).slice(-4)}`, "لا يلزم أي إجراء من المالك."], ownersOnly: true });
+  return { status: "approved", id: created.id };
+}
 function getCaptainAccessRequestByToken(token) {
   const value = String(token || "").trim();
   if (value.length < 32 || value.length > 160) return null;
@@ -15902,6 +15922,12 @@ app.post("/api/captain/login", async (req, res) => {
   const user = findCaptainByPhone(phone) || findCaptainByPhone(rawPhone);
   const accessRequestToken = String(req.body?.accessRequestToken || "").trim();
   if (!accessRequestToken) {
+    const autoApproval = await tryAutoApproveOfficialGroupCaptainLogin(user);
+    if (autoApproval.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
+    if (autoApproval.status === "approved" && user) {
+      if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "محاولات دخول كثيرة؛ حاول بعد قليل" });
+      return completeCaptainPhoneLogin(user, res, autoApproval.id);
+    }
     const created = createCaptainAccessRequest(phone, { captainUserId: user?.id || null, source: "phone_login" });
     return res.status(202).json({ success: true, status: "pending_owner_approval", code: "captain_owner_approval_pending", accessRequestToken: created.token, requestId: created.id, expiresAt: created.expiresAt, message: "تم إرسال طلب الدخول إلى لوحة المالك. لن يُرسل رمز ولن تُنشأ جلسة قبل الموافقة." });
   }

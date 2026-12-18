@@ -148,8 +148,31 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
     await handler(req, res);
     return res;
   }
-  // Owner-approval gate: the captain asks for access, the owner approves in the dashboard, then the captain retries with the token.
+  // Direct login for active registered captains who are members of the official group; others need owner approval.
+  async function directLogin(phone, client) {
+    memberPresent = true;
+    api.invalidateCaptainGroupMembershipCache();
+    return invoke({ phone }, client);
+  }
+  const first = await directLogin(localPhone, 'fixture-direct');
+  assert.equal(first.statusCode, 200, 'an official-group member logs in directly without owner approval');
+  assert.equal(first.body.authMethod, 'phone_only');
+  assert.ok(first.sessionToken, 'direct login issues the captain session');
+  const autoRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE source='auto_official_group_member' ORDER BY id DESC LIMIT 1").get();
+  assert.deepEqual(autoRow, { status: 'consumed', source: 'auto_official_group_member' }, 'the automatic approval is recorded and consumed once');
+  memberPresent = false; api.invalidateCaptainGroupMembershipCache();
+  const nonMemberDirect = await invoke({ phone: localPhone }, 'fixture-direct-nonmember');
+  assert.equal(nonMemberDirect.statusCode, 202, 'a confirmed non-member still waits for owner approval');
+  assert.equal(nonMemberDirect.sessionToken, null);
+  snapshotAvailable = false; api.invalidateCaptainGroupMembershipCache();
+  const unavailableDirect = await invoke({ phone: localPhone }, 'fixture-direct-unavailable');
+  assert.equal(unavailableDirect.statusCode, 503, 'uncertain membership fails closed and creates no approval');
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='auto_official_group_member'").get().c, 1);
+  snapshotAvailable = true;
+  // Owner-approval fallback: the captain asks for access, the owner approves in the dashboard, then the captain retries with the token.
   async function requestAccess(phone, client) {
+    memberPresent = false;
+    api.invalidateCaptainGroupMembershipCache();
     const pending = await invoke({ phone }, client);
     assert.equal(pending.statusCode, 202, 'login without an owner approval only creates a pending request');
     assert.equal(pending.body.code, 'captain_owner_approval_pending');
@@ -200,9 +223,9 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
   assert.equal(unapproved.statusCode, 403, 'non-active account status remains blocked');
   db.prepare("UPDATE users SET account_status='active' WHERE id=1").run();
 
-  snapshotAvailable = false;
-  api.invalidateCaptainGroupMembershipCache();
-  const unavailable = await invoke({ phone: localPhone, accessRequestToken: await requestAccess(localPhone, 'fixture-membership-unavailable') }, 'fixture-membership-unavailable');
+  const unavailableToken = await requestAccess(localPhone, 'fixture-membership-unavailable');
+  snapshotAvailable = false; api.invalidateCaptainGroupMembershipCache();
+  const unavailable = await invoke({ phone: localPhone, accessRequestToken: unavailableToken }, 'fixture-membership-unavailable');
   assert.equal(unavailable.statusCode, 503, 'membership uncertainty fails closed');
   assert.equal(unavailable.body.code, 'captain_group_verification_unavailable');
   assert.equal(unavailable.sessionToken, null);
@@ -218,6 +241,7 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
   memberPresent = true;
   api.invalidateCaptainGroupMembershipCache();
   const successToken = await requestAccess(localPhone, 'fixture-successful-login');
+  memberPresent = true; api.invalidateCaptainGroupMembershipCache();
   const login = await invoke({ phone: localPhone, accessRequestToken: successToken }, 'fixture-successful-login');
   assert.equal(login.statusCode, 200);
   assert.equal(login.body.success, true);
@@ -247,10 +271,13 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
 
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const token = await requestAccess(localPhone, 'fixture-group-limit');
+    memberPresent = true; api.invalidateCaptainGroupMembershipCache();
     const response = await invoke({ phone: localPhone, accessRequestToken: token }, 'fixture-group-limit');
     assert.equal(response.statusCode, 200, `official-group access attempt ${attempt} remains within its existing limit`);
   }
-  const groupRateLimited = await invoke({ phone: localPhone, accessRequestToken: await requestAccess(localPhone, 'fixture-group-limit') }, 'fixture-group-limit');
+  const groupLimitToken = await requestAccess(localPhone, 'fixture-group-limit');
+  memberPresent = true; api.invalidateCaptainGroupMembershipCache();
+  const groupRateLimited = await invoke({ phone: localPhone, accessRequestToken: groupLimitToken }, 'fixture-group-limit');
   assert.equal(groupRateLimited.statusCode, 429, 'the existing group-access rate limit still blocks the next login attempt');
 
   assert.equal(db.prepare('SELECT wallet_cents FROM users WHERE id=1').get().wallet_cents, 12500, 'no wallet mutation occurs during login');
