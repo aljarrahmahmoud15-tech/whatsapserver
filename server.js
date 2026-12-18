@@ -360,15 +360,15 @@ const QR_RATE_LIMIT_MAX = Number(process.env.QR_RATE_LIMIT_MAX || 3000);
 // How long an admin-issued QR access link stays valid. The page it opens refreshes
 // the code every 30s, so a longer validity means the operator can open the page once
 // and scan a live code at their own pace instead of racing a short window.
-// The previous hard cap of 180s expired before a scan could realistically complete.
+// Owner request 2026-12-18: the 10-minute window was too short; default is now 60 minutes.
 const QR_ACCESS_MIN_DURATION_SECONDS = Math.max(30, Number(process.env.QR_ACCESS_MIN_DURATION_SECONDS || 60));
 const QR_ACCESS_MAX_DURATION_SECONDS = Math.max(
   QR_ACCESS_MIN_DURATION_SECONDS,
-  Number(process.env.QR_ACCESS_MAX_DURATION_SECONDS || 600),
+  Number(process.env.QR_ACCESS_MAX_DURATION_SECONDS || 3600),
 );
 const QR_ACCESS_DEFAULT_DURATION_SECONDS = Math.min(
   QR_ACCESS_MAX_DURATION_SECONDS,
-  Math.max(QR_ACCESS_MIN_DURATION_SECONDS, Number(process.env.QR_ACCESS_DEFAULT_DURATION_SECONDS || 600)),
+  Math.max(QR_ACCESS_MIN_DURATION_SECONDS, Number(process.env.QR_ACCESS_DEFAULT_DURATION_SECONDS || 3600)),
 );
 const WHATSAPP_INIT_TIMEOUT_MS = Number(process.env.WHATSAPP_INIT_TIMEOUT_MS || 300000);
 const WHATSAPP_PROTOCOL_TIMEOUT_MS = Math.max(120000, Math.min(600000, Number(process.env.WHATSAPP_PROTOCOL_TIMEOUT_MS || 300000)));
