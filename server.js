@@ -6893,6 +6893,25 @@ function isOfficialGroupDeletionExemptPhone(phone) {
   const normalized = phoneWithCountry(phone);
   return Boolean(normalized) && officialGroupDeletionExemptPhones().has(normalized);
 }
+// Owner order 2026-12-19: messages sent to the official group by these phones are never deleted
+// (admin @الكل, voice, unapproved general messages, owner-quoted acceptance deletion).
+const OFFICIAL_GROUP_MESSAGE_SENDER_PROTECTED_PHONES_SETTING_KEY = "official_group_message_sender_protected_phones";
+const DEFAULT_OFFICIAL_GROUP_MESSAGE_SENDER_PROTECTED_PHONES = ["962776532858"];
+function officialGroupMessageSenderProtectedPhones() {
+  const raw = getSetting(OFFICIAL_GROUP_MESSAGE_SENDER_PROTECTED_PHONES_SETTING_KEY, null);
+  const list = Array.isArray(raw) ? raw : (typeof raw === "string" && raw.trim() ? raw.split(",") : DEFAULT_OFFICIAL_GROUP_MESSAGE_SENDER_PROTECTED_PHONES);
+  return new Set(list.map((p) => phoneWithCountry(String(p || "").trim())).filter(Boolean));
+}
+function isOfficialGroupMessageSenderProtected(phone) {
+  const normalized = phoneWithCountry(phone);
+  return Boolean(normalized) && officialGroupMessageSenderProtectedPhones().has(normalized);
+}
+function messageSenderPhoneForProtection(message) {
+  if (!message || message.fromMe === true) return "";
+  const raw = message.author || message._data?.author || message.from || "";
+  const key = String(raw?.id || raw || "").split("@")[0].split(":")[0];
+  return phoneWithCountry(key);
+}
 function adminMentionAllDeletionEnabled() {
   const value = getSetting(ADMIN_MENTION_ALL_DELETION_SETTING_KEY, "true");
   return !(value === false || value === "false" || value === "0" || value === 0);
@@ -6915,6 +6934,10 @@ async function handleIncomingAdminMentionAllDeletionPolicy(message, { groupId, s
   if (!normalizedPhone) return { status: "skipped", reason: "missing_sender" };
   if (normalizedPhone === phoneWithCountry(connectedBotPhone())) return { status: "skipped", reason: "bot_number_excluded" };
   if (isOfficialGroupDeletionExemptPhone(normalizedPhone)) return { status: "skipped", reason: "exempt_sender" };
+  if (isOfficialGroupMessageSenderProtected(normalizedPhone)) {
+    audit("admin_mention_all_deletion.skipped_protected_message_sender", "message", serializedMessageId(message) || "unknown", { groupId, phone: normalizedPhone, protectedMessageSender: true, financialMutation: false, orderMutation: false });
+    return { status: "skipped", reason: "exempt_sender" };
+  }
   if (!officialGroupAdminSnapshotReady()) {
     const refreshedSnapshot = await withTimeout(readGroupSnapshot(groupId), 4000, null).catch(() => null);
     if (refreshedSnapshot) updateOfficialGroupAdminSnapshot(groupId, refreshedSnapshot);
@@ -7088,7 +7111,7 @@ async function handleIncomingVoiceMessagePolicy(message, { groupId, senderPhone 
     return { status: "paused", reason: "owner_emergency_stop" };
   }
   const normalizedPhone = phoneWithCountry(senderPhone);
-  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)) {
+  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone) || isOfficialGroupMessageSenderProtected(normalizedPhone)) {
     audit("voice_message_deletion.skipped_protected_sender", "message", serializedMessageId(message) || "unknown", { groupId, protectedSender: true, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "protected_sender" };
   }
@@ -7212,7 +7235,7 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
     return { status: "paused", reason: "owner_emergency_stop" };
   }
   const normalizedPhone = phoneWithCountry(senderPhone);
-  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)) {
+  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone) || isOfficialGroupMessageSenderProtected(normalizedPhone)) {
     audit("general_message_deletion.skipped_protected_sender", "message", serializedMessageId(message) || "unknown", { groupId, protectedSender: true, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "protected_sender" };
   }
@@ -13319,7 +13342,7 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
   if (body === "هذه" && !msg.fromMe && isGroupSetupOwner(senderPhone)) {
     const quotedBody = String(quotedForRecovery?.body || quotedForRecovery?.text || "").trim();
     const quotedMessageId = serializedMessageId(quotedForRecovery);
-    if (quotedMessageId && !quotedForRecovery?.fromMe && isCaptainAcceptance(quotedBody)) {
+    if (quotedMessageId && !quotedForRecovery?.fromMe && isCaptainAcceptance(quotedBody) && !isOfficialGroupMessageSenderProtected(messageSenderPhoneForProtection(quotedForRecovery))) {
       const deletion = await deleteWhatsAppMessageForEveryone(quotedMessageId, {
         message: quotedForRecovery,
         messageIdCandidates: messageIdCandidates(quotedForRecovery),
@@ -22652,6 +22675,12 @@ async function deleteWhatsAppMessageForEveryone(messageId, context = {}) {
     balanceCents: Number.isFinite(context.balanceCents) ? context.balanceCents : null,
     requiredCents: Number.isFinite(context.requiredCents) ? context.requiredCents : null,
   };
+  // Owner order 2026-12-19: never delete a message that the protected sender posted in the official group.
+  if (context.message && (!deletionContext.groupId || deletionContext.groupId === configuredRuntimeGroupId())
+      && isOfficialGroupMessageSenderProtected(messageSenderPhoneForProtection(context.message))) {
+    audit("message.deletion.blocked_protected_sender", "message", String(messageId || ""), { groupId: deletionContext.groupId, reason: deletionContext.reason, protectedMessageSender: true, deleted: false, financialMutation: false });
+    return { ok: false, revoked: false, deleted: false, reason: "protected_message_sender", protectedSender: true };
+  }
   const deletionKey = orderTraceKey(messageId);
   const permitted = lowBalanceAcceptanceDeletePermitValid(context, deletionContext.groupId)
     || generalUnapprovedMessageDeletePermitValid(context, deletionContext.groupId)
