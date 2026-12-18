@@ -6921,6 +6921,11 @@ async function handleIncomingAdminMentionAllDeletionPolicy(message, { groupId, s
     audit("admin_mention_all_deletion.skipped_not_admin", "message", serializedMessageId(message) || "unknown", { groupId, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "not_admin" };
   }
+  // Owner order 2026-12-18: never delete any message from a group admin/moderator in the official group.
+  if (officialGroupAdminPhones.has(normalizedPhone)) {
+    audit("admin_mention_all_deletion.skipped_exempt_group_admin", "message", serializedMessageId(message) || "unknown", { groupId, financialMutation: false, orderMutation: false });
+    return { status: "skipped", reason: "exempt_group_admin" };
+  }
   const messageId = serializedMessageId(message);
   if (!messageId) return { status: "skipped", reason: "missing_message_id" };
   const deletion = await deleteWhatsAppMessageForEveryone(messageId, {

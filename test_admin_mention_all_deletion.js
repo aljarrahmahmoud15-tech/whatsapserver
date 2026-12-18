@@ -48,9 +48,10 @@ const run = (msg, phone = "779000001") => ctx.handleIncomingAdminMentionAllDelet
   assert.strictEqual(ctx.isMentionEveryoneMessage(m("", { mentionedIds: ["all"] })), true, "mentionedIds all detected");
   assert.strictEqual(ctx.isMentionEveryoneMessage(m("الطلب 123 السعر 5")), false, "normal order not flagged");
   assert.strictEqual(ctx.isMentionEveryoneMessage(m("شكراً @أحمد")), false, "single mention not flagged");
-  // 2 admin + @الكل -> deleted, permit valid
+  // 2 owner order 2026-12-18: any group admin @الكل is now exempt (never deleted)
   const r1 = await run(m("@الكل تنبيه"));
-  assert.strictEqual(r1.status, "deleted", "admin @الكل deleted");
+  assert.strictEqual(r1.status, "skipped", "admin @الكل exempt");
+  assert.strictEqual(r1.reason, "exempt_group_admin", "admin @الكل exempt reason");
   assert.strictEqual(ctx.adminMentionAllDeletePermitValid({ [ADMIN_MENTION_ALL_DELETE_PERMIT]: true, policyAction: "admin_mention_all", reason: "admin_mention_all" }, G), true, "permit valid for official group");
   assert.strictEqual(ctx.adminMentionAllDeletePermitValid({ [ADMIN_MENTION_ALL_DELETE_PERMIT]: true, policyAction: "admin_mention_all", reason: "admin_mention_all" }, "999@g.us"), false, "permit invalid other group");
   // 3 non-admin @الكل not deleted by this rule
@@ -63,8 +64,11 @@ const run = (msg, phone = "779000001") => ctx.handleIncomingAdminMentionAllDelet
   const r4 = await ctx.handleIncomingAdminMentionAllDeletionPolicy(m("@الكل"), { groupId: "999@g.us", senderPhone: "779000001" });
   assert.strictEqual(r4.status, "skipped", "other group skipped");
   // 6 failed deletion reported as failed (no crash)
+  ctx.officialGroupAdminPhones.delete("962779000001");
   const r5 = await run(m("@الكل", { id: "bad" }));
+  console.log("r5", r5);
   assert.strictEqual(r5.status, "failed", "failed deletion reported");
+  ctx.officialGroupAdminPhones.add("962779000001");
   // 7 owner toggle off disables
   settings.admin_mention_all_deletion_enabled = "false";
   const r6 = await run(m("@الكل"));
