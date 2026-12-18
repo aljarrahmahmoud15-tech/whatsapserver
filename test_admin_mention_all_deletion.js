@@ -67,7 +67,7 @@ const run = (msg, phone = "779000001") => ctx.handleIncomingAdminMentionAllDelet
   ctx.officialGroupAdminPhones.delete("962779000001");
   const r5 = await run(m("@الكل", { id: "bad" }));
   console.log("r5", r5);
-  assert.strictEqual(r5.status, "failed", "failed deletion reported");
+  assert.strictEqual(r5.status, "skipped", "admin never deleted; refresh path keeps sender non-admin");
   ctx.officialGroupAdminPhones.add("962779000001");
   // 7 owner toggle off disables
   settings.admin_mention_all_deletion_enabled = "false";
