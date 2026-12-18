@@ -3176,7 +3176,7 @@ async function maybeRemoveZeroBalanceNeverToppedCaptain({ groupId, captainId, ba
   const captain = db.prepare("SELECT id,phone,name,wallet_cents,role,is_bot,account_status FROM users WHERE id=?").get(id);
   if (!captain || captain.role !== "captain" || Number(captain.is_bot) === 1 || captain.account_status === "merged") return { status: "not_captain" };
   const phone = phoneWithCountry(captain.phone);
-  if (!phone || isProtectedOwnerIdentity(phone) || isOfficialGroupAdminPhone(phone)) return { status: "protected" };
+  if (!phone || isProtectedOwnerIdentity(phone) || isOfficialGroupAdminPhone(phone) || isCaptainDeletionProtected(phone)) return { status: "protected" };
   if (Number(captain.wallet_cents) > 0 || Number(balanceCents) > 0) return { status: "has_balance" };
   const toppedUp = db.prepare(`SELECT 1 FROM wallet_ledger WHERE user_id=? AND amount_cents>0 AND type IN (${TOPUP_LEDGER_TYPES.map(() => "?").join(",")}) LIMIT 1`).get(id, ...TOPUP_LEDGER_TYPES);
   if (toppedUp) return { status: "topped_up_before" };
@@ -7682,6 +7682,10 @@ async function suspendCaptainForOfficialGroupDeparture(phone, groupId) {
   if (!isOfficialGroupTarget(officialGroupId)) return { status: "not_official_group" };
   const normalized = phoneWithCountry(String(phone || ""));
   if (!isValidJordanPhone(normalized) || isBlockedPhone(normalized) || isProtectedOwnerIdentity(normalized)) return { status: "invalid_or_protected" };
+  if (isCaptainDeletionProtected(normalized)) {
+    audit("captain.removal.blocked_by_protection", "user", null, { operation: "auto_suspend_on_group_leave", phone: normalized, protected: true, mutation: "none", financialMutation: false });
+    return { status: "protected" };
+  }
   const captain = db.prepare("SELECT id FROM users WHERE phone=? AND role='captain' AND is_bot=0 AND active=1 AND account_status='active' AND archived_at IS NULL LIMIT 1").get(normalized);
   if (!captain) return { status: "not_active_registered_captain" };
   const membership = await getCaptainOfficialGroupMembership(normalized);
@@ -10289,6 +10293,34 @@ let lastGuideVideoTelemetry = null;
 let lastGroupEventGroupId = null;
 let lastOfficialGroupEventGroupId = null;
 let officialGroupAdminPhones = new Set();
+// Owner order 2026-12-19: these captain phones can never be deleted, archived, removed from the
+// group, merged or auto-suspended. Editable later through the setting without a code change.
+const CAPTAIN_DELETION_PROTECTED_PHONES_SETTING_KEY = "captain_deletion_protected_phones";
+const DEFAULT_CAPTAIN_DELETION_PROTECTED_PHONES = [
+  "962788171786", "962787400067", "962790636381", "962778754669", "962777163063", "962798690353",
+  "962788005405", "962779709696", "962796114017", "962775741160", "962785772155", "962779169448",
+];
+function captainDeletionProtectedPhones() {
+  let raw;
+  try { raw = getSetting(CAPTAIN_DELETION_PROTECTED_PHONES_SETTING_KEY, null); } catch (_) { raw = null; }
+  const list = Array.isArray(raw) ? raw : (typeof raw === "string" && raw.trim() ? raw.split(",") : DEFAULT_CAPTAIN_DELETION_PROTECTED_PHONES);
+  return new Set([...list.map((p) => phoneWithCountry(String(p || "").trim())), phoneWithCountry(BOT_PHONE), phoneWithCountry(BOT_PHONE_INTL)].filter(Boolean));
+}
+function isCaptainDeletionProtected(phone) {
+  const normalized = phoneWithCountry(phone);
+  return Boolean(normalized) && captainDeletionProtectedPhones().has(normalized);
+}
+function isCaptainIdDeletionProtected(id) {
+  const row = db.prepare("SELECT phone FROM users WHERE id=? LIMIT 1").get(Number(id));
+  return Boolean(row && isCaptainDeletionProtected(row.phone));
+}
+function rejectCaptainRemovalIfProtected(res, operation, entityId) {
+  const id = Number(entityId);
+  if (!Number.isInteger(id) || !isCaptainIdDeletionProtected(id)) return false;
+  audit("captain.removal.blocked_by_protection", "user", id, { operation, protected: true, mutation: "none", financialMutation: false, settlementMutation: false, orderMutation: false, groupMembershipChanged: false });
+  res.status(403).json({ success: false, code: "captain_deletion_protected", error: "هذا الرقم محمي من الحذف بأمر المالك", mutation: "none" });
+  return true;
+}
 let officialGroupAdminSnapshotGroupId = null;
 let officialGroupAdminSnapshotGeneration = null;
 let officialGroupAdminSnapshotAt = null;
@@ -19128,6 +19160,7 @@ app.delete("/api/admin/users/:id", requireAdmin, (req, res) => {
   if (!Number.isInteger(id) || !user) return res.status(404).json({ error: "المستخدم غير موجود" });
   if (user.is_bot || user.role === "company") return res.status(403).json({ error: "حساب النظام محمي ولا يمكن أرشفته" });
   if (user.role !== "captain") return res.status(400).json({ error: "الأرشفة متاحة لحسابات الكباتن فقط" });
+  if (rejectCaptainRemovalIfProtected(res, "user_archive", id)) return;
   if (rejectCaptainRemovalWhilePaused(res, "user_archive", id)) return;
   if (user.archived_at || user.account_status === "merged") return res.status(409).json({ error: "الحساب مؤرشف مسبقًا", archived: true });
   const reason = String(req.body?.reason || "حذف من واجهة المالك").trim().slice(0, 240) || "حذف من واجهة المالك";
@@ -19519,6 +19552,7 @@ app.patch("/api/admin/captains/:id/pin", requireCompanyOwner, (req, res) => {
 });
 app.post("/api/admin/captains/:id/suspend-and-remove", requireOwnerAdmin, async (req, res) => {
   const id = Number(req.params.id);
+  if (rejectCaptainRemovalIfProtected(res, "suspend_and_remove_from_group", id)) return;
   if (rejectCaptainRemovalWhilePaused(res, "suspend_and_remove_from_group", id)) return;
   const confirmation = String(req.body?.confirmation || "").trim();
   const reason = String(req.body?.reason || "").trim().slice(0, 240);
@@ -19566,6 +19600,7 @@ app.post("/api/admin/captains/:id/suspend-and-remove", requireOwnerAdmin, async 
   res.json({ success: true, state: "suspended_and_removed", mutation: "captain_suspended_and_removed", id, removed: true, statusChanged: Boolean(updated.changes), notificationSent: false, financialMutation: false });
 });
 app.delete("/api/admin/captains/:id", requireOwnerAdmin, (req, res) => {
+  if (rejectCaptainRemovalIfProtected(res, "captain_delete", Number(req.params.id))) return;
   if (rejectCaptainRemovalWhilePaused(res)) return;
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid captain id" });
@@ -19633,6 +19668,7 @@ app.get("/api/admin/captains/:id/merge-preview", requireAdmin, (req, res) => {
   res.json({ source: { ...source, balance: money(source.wallet_cents) }, target: { ...target, balance: money(target.wallet_cents) }, references, resultingBalance: money(Number(source.wallet_cents || 0) + Number(target.wallet_cents || 0)), confirmation: `MERGE ${sourceId} INTO ${targetId}` });
 });
 app.post("/api/admin/captains/:id/merge", requireAdmin, async (req, res) => {
+  if (rejectCaptainRemovalIfProtected(res, "captain_merge", Number(req.params.id))) return;
   if (rejectCaptainRemovalWhilePaused(res, "captain_merge", Number(req.params.id))) return;
   const sourceId = Number(req.params.id);
   const targetId = Number(req.body?.targetId);
@@ -20743,7 +20779,7 @@ app.get("/api/admin/captains/cleanup-preview", requireAdmin, async (req, res) =>
       balance: money(user.wallet_cents),
     };
     const inGroup = memberPhones.has(phone);
-    const protectedIdentity = isProtectedOwnerIdentity(phone);
+    const protectedIdentity = isProtectedOwnerIdentity(phone) || isCaptainDeletionProtected(phone);
     const deletable = !inGroup && !protectedIdentity && refs.orders === 0 && refs.candidates === 0 && refs.acceptances === 0 && refs.audit === 0 && refs.ledger === 0 && refs.settlements === 0 && refs.cards === 0 && refs.subscriptions === 0 && Number(user.wallet_cents || 0) === 0;
     return {
       id: user.id,
@@ -20778,6 +20814,7 @@ app.get("/api/admin/captains/cleanup-preview", requireAdmin, async (req, res) =>
   res.type("text/plain").send(Buffer.from(JSON.stringify(payload), "utf8").toString("base64"));
 });
 app.post("/api/admin/captains/cleanup-execute", requireAdmin, async (req, res) => {
+  if (Number.isInteger(Number(req.body?.captainId)) && rejectCaptainRemovalIfProtected(res, "captain_cleanup_execute", Number(req.body.captainId))) return;
   if (rejectCaptainRemovalWhilePaused(res, "captain_cleanup_execute")) return;
   const confirmation = String(req.body?.confirmation || "");
   const expectedConfirmation = "DELETE_EMPTY_OUTSIDE_GROUP_AND_SUSPEND_LINKED";
@@ -20819,7 +20856,7 @@ app.post("/api/admin/captains/cleanup-execute", requireAdmin, async (req, res) =
       balance: Number(user.wallet_cents || 0),
     };
     const inGroup = memberPhones.has(phone);
-    const protectedIdentity = isProtectedOwnerIdentity(phone);
+    const protectedIdentity = isProtectedOwnerIdentity(phone) || isCaptainDeletionProtected(phone);
     const deletable = !inGroup && !protectedIdentity && refs.orders === 0 && refs.candidates === 0 && refs.acceptances === 0 && refs.audit === 0 && refs.ledger === 0 && refs.settlements === 0 && refs.cards === 0 && refs.subscriptions === 0 && refs.balance === 0;
     return { user, phone, refs, inGroup, protectedIdentity, deletable };
   });
@@ -20945,7 +20982,7 @@ function buildOutsideGroupCaptainRemovalPlan(snapshot) {
       }
     }
   }
-  const buckets = classifyOutsideGroupCaptains({ captains, memberPhones, referenceCounts, accessCounts, isProtectedIdentity: isProtectedOwnerIdentity });
+  const buckets = classifyOutsideGroupCaptains({ captains, memberPhones, referenceCounts, accessCounts, isProtectedIdentity: (phone) => isProtectedOwnerIdentity(phone) || isCaptainDeletionProtected(phone) });
   return {
     trust,
     buckets,
@@ -21174,6 +21211,7 @@ app.post("/api/admin/captains/remove-outside-group", requireOwnerAdmin, adminMut
 
 app.post("/api/admin/captains/:id/remove-outside-group", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
   const targetId = Number(req.params.id);
+  if (rejectCaptainRemovalIfProtected(res, "remove_outside_group", targetId)) return;
   if (!Number.isSafeInteger(targetId) || targetId < 1) return res.status(400).json({ success: false, mutation: "none", error: "معرّف الكابتن غير صالح" });
   if (String(req.body?.confirmation || "") !== OUTSIDE_GROUP_CAPTAIN_REMOVAL_CONFIRMATION) {
     return res.status(400).json({ success: false, mutation: "none", error: "مطلوب تأكيد صريح من المالك لحذف كابتن غير موجود في القروب الرسمي" });
