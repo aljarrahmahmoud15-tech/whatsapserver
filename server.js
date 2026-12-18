@@ -17952,6 +17952,7 @@ const CARRY_REQUEST_TAGGING_SETTING_KEY = "carry_request_tagging_enabled";
 const CARRY_REQUEST_TAG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const CARRY_REQUEST_TAG_LIMIT = 50;
 const CARRY_REQUEST_TAG_COOLDOWN_MS = 10 * 60 * 1000;
+const CARRY_REQUEST_PRICE_KEYWORD_AMOUNTS = ["15", "20", "25"];
 const carryRequestTaggedKeys = new Map();
 function carryRequestTaggingEnabled() {
   const raw = getSetting(CARRY_REQUEST_TAGGING_SETTING_KEY, "1");
@@ -17964,10 +17965,18 @@ function detectCarryRequestAmount(body) {
     .replace(/\s+/g, " ")
     .replace(/^[#*•\-–\s]+/, "")
     .trim();
-  const match = text.match(/^حمل ([0-9]+(?:[.,][0-9]+)?)(?:[^0-9]|$)/);
+  // Owner approval 2026-12-18: «حمل <amount>» and «السعر <amount> دينار» are both approved
+  // trigger keywords. «السعر» fires only for the approved prices 15/20/25 with the word دينار,
+  // so ordinary orders such as «السعر 6 من الجامعة» never tag 50 captains.
+  const match = text.match(/^(حمل|السعر) ([0-9]+(?:[.,][0-9]+)?)(?:[^0-9]|$)/);
   if (!match) return null;
-  const amount = match[1].replace(",", ".");
-  return amount ? { amount } : null;
+  const keyword = match[1];
+  const amount = match[2].replace(",", ".");
+  if (!amount) return null;
+  if (keyword === "السعر") {
+    if (!CARRY_REQUEST_PRICE_KEYWORD_AMOUNTS.includes(amount) || !/^\s*دينار/.test(text.slice(match[0].length))) return null;
+  }
+  return { amount, keyword };
 }
 function selectCarryRequestMentionTargets(stamp = now(), stampMs = Date.now()) {
   const groupId = configuredRuntimeGroupId();
@@ -18007,9 +18016,9 @@ function rememberCarryRequestTag(key, stampMs = Date.now()) {
   carryRequestTaggedKeys.set(key, stampMs);
   while (carryRequestTaggedKeys.size > CAR_REQUEST_TAG_MAX_TRACKED) carryRequestTaggedKeys.delete(carryRequestTaggedKeys.keys().next().value);
 }
-function buildCarryRequestTagMessage(amount, mentioned) {
+function buildCarryRequestTagMessage(amount, mentioned, keyword = "حمل") {
   const parts = mentioned.map((item) => `@${item.user} (${String(item.name || "").slice(0, 40)})`);
-  return `🚚 حمل ${amount} دينار\nالكباتن النشطون: ${parts.join(" ")}`;
+  return `🚚 ${keyword === "السعر" ? "السعر" : "حمل"} ${amount} دينار\nالكباتن النشطون: ${parts.join(" ")}`;
 }
 async function handleIncomingCarryRequestTag(message, { groupId, senderPhone } = {}) {
   if (!message || message.fromMe) return { status: "not_applicable" };
@@ -18039,7 +18048,7 @@ async function handleIncomingCarryRequestTag(message, { groupId, senderPhone } =
     return { status: "unresolved" };
   }
   rememberCarryRequestTag(key);
-  const text = buildCarryRequestTagMessage(detected.amount, mentioned);
+  const text = buildCarryRequestTagMessage(detected.amount, mentioned, detected.keyword);
   const options = { mentions: mentioned.map((m) => m.id) };
   const quoted = serializedMessageId(message);
   if (quoted) options.quotedMessageId = quoted;
@@ -18055,8 +18064,8 @@ async function handleIncomingCarryRequestTag(message, { groupId, senderPhone } =
     audit("carry_request_tag.failed", "message", quoted || "unknown", { groupId, reason: "send_timeout", financialMutation: false, orderMutation: false });
     return { status: "failed" };
   }
-  audit("carry_request_tag.sent", "message", quoted || "unknown", { groupId, amount: detected.amount, mentioned: mentioned.length, candidates: selection.matched, financialMutation: false, orderMutation: false });
-  console.log(`[CarryRequestTag] sent amount=${detected.amount} mentioned=${mentioned.length}/${selection.targets.length}`);
+  audit("carry_request_tag.sent", "message", quoted || "unknown", { groupId, amount: detected.amount, keyword: detected.keyword || "حمل", mentioned: mentioned.length, candidates: selection.matched, financialMutation: false, orderMutation: false });
+  console.log(`[CarryRequestTag] sent keyword=${detected.keyword || "حمل"} amount=${detected.amount} mentioned=${mentioned.length}/${selection.targets.length}`);
   return { status: "sent", amount: detected.amount, mentioned: mentioned.length };
 }
 app.get("/api/admin/captains/carry-tag-preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
