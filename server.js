@@ -17978,7 +17978,7 @@ const CARRY_REQUEST_TAGGING_SETTING_KEY = "carry_request_tagging_enabled";
 const CARRY_REQUEST_TAG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const CARRY_REQUEST_TAG_LIMIT = 50;
 const CARRY_REQUEST_TAG_COOLDOWN_MS = 10 * 60 * 1000;
-const CARRY_REQUEST_PRICE_KEYWORD_AMOUNTS = ["15", "20", "25"];
+const CARRY_REQUEST_PRICE_KEYWORD_AMOUNTS = ["15", "20", "25", "30"];
 const carryRequestTaggedKeys = new Map();
 function carryRequestTaggingEnabled() {
   const raw = getSetting(CARRY_REQUEST_TAGGING_SETTING_KEY, "1");
@@ -17992,7 +17992,7 @@ function detectCarryRequestAmount(body) {
     .replace(/^[#*•\-–\s]+/, "")
     .trim();
   // Owner approval 2026-12-18: «حمل <amount>» and «السعر <amount> دينار» are both approved
-  // trigger keywords. «السعر» fires only for the approved prices 15/20/25 with the word دينار,
+  // trigger keywords. «السعر» fires only for the approved prices 15/20/25/30 with the word دينار,
   // so ordinary orders such as «السعر 6 من الجامعة» never tag 50 captains.
   const match = text.match(/^(حمل|السعر) ([0-9]+(?:[.,][0-9]+)?)(?:[^0-9]|$)/);
   if (!match) return null;

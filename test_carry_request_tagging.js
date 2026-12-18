@@ -80,12 +80,13 @@ const run = (m, phone = "962770000066") => ctx.handleIncomingCarryRequestTag(m, 
   assert.strictEqual(ctx.detectCarryRequestAmount("السعر 5 حمل 15"), null, "السعر 5 without دينار never tags");
   assert.strictEqual(ctx.detectCarryRequestAmount("حمل بدون مبلغ"), null);
   assert.strictEqual(ctx.detectCarryRequestAmount("السعر 6 من الجامعة"), null);
-  // Owner approval 2026-12-18: «السعر» is an approved keyword only for 15/20/25 with دينار
+  // Owner approval 2026-12-18: «السعر» is an approved keyword only for 15/20/25/30 with دينار
   assert.strictEqual(ctx.detectCarryRequestAmount("السعر 15 دينار من الزرقا")?.keyword, "السعر");
   assert.strictEqual(ctx.detectCarryRequestAmount("السعر 20 دينار")?.amount, "20");
   assert.strictEqual(ctx.detectCarryRequestAmount("السعر ٢٥ دينار")?.amount, "25");
   assert.strictEqual(ctx.detectCarryRequestAmount("السعر 20"), null, "دينار is required with السعر");
-  assert.strictEqual(ctx.detectCarryRequestAmount("السعر 30 دينار"), null, "only approved prices");
+  assert.strictEqual(ctx.detectCarryRequestAmount("السعر ٣٠ دينار")?.amount, "30", "owner approval: 30 added");
+  assert.strictEqual(ctx.detectCarryRequestAmount("السعر 35 دينار"), null, "only approved prices");
   assert.strictEqual(ctx.detectCarryRequestAmount("السعر 6 دينار"), null, "only approved prices");
   // selection: 50 newest, excludes old/suspended/merged/bot/not-in-group/sender? sender IS active and in group
   const sel = ctx.selectCarryRequestMentionTargets();
@@ -108,10 +109,11 @@ const run = (m, phone = "962770000066") => ctx.handleIncomingCarryRequestTag(m, 
   assert.ok(sent[sent.length - 1].text.startsWith("🚚 السعر 20 دينار\nالكباتن النشطون:"), sent[sent.length - 1].text.slice(0, 40));
   assert.strictEqual(sent[sent.length - 1].opts.mentions.length, 50);
   assert.strictEqual(sent[sent.length - 1].opts.quotedMessageId, "P1");
-  assert.strictEqual((await run(msg("السعر 30 دينار", "P2"))).status, "not_applicable");
+  assert.strictEqual((await run(msg("السعر 30 دينار من الزرقا", "P2"))).status, "sent"); assert.strictEqual(sent[sent.length - 1].opts.mentions.length, 50);
+  assert.strictEqual((await run(msg("السعر 35 دينار", "P3"))).status, "not_applicable");
   // duplicate
   assert.strictEqual((await run(msg("حمل 15 دينار من الزرقا لعمان", "C2"))).status, "duplicate");
-  assert.strictEqual(sent.length, 2, "one carry tag and one price-keyword tag");
+  assert.strictEqual(sent.length, 3, "one carry tag and two price-keyword tags (20 and 30)");
   // non-captain sender, fromMe, other group, disabled
   assert.strictEqual((await run(msg("حمل 9 دنانير", "C3"), "962700000000")).status, "sender_not_captain");
   assert.strictEqual((await run(msg("حمل 9 دنانير", "C4", { fromMe: true }))).status, "not_applicable");
