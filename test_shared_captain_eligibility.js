@@ -28,11 +28,11 @@ assert.ok(
   'confirming captain pays the downloader share plus company share'
 );
 assert.ok(
-  server.includes('تسجيلك قيد مراجعة الشركة؛ لا يمكن الدخول قبل اعتماد الكابتن'),
+  server.includes('بانتظار موافقة المالك؛ لم يُنشأ الحساب بعد'),
   'pending captain registrations receive a clear status message'
 );
 assert.ok(
-  server.includes('أكمل تسجيل الكابتن لأول مرة من رابط التسجيل قبل محاولة الدخول'),
+  server.includes('تمت الموافقة على الرقم، لكنه غير مسجل. أكمل تسجيل الكابتن أولًا.'),
   'unsubmitted captain registrations receive a clear next step'
 );
 assert.ok(

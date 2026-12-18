@@ -102,6 +102,7 @@ function ledgerCount(db) {
 
 function loadCancellation(db, audits) {
   const context = {
+    ORDER_SETTLEMENT_EXEMPT_STATE: "exempt_below_min",
     db,
     findCaptainByPhone(phone, options) {
       if (phone !== FIXTURE_PRODUCER_PHONE || !options?.activeOnly) return null;

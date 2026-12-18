@@ -7,9 +7,12 @@ const source = fs.readFileSync('server.js', 'utf8');
 const start = source.indexOf('async function sendCaptainStatusText');
 const end = source.indexOf('const customerStatusNotificationInFlight', start);
 assert.ok(start >= 0 && end > start, 'captain settlement receipt helpers exist');
-const helpers = source.slice(start, end);
+// The kill-switch constant lives inside the slice; drop it so the harness decides it per test.
+const helpers = source.slice(start, end).replace(/^const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = (?:true|false);$/m, '');
 
-function createHarness({ receiptEnabled = true, captainStatusEnabled = false } = {}) {
+// Owner kill switch CAPTAIN_SETTLEMENT_NOTICE_ENABLED is false in server.js today; the harness turns it on
+// to keep testing the receipt logic itself, plus one test that the kill switch suppresses everything.
+function createHarness({ receiptEnabled = true, captainStatusEnabled = false, settlementNoticeEnabled = true } = {}) {
   const notifications = new Map();
   const sentMessages = [];
   const sqlStatements = [];
@@ -55,6 +58,7 @@ function createHarness({ receiptEnabled = true, captainStatusEnabled = false } =
   };
   const context = {
     CAPTAIN_STATUS_NOTICE_MAX_LENGTH: 70,
+    CAPTAIN_SETTLEMENT_NOTICE_ENABLED: settlementNoticeEnabled,
     CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH: 600,
     CAPTAIN_STATUS_NOTIFICATIONS_ENABLED: true,
     CAPTAIN_STATUS_TEST_ALLOWLIST: new Set(),
@@ -178,4 +182,13 @@ test('captain settlement receipt is not sent without an accepted settlement', as
     assert.equal(result.reason, 'missing_settlement');
     assert.equal(harness.sentMessages.length, 0);
   }
+});
+
+test('owner kill switch suppresses the captain settlement receipt entirely', async () => {
+  const harness = createHarness({ settlementNoticeEnabled: false });
+  const result = await runReceipt(harness, baseArgs());
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.reason, 'owner_settlement_notice_disabled');
+  assert.equal(harness.sentMessages.length, 0);
+  assert.equal(harness.notifications.size, 0);
 });

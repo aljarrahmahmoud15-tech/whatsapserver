@@ -36,7 +36,7 @@ function fixture() {
   const context={db,console:{log(){},warn(){},error(){}},Date,Math,JSON,
     configuredRuntimeGroupId:()=> 'official-test@g.us', isConfiguredGroup:(g)=>g==='official-test@g.us',
     sourceMessageIdsEqual:idsEqual, rejectAcceptanceForBalance, groupPolicy:()=>({settlements:true}),
-    CAPTAIN_WALLET_RESERVE_CENTS:100,CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS:500,phoneWithCountry:(value)=>value,orderTraceKey:(value)=>value,
+    CAPTAIN_WALLET_RESERVE_CENTS:100,CAPTAIN_RESERVE_LOCK_CENTS:100,captainWalletMinimumBalanceCents:()=>100,settlementExemption:(priceCents,orderKind)=>({exempt:false,enforced:true,orderKind:String(orderKind||'normal'),minCents:0,priceCents:Number(priceCents||0),reason:''}),CAPTAIN_WITHDRAWAL_MIN_BALANCE_CENTS:500,phoneWithCountry:(value)=>value,orderTraceKey:(value)=>value,
     isBotPhone:(p)=>p==='bot', connectedBotPhone:()=> 'bot', BOT_FINANCIAL_MODE:'company',
     currentSettlementPolicy:()=>policy,calculateSettlement,settlementLedgerNotes,
     calculateConfiguredSettlement:(p)=>calculateSettlement({...p,...policy}),evaluateBalance,

@@ -13,7 +13,9 @@ const permitSymbol = Symbol("general_permit");
 const permitSandbox = {
   GENERAL_UNAPPROVED_MESSAGE_DELETE_PERMIT: permitSymbol,
   configuredRuntimeGroupId: () => "official-test@g.us",
+  isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
   isConfiguredGroup: (groupId) => groupId === "official-test@g.us",
+  isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
   generalMessageDeletionEnabled: () => true,
   generalMessageDeletionEmergencyStopped: () => false,
 };
@@ -42,6 +44,7 @@ const handlerSandbox = {
   generalMessageDeletionEmergencyStopped: () => false,
   isIncomingVoiceMessage: () => false,
   configuredRuntimeGroupId: () => "official-test@g.us",
+  isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
   phoneWithCountry: (phone) => String(phone || ""),
   isGroupSetupOwner: () => false,
   isOfficialGroupAdminPhone: () => false,

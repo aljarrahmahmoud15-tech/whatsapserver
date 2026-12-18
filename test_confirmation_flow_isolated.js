@@ -58,6 +58,8 @@ const db = {
         if (normalized.startsWith("SELECT * FROM users WHERE id=?")) return users[args[0]] ? { ...users[args[0]] } : null;
         if (normalized.startsWith("SELECT id,status FROM order_settlements WHERE order_id=?")) return settlementRecord;
         if (normalized.startsWith("SELECT COALESCE(MAX(order_no),0)+1")) return { next: 7 };
+        if (normalized.startsWith("SELECT settlement_state, price_cents FROM orders WHERE id=?")) return { settlement_state: null, price_cents: candidate.price_cents };
+        if (normalized.startsWith("SELECT id,group_id,captain_user_id,producer_user_id,accepted_message_id")) return null;
         if (normalized.startsWith("SELECT wallet_cents FROM users WHERE id=?")) return users[args[0]] ? { wallet_cents: users[args[0]].wallet_cents } : null;
         throw new Error(`Unexpected get query: ${normalized}`);
       },
@@ -165,9 +167,15 @@ const context = {
   calculateSettlement,
   calculateConfiguredSettlement: ({ priceCents, orderKind }) => calculateSettlement({ priceCents, orderKind, regularProducerRateBps: 1200, specialOrderProducerRateBps: 1200, companyFromProducerRateBps: 300, specialOrderCompanyFromProducerRateBps: 300 }),
   CAPTAIN_WALLET_RESERVE_CENTS,
+  CAPTAIN_RESERVE_LOCK_CENTS: 100,
+  ORDER_SETTLEMENT_EXEMPT_STATE: "exempt_below_min",
+  ORDER_MIN_SETTLEMENT_SETTING_KEY: "order_min_settlement_cents",
+  ORDER_MIN_SETTLEMENT_ENFORCED_SETTING_KEY: "order_min_settlement_enforced",
+  ORDER_MIN_SETTLEMENT_DEFAULT_CENTS: 500,
+  settlementExemption: (priceCents, orderKind) => ({ exempt: false, enforced: true, orderKind: String(orderKind || "normal"), minCents: 0, priceCents: Number(priceCents || 0), reason: "" }),
   captainWalletSpendability,
-  captainWalletMinimumBalanceCents: () => Math.max(CAPTAIN_WALLET_RESERVE_CENTS, -300),
-  walletMinimumBalanceCents: (owner) => owner?.role === "captain" && Number(owner.is_bot) !== 1 ? Math.max(CAPTAIN_WALLET_RESERVE_CENTS, -300) : -300,
+  captainWalletMinimumBalanceCents: () => Math.max(100, CAPTAIN_WALLET_RESERVE_CENTS, -300),
+  walletMinimumBalanceCents: (owner) => owner?.role === "captain" && Number(owner.is_bot) !== 1 ? Math.max(100, CAPTAIN_WALLET_RESERVE_CENTS, -300) : -300,
   isBotPhone: () => false,
   ensureCaptainUser: () => users[3],
   rejectInsufficientBalanceAcceptance: () => ({ state: "rejected", financialMutation: false }),
@@ -195,12 +203,12 @@ vm.runInNewContext(`${confirmationTextSource}\n${confirmationOrderNoSource}\n${m
 
 assert.strictEqual(candidate.status, "pending");
 assert.strictEqual(ledgers.length, 0, "لا توجد تسوية قبل أي لايك");
-users[3].wallet_cents = 299;
+users[3].wallet_cents = 399;
 const belowReserveAcceptance = context.registerAcceptance({ groupId: candidate.group_id, messageId: "captain-done-low", senderPhone: users[3].phone, senderName: users[3].name, candidate });
 assert.strictEqual(belowReserveAcceptance.state, "insufficient_balance", "يُرفض قبول العمل إذا لم يكن الرصيد كافيًا للعمولة دون النزول عن صفر");
 assert.strictEqual(acceptanceInsertCount, 0, "لا تُسجل موافقة ولا يحدث أي تغيير مالي عند عدم كفاية المتاح");
 assert.strictEqual(ledgers.length, 0, "لا يُكتب دفتر مالي عند رفض القبول تحت الاحتياطي");
-users[3].wallet_cents = 300;
+users[3].wallet_cents = 400;
 const exactReserveAcceptance = context.registerAcceptance({ groupId: candidate.group_id, messageId: "captain-done-1", senderPhone: users[3].phone, senderName: users[3].name, candidate });
 assert.strictEqual(exactReserveAcceptance.state, "recorded", "يُقبل العمل عندما تستهلك العمولة كامل الرصيد بما فيه الخمسة دنانير وتنتهي عند صفر");
 assert.strictEqual(acceptanceInsertCount, 1, "تُسجل الموافقة فقط بعد اجتياز حد الاحتياطي");
@@ -231,11 +239,11 @@ assert.strictEqual(acceptanceInsertCount, 1, "تُسجل الموافقة فقط
   await context.handleMessageReaction({ reaction: "👍", msgId: "captain-done-1", senderPhone: "962771111111" });
   assert.strictEqual(candidate.status, "finalized", "تفاعل المالك المكرر يبقى idempotent");
   assert.strictEqual(ledgers.length, 3, "تسجل الحركات الثلاث فقط بعد التثبيت");
-  assert.strictEqual(users[3].wallet_cents, 0, "تُخصم العمولة من كامل الرصيد بما فيه الخمسة دنانير وتنتهي عند صفر");
+  assert.strictEqual(users[3].wallet_cents, 100, "تُخصم العمولة الكاملة ويبقى الاحتياطي المقفل 1.00 د.أ");
   assert.strictEqual(users[2].wallet_cents, 240, "تضاف 12% لمحفظة كابتن تنزيل الطلب");
   assert.strictEqual(users[1].wallet_cents, 60, "تضاف 3% لمحفظة الشركة");
   assert.strictEqual(messages.length, 1, "ترسل رسالة تأكيد واحدة بعد التثبيت");
-  assert.strictEqual(messages[0].text, "تم تثبيت الحجز\nاسم المنفذ: الكابتن\nرقم الرحلة: 7");
+  assert.strictEqual(messages[0].text, "✅ تم تثبيت الحجز\n👤 اسم المنفذ: الكابتن\n🚕 رقم الرحلة: 7");
   assert.strictEqual(context.finalBookingConfirmationOrderNo(messages[0].text), 7, "رقم الرحلة الظاهر يظل قابلًا للربط بالحجز الداخلي");
   console.log("isolated hidden-candidate confirmation flow verified");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

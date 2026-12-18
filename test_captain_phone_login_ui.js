@@ -35,13 +35,18 @@ test('captain manual login uses local 07 only without a PIN or OTP field', () =>
   assert.match(captainLoginSection, /placeholder="07xxxxxxxx"/);
   assert.match(captainLoginSection, /يفحص النظام عضويتك في القروب الرسمي تلقائيًا/);
   assert.doesNotMatch(captainLoginSection, /id="pin"|type="password"|one-time-code/);
-  assert.match(loginClient, /async function loginCaptain\(phone\)/);
-  assert.match(loginClient, /JSON\.stringify\(\{phone\}\)/);
+  assert.match(loginClient, /async function loginCaptain\(phone(?:, approved = false)?\)/);
+  assert.match(loginClient, /const body = \{phone\};/, 'the login body contains only the local phone');
+  assert.match(loginClient, /body\.accessRequestToken = captainLoginAccessToken/, 'the owner-approved access token is attached only after approval');
+  assert.match(loginClient, /JSON\.stringify\(body\)/);
+  assert.match(loginClient, /pending_owner_approval[\s\S]*?beginCaptainAccessRequestWait/, 'login waits for the owner approval instead of entering the account');
   assert.ok(captainPage.includes("loginCaptain($('#phone').value.trim())"), 'the submit handler sends only the local phone value');
   assert.doesNotMatch(loginClient, /requiresGroupVerification|beginGroupVerification|\.pin|id="pin"/);
   assert.match(loginRoute, /\^07\\d\{8\}\$/);
   assert.match(loginRoute, /isValidJordanPhone\(phone\)/);
-  assert.match(loginRoute, /completeCaptainPhoneLogin\(user, res\)/);
+  assert.match(loginRoute, /completeCaptainPhoneLogin\(user, res, accessRequest\.id\)/, 'the session is created only after the owner-approved access request');
+  assert.match(loginRoute, /pending_owner_approval[\s\S]*?captain_owner_approval_pending/, 'login without owner approval only queues a request');
+  assert.match(loginRoute, /accessRequestToken/, 'the owner approval is passed back through the access request token');
   assert.doesNotMatch(loginRoute, /req\.body\?\.pin|validCaptainPin|bcrypt\.compareSync|captain_pin_hash/);
 });
 

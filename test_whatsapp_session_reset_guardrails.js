@@ -23,7 +23,7 @@ assert.ok(clearConfirmAt >= 0, "session clearing must require exact owner confir
 for (const effect of ["destroyClient()", "fs.rmSync(AUTH_PATH", "scheduleReconnect()"])
   assert.ok(logout.indexOf(effect) > clearConfirmAt, `${effect} must happen only after owner confirmation`);
 
-const clearGet = route('app.get("/api/admin/whatsapp/clear-session"', 'app.post("/api/admin/whatsapp/archive-session"');
+const clearGet = route('app.get("/api/admin/whatsapp/clear-session"', 'app.post("/api/admin/bot/absorb-conflict-balance"');
 assert.match(clearGet, /res\.status\(405\)/);
 assert.match(clearGet, /mutation: "none"/);
 for (const effect of ["destroyClient()", "fs.rmSync(", "scheduleReconnect()", "res.redirect("])

@@ -16,7 +16,7 @@ assert.equal(evaluateBalance({ balanceCents: 225, requiredCents: 125, minimumBal
 assert.equal(evaluateBalance({ balanceCents: 225, requiredCents: 125, minimumBalanceCents: 100 }).projectedBalanceCents, 100);
 assert.equal(evaluateBalance({ balanceCents: 0, requiredCents: 1 }).allowed, false, 'zero balance cannot create debt');
 assert.match(server, /process\.env\.CAPTAIN_MIN_BALANCE_CENTS \|\| 0/);
-assert.match(server, /function captainWalletMinimumBalanceCents\(\)\s*\{\s*return Math\.max\(CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_MIN_BALANCE_CENTS\);/);
+assert.match(server, /function captainWalletMinimumBalanceCents\(\)\s*\{\s*return Math\.max\(CAPTAIN_RESERVE_LOCK_CENTS, CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_MIN_BALANCE_CENTS\);/);
 assert.match(server, /policy: "no_debt_no_removal"/);
 assert.match(server, /captainWalletReserve: `\$\{money\(CAPTAIN_WALLET_RESERVE_CENTS\)\} JOD احتياطي تشغيلي`/);
 assert.match(server, /orderSettlementDebtPolicy: `تثبيت الطلب مستثنى من الحد الثابت/);
@@ -24,6 +24,8 @@ for (const name of ['acceptanceBalanceGuard', 'settlePendingOrder', 'settleHisto
   const start = server.indexOf(`function ${name}(`);
   const ends = [server.indexOf('\nfunction ', start + 1), server.indexOf('\nasync function ', start + 1)].filter((index) => index > start);
   assert.ok(start >= 0 && ends.length, `${name} exists and has a function boundary`);
-  assert.match(server.slice(start, Math.min(...ends)), /(?:minimumBalanceCents:\s*|const minimumBalanceCents = )walletOwner\.role === "captain" && Number\(walletOwner\.is_bot\) !== 1 \? 0 : walletMinimumBalanceCents\(walletOwner\)/, `${name} lets order confirmation use the fixed 5.00 JOD down to zero`);
+  // Order confirmation is exempt from the 1.00 JOD reserve (no debt only) in settlePendingOrder.
+  const minPattern = name !== 'acceptanceBalanceGuard' ? String.raw`!== 1 \? 0 : walletMinimumBalanceCents\(walletOwner\)` : String.raw`!== 1 \? captainWalletMinimumBalanceCents\(\) : walletMinimumBalanceCents\(walletOwner\)`;
+  assert.match(server.slice(start, Math.min(...ends)), new RegExp(minPattern), `${name} lets order confirmation use the fixed 5.00 JOD down to zero`);
 }
 console.log('1.00 JOD operational reserve, withdrawal-only 5.00 JOD fixed floor, and no-debt order settlement verified');

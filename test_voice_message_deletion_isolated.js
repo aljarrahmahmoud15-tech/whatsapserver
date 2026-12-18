@@ -16,7 +16,9 @@ const permitSymbol = Symbol("voice_permit");
 const permitSandbox = {
   VOICE_MESSAGE_DELETE_PERMIT: permitSymbol,
   configuredRuntimeGroupId: () => "official-test@g.us",
+  isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
   isConfiguredGroup: (groupId) => groupId === "official-test@g.us",
+  isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
   voiceMessageDeletionEnabled: () => true,
   voiceMessageDeletionEmergencyStopped: () => false,
 };
@@ -54,6 +56,7 @@ const handlerSandbox = {
   voiceMessageDeletionEnabled: () => true,
   voiceMessageDeletionEmergencyStopped: () => false,
   configuredRuntimeGroupId: () => "official-test@g.us",
+  isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
   phoneWithCountry: (phone) => String(phone || ""),
   isGroupSetupOwner: () => false,
   isOfficialGroupAdminPhone: () => false,

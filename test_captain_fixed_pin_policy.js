@@ -53,7 +53,8 @@ const login = sliceBetween('app.post("/api/captain/login", async (req, res) => {
 assert.match(login, /\^07\\d\{8\}\$/);
 assert.match(login, /isValidJordanPhone\(phone\)/);
 assert.match(login, /user\.active \|\| user\.account_status !== "active"/);
-assert.match(login, /completeCaptainPhoneLogin\(user, res\)/);
+assert.match(login, /captain_owner_approval_pending/);
+assert.match(login, /completeCaptainPhoneLogin\(user, res, accessRequest\.id\)/);
 assert.match(login, /consumeRateLimit\(loginRate/);
 assert.match(login, /consumeRateLimit\(captainGroupAccessRate/);
 assert.doesNotMatch(login, /req\.body\?\.pin|validCaptainPin|bcrypt\.compareSync|captain_pin_hash/,
@@ -62,7 +63,7 @@ assert.doesNotMatch(login, /requestCaptainOfficialGroupAccessCode\(|respondCapta
 assert.doesNotMatch(login, /setCaptainSessionCookie/,
   'the route delegates session creation to the membership-gated phone handler');
 
-const phoneSession = sliceBetween('async function completeCaptainPhoneLogin(user, res)', 'async function resolveReadableGroupChat', 'phone-only login membership session');
+const phoneSession = sliceBetween('async function completeCaptainPhoneLogin(user, res, accessRequestId)', 'async function resolveReadableGroupChat', 'phone-only login membership session');
 assert.match(phoneSession, /getCaptainOfficialGroupMembership\(user\.phone\)/);
 assert.match(phoneSession, /membership\.status !== "member"/);
 assert.match(phoneSession, /membership\.status === "unavailable"/);

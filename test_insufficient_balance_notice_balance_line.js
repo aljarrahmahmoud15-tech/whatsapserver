@@ -27,12 +27,12 @@ const SENDER = "sender-a";
 const money = (value) => (Number(value || 0) / 100).toFixed(2);
 
 // ---------- static guardrails ----------
-assert.match(source, /async function notifyOfficialGroupInsufficientAcceptanceBalance\(\{ groupId, sourceMessageId, messageId, deletionStatus, deletionResult, publicTripNo, captainName, captainBalanceAmount, tripRequiredAmount \}\)/,
+assert.match(source, /async function notifyOfficialGroupInsufficientAcceptanceBalance\(\{ groupId, sourceMessageId, messageId, deletionStatus, deletionResult, publicTripNo, captainName, captainPhone = null, captainBalanceAmount, tripRequiredAmount \}\)/,
   "the notice must receive the balances from the acceptance path");
-assert.match(source, /const balanceClause = balanceText === null/);
-assert.match(source, /تم حذف رسالة «تم» للكابتن \$\{String\(captainName \|\| "غير محدد"\)}/);
+assert.match(source, /const balanceText = amountText\(captainBalanceAmount\)/);
+assert.match(source, /الكابتن: \$\{String\(captainName \|\| "غير محدد"\)}/);
 // The price keywords of parseOrder must not sit next to the amounts in the new clause.
-const clauseLine = (source.match(/: ` الرصيد الحالي للكابتن[^\n]*/) || [""])[0];
+const clauseLine = (source.match(/: `الرصيد الحالي: [^\n]*/) || [""])[0];
 assert.ok(clauseLine.length > 20, "the balance clause exists");
 for (const keyword of ["الأجرة", "أجرة", "السعر", "سعر", "القيمة", "قيمة", "المبلغ", "مبلغ", "price"]) {
   assert.equal(clauseLine.includes(keyword), false, `the balance clause must not use the price keyword ${keyword}`);
@@ -71,6 +71,7 @@ function makeSandbox() {
     notificationEnabled: () => true,
     client: { sendMessage() {} },
     isReady: true,
+    captainWalletMinimumBalanceCents: () => 100,
     now: () => "2026-11-24T19:30:00.000Z",
     audit(action, _type, _id, details) { audits.push({ action, details }); },
     async sendWhatsAppAtMostOnce(to, content) { sent.push({ to, content }); return { status: "sent", message: { id: { _serialized: "sent-1" } } }; },
@@ -123,13 +124,14 @@ const srcId = (key) => `false_${GROUP}_aaaa111@lid_${key}_t`;
     assert.equal(result.status, "sent");
     assert.equal(sent.length, 1);
     assert.equal(sent[0].to, GROUP);
-    assert.match(sent[0].content, /^تم حذف رسالة «تم» للكابتن صاحب-اسم-رمزي لعدم كفاية الرصيد\. رقم الرحلة: 890\./);
-    assert.match(sent[0].content, /الرصيد الحالي للكابتن 2\.50، ويحتاج تثبيت الرحلة 5\.00\.$/);
+    assert.match(sent[0].content, /^⚠️ حذف رد «تم» — رصيد غير كافٍ\nالكابتن: صاحب-اسم-رمزي\nرقم الرحلة: 890\n/);
+    assert.match(sent[0].content, /الرصيد الحالي: 2\.50 · المتاح للتثبيت: 1\.50 · المطلوب للتثبيت: 5\.00/);
+    assert.match(sent[0].content, /المطلوب شحنه لإتمام العملية: 3\.50/);
     assert.equal(sent[0].content.includes("دينار"), false);
     assert.equal(/د\.?\s*أ/.test(sent[0].content), false, "no currency token that parseOrder reads as a price");
     assert.equal(parserSandbox.parseOrder(sent[0].content).isOrder, false, "the card must never parse as an order price message");
     assert.equal(parserSandbox.isCaptainAcceptance(sent[0].content), parserSandbox.isCaptainAcceptance(
-      `تم حذف رسالة «تم» للكابتن س لعدم كفاية الرصيد. رقم الرحلة: 890.`), "acceptance parsing of the card is unchanged");
+      `⚠️ حذف رد «تم» — رصيد غير كافٍ\nالكابتن: س\nرقم الرحلة: 890\n`), "acceptance parsing of the card is unchanged");
     const rows = db.prepare("SELECT event,recipient_role,delivery_status,title FROM notifications ORDER BY id").all();
     assert.deepEqual(Array.from(rows).map((r) => [r.event, r.recipient_role, r.delivery_status, r.title]),
       [["group.acceptance.insufficient_balance_deleted", "group", "sent", "حذف قبول «تم» لعدم كفاية الرصيد"]]);
@@ -141,8 +143,8 @@ const srcId = (key) => `false_${GROUP}_aaaa111@lid_${key}_t`;
     db.prepare("DELETE FROM notifications").run();
     const { sandbox, sent } = makeSandbox();
     await sandbox.notify(callFor("key9002", { tripRequiredAmount: null }));
-    assert.match(sent[0].content, /الرصيد الحالي للكابتن 2\.50\.$/);
-    assert.equal(sent[0].content.includes("يحتاج تثبيت"), false);
+    assert.match(sent[0].content, /الرصيد الحالي: 2\.50 · المتاح للتثبيت: 1\.50 · المطلوب للتثبيت: غير محدد/);
+    assert.equal(sent[0].content.includes("المطلوب شحنه"), false);
     assert.equal(parserSandbox.parseOrder(sent[0].content).isOrder, false);
   }
   // ---------- 3. unknown balance keeps the previous wording ----------
@@ -150,7 +152,7 @@ const srcId = (key) => `false_${GROUP}_aaaa111@lid_${key}_t`;
     db.prepare("DELETE FROM notifications").run();
     const { sandbox, sent } = makeSandbox();
     await sandbox.notify(callFor("key9003", { captainBalanceAmount: undefined }));
-    assert.equal(sent[0].content, `تم حذف رسالة «تم» للكابتن صاحب-اسم-رمزي لعدم كفاية الرصيد. رقم الرحلة: 890.`);
+    assert.equal(sent[0].content, `⚠️ حذف رد «تم» — رصيد غير كافٍ\nالكابتن: صاحب-اسم-رمزي\nرقم الرحلة: 890\nأرسل «محفظة» لتعليمات الشحن أو اطلب بطاقة 5 من بوابة الكابتن.\nحُذف ردك على هذه الرحلة فقط، وهي ما زالت متاحة لكابتن آخر.`);
   }
   // ---------- 4. the old gates still hold ----------
   {

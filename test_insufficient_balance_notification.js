@@ -16,7 +16,7 @@ const groupNoticeStart = server.indexOf('const insufficientBalanceGroupNotificat
 const groupNoticeEnd = server.indexOf('\nconst cancellationPartyNotificationInFlight', groupNoticeStart);
 assert.ok(groupNoticeStart >= 0 && groupNoticeEnd > groupNoticeStart);
 const groupNotice = server.slice(groupNoticeStart, groupNoticeEnd);
-assert.match(groupNotice, /async function notifyOfficialGroupInsufficientAcceptanceBalance\(\{ groupId, sourceMessageId, messageId, deletionStatus, deletionResult, publicTripNo, captainName, captainBalanceAmount, tripRequiredAmount \}\)/);
+assert.match(groupNotice, /async function notifyOfficialGroupInsufficientAcceptanceBalance\(\{ groupId, sourceMessageId, messageId, deletionStatus, deletionResult, publicTripNo, captainName, captainPhone = null, captainBalanceAmount, tripRequiredAmount \}\)/);
 assert.match(groupNotice, /deletionStatus !== "deleted"/);
 assert.match(groupNotice, /deletionResult\?\.ok !== true/);
 assert.match(groupNotice, /deletionResult\?\.revoked !== true/);
@@ -28,7 +28,7 @@ assert.match(groupNotice, /isOfficialGroupTarget\(targetGroupId\)/);
 assert.match(groupNotice, /isServer2OutboundTargetAllowed\(targetGroupId\)/);
 assert.match(groupNotice, /,'group',/);
 assert.match(groupNotice, /group\.acceptance\.insufficient_balance_deleted/);
-assert.match(groupNotice, /تم حذف رسالة «تم» للكابتن/);
+assert.match(groupNotice, /حذف رد «تم» — رصيد غير كافٍ/);
 assert.doesNotMatch(groupNotice, /captain_private_only|insufficient_balance_suppressed|إلغاء الرحلة|wallet|balanceCents/);
 assert.match(groupNotice, /INSERT OR IGNORE INTO notifications/);
 assert.match(groupNotice, /inserted\?\.changes !== 1/);

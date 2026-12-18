@@ -96,6 +96,7 @@ function buildSandbox(world, counters) {
     VOICE_MESSAGE_DELETE_PERMIT: Symbol("voice"),
     configuredRuntimeGroupId: () => GROUP,
     isConfiguredGroup: (groupId) => groupId === GROUP,
+    isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
     generalMessageDeletionEnabled: () => true,
     generalMessageDeletionEmergencyStopped: () => false,
     officialGroupAdminSnapshotReady: () => true,
@@ -153,10 +154,14 @@ test("burst of concurrent unapproved messages is deleted immediately and correct
   }, 10);
 
   const startedAt = Date.now();
-  const results = await Promise.all(world.messages.map(({ model }) => sandbox.handlePolicy(model, { groupId: GROUP, senderPhone: "+962790000000" })
-    .then((result) => ({ result, finishedAt: Date.now(), startedAt }))));
+  let results;
+  try {
+    results = await Promise.all(world.messages.map(({ model }) => sandbox.handlePolicy(model, { groupId: GROUP, senderPhone: "+962790000000" })
+      .then((result) => ({ result, finishedAt: Date.now(), startedAt }))));
+  } finally {
+    clearInterval(heartbeat);
+  }
   const elapsed = Date.now() - startedAt;
-  clearInterval(heartbeat);
 
   const deleted = results.filter((entry) => entry.result?.status === "deleted" && entry.result?.deletion?.ok === true);
   assert.equal(deleted.length, count, "every unapproved message is deleted in the burst");

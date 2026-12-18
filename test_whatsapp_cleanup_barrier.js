@@ -130,6 +130,8 @@ function makeHarness() {
   }
 
   const context = {
+    WHATSAPP_DISABLED: false,
+    __dirname: "/synthetic",
     console: {
       log(...args) { counters.logs.push(["log", ...args]); },
       warn(...args) { counters.logs.push(["warn", ...args]); },
@@ -154,7 +156,7 @@ function makeHarness() {
       renameSync() {},
     },
     crypto: { randomBytes() { return Buffer.from("synthetic"); } },
-    process: { pid: 99999 },
+    process: { pid: 99999, env: {} },
     groupSnapshotFlights: { clear() {} },
     // Dependencies of the extracted functions are intentionally tiny stubs.
     getChromiumBrowserProcess() { return null; },
@@ -232,6 +234,7 @@ function makeHarness() {
     startBackgroundOrderRecovery() {},
     isConfiguredGroup() { return false; },
     scheduleConfiguredGroupCaptainSync() {},
+    warmOfficialGroupSnapshot() {},
     sendConfiguredGroupCaptainWelcome: async () => {},
     captureGroupDiscoveryCandidate: async () => {},
     cacheIncomingWhatsAppMessage() {},

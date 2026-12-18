@@ -34,6 +34,8 @@ function loadRoute(initialSettings) {
   const audits = [];
   const handlers = {};
   const context = {
+    adminReadLimiter: (req, res, next) => next(),
+    adminMutationLimiter: (req, res, next) => next(),
     getSetting: (key, fallback = null) => (settings.has(key) ? settings.get(key) : fallback),
     setSetting: (key, value) => { settings.set(key, value); },
     audit: (...args) => { audits.push(args); },
@@ -43,7 +45,7 @@ function loadRoute(initialSettings) {
     CAPTAIN_DEBT_POLICY_ENABLED: false,
     CAPTAIN_MANUAL_WALLET_CHANGES_ENABLED: false,
     console: { error: () => {} },
-    app: { patch: (route, _guard, handler) => { handlers[route] = handler; } },
+    app: { patch: (route, _guard, handler) => { handlers[route] = handler; }, post: () => {}, get: () => {} },
   };
   vm.createContext(context);
   vm.runInContext([

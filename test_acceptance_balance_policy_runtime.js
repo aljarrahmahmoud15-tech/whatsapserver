@@ -67,6 +67,7 @@ test('low-balance deletion permit uses the configured reserve and exact spendabl
     LOW_BALANCE_ACCEPTANCE_DELETE_PERMIT: LOW_BALANCE_PERMIT,
     CAPTAIN_WALLET_RESERVE_CENTS: 100,
     CAPTAIN_MIN_BALANCE_CENTS: 0,
+    CAPTAIN_RESERVE_LOCK_CENTS: 100,
     configuredRuntimeGroupId: () => GROUP,
     isConfiguredGroup: (groupId) => groupId === GROUP,
   };

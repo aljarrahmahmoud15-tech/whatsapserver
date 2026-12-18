@@ -12,6 +12,8 @@ const minimumSource = server.slice(minimumStart, minimumEnd);
 const guardSource = server.slice(guardStart, guardEnd);
 const context = {
   CAPTAIN_MIN_BALANCE_CENTS: 0,
+  CAPTAIN_RESERVE_LOCK_CENTS: 100,
+  settlementExemption: () => ({ exempt: false, enforced: true, orderKind: "normal", minCents: 500, priceCents: 1000, reason: "" }),
   CAPTAIN_WALLET_RESERVE_CENTS,
   BOT_FINANCIAL_MODE: 'captain',
   calculateConfiguredSettlement: () => ({ confirmingCaptainFeeCents: 125 }),
@@ -20,15 +22,15 @@ const context = {
 };
 vm.runInNewContext(`${minimumSource}\n${guardSource}\nthis.acceptanceBalanceGuard = acceptanceBalanceGuard;`, context);
 const candidate = { id: 55, price_cents: 1000, order_kind: 'regular' };
-const insufficient = context.acceptanceBalanceGuard(candidate, { id: 17, role: 'captain', is_bot: 0, wallet_cents: 124 });
+const insufficient = context.acceptanceBalanceGuard(candidate, { id: 17, role: 'captain', is_bot: 0, wallet_cents: 224 });
 assert.equal(insufficient.allowed, false);
 assert.equal(insufficient.state, 'insufficient_balance');
-assert.equal(insufficient.projectedBalanceCents, -1);
-assert.equal(insufficient.minimumBalanceCents, 0);
-const exact = context.acceptanceBalanceGuard(candidate, { id: 19, role: 'captain', is_bot: 0, wallet_cents: 125 });
+assert.equal(insufficient.projectedBalanceCents, 99);
+assert.equal(insufficient.minimumBalanceCents, 100);
+const exact = context.acceptanceBalanceGuard(candidate, { id: 19, role: 'captain', is_bot: 0, wallet_cents: 225 });
 assert.equal(exact.allowed, true);
-assert.equal(exact.projectedBalanceCents, 0);
-assert.equal(exact.minimumBalanceCents, 0);
+assert.equal(exact.projectedBalanceCents, 100);
+assert.equal(exact.minimumBalanceCents, 100);
 assert.match(server, /const balanceGuard = evaluateBalance\(/);
 assert.match(server, /if \(!balanceGuard\.allowed\)/);
 assert.match(server, /orderSettlementDebtPolicy: `تثبيت الطلب مستثنى من الحد الثابت ويجوز أن يخصم العمولة من كامل الرصيد بما فيه الخمسة دنانير، بشرط ألا ينزل الرصيد عن صفر/);

@@ -89,7 +89,7 @@ function fixture(options = {}) {
     isConfiguredGroup: (id) => groupEnabled && Boolean(configuredGroup) && id === configuredGroup,
     WHATSAPP_GROUP_ID: '', console: { error() {} }, Intl, Date,
     CAPTAIN_SUBSCRIPTION_START: '2026-09-18T00:00:00.000Z', CAPTAIN_SUBSCRIPTION_PERIOD_DAYS: 7,
-    CAPTAIN_SUBSCRIPTION_CENTS: 100, CAPTAIN_SUBSCRIPTION_SILENT_CENTS: 50, CAPTAIN_MIN_BALANCE_CENTS: 0, CAPTAIN_WALLET_RESERVE_CENTS,
+    CAPTAIN_SUBSCRIPTION_CENTS: 100, CAPTAIN_SUBSCRIPTION_SILENT_CENTS: 50, CAPTAIN_MIN_BALANCE_CENTS: 0, CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_RESERVE_LOCK_CENTS: 100,
     officialGroupMembershipSnapshot: () => ({ fresh: options.membershipFresh !== false, syncedAt: current, phones: new Set(db.prepare('SELECT phone FROM captain_group_membership WHERE in_group=1').all().map(r => r.phone)) }), now: () => current });
   for (const name of ['captainWalletMinimumBalanceCents', 'ensureCaptainSubscriptionActivityPolicyStart', 'currentCaptainSubscriptionPeriod',
     'ammanDateKey', 'isCaptainSubscriptionGroupMember', 'weeklyChargeEligibleCaptains', 'manualWeeklyChargeEligibleCaptains', 'applyManualWeeklyCaptainCharges', 'collectPendingWeeklyCaptainCharges']) {

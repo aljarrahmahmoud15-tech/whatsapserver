@@ -35,7 +35,7 @@ assert.match(helperSource, /finally \{[\s\S]*insufficientBalanceGroupNotificatio
 assert.match(helperSource, /deliveryStatus === "uncertain"/);
 assert.match(helperSource, /group\.acceptance\.insufficient_balance_deleted/);
 assert.match(helperSource, /,'group',/);
-assert.match(helperSource, /تم حذف رسالة «تم» للكابتن/);
+assert.match(helperSource, /حذف رد «تم» — رصيد غير كافٍ/);
 assert.doesNotMatch(helperSource, /إلغاء الرحلة|wallet|balanceCents|recipient_phone.*captain/);
 
 const recoveryStart = server.indexOf('if (unquotedResult?.state === "insufficient_balance")');
@@ -89,6 +89,8 @@ function loadHelper(db, { ready = true, official = true, outbound = true, sendRe
       return { status: "sent", message: { id: { _serialized: `fixture-sent-${sends.length}` } }, error: null };
     },
     audit: (...entry) => audits.push(entry),
+    captainWalletMinimumBalanceCents: () => 100,
+    notificationEnabled: () => true,
     console: { warn() {}, log() {} },
   };
   vm.runInNewContext(`${identitySource}\n${helperSource}\nthis.notify = notifyOfficialGroupInsufficientAcceptanceBalance; this.core = messageIdCore; this.equal = sourceMessageIdsEqual;`, context);
@@ -133,7 +135,7 @@ test("valid group notice sends once, records the actual schema contract, and sta
     assert.equal(first.status, "sent");
     assert.equal(context.sends.length, 1);
     assert.equal(context.sends[0].target, GROUP);
-    assert.equal(context.sends[0].content, "تم حذف رسالة «تم» للكابتن كابتن تجريبي لعدم كفاية الرصيد. رقم الرحلة: TRIP-1.");
+    assert.equal(context.sends[0].content, "⚠️ حذف رد «تم» — رصيد غير كافٍ\nالكابتن: كابتن تجريبي\nرقم الرحلة: TRIP-1\nأرسل «محفظة» لتعليمات الشحن أو اطلب بطاقة 5 من بوابة الكابتن.\nحُذف ردك على هذه الرحلة فقط، وهي ما زالت متاحة لكابتن آخر.");
     const row = fixture.db.prepare("SELECT recipient_phone,recipient_role,event,title,message,delivery_status,source_message_id,idempotency_key FROM notifications").get();
     assert.deepEqual(row, {
       recipient_phone: GROUP,

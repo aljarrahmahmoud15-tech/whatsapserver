@@ -10,7 +10,7 @@ assert.match(server, /policy: "no_debt_no_removal"/);
 assert.match(server, /balance < CAPTAIN_MIN_BALANCE_CENTS/);
 assert.match(server, /wallet_cents < 0/);
 assert.match(server, /negativeBalanceAction: "negative balance is rejected; captain remains active and is never removed or disabled for insufficient balance"/);
-assert.match(server, /function captainWalletMinimumBalanceCents\(\)\s*\{\s*return Math\.max\(CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_MIN_BALANCE_CENTS\);/);
+assert.match(server, /function captainWalletMinimumBalanceCents\(\)\s*\{\s*return Math\.max\(CAPTAIN_RESERVE_LOCK_CENTS, CAPTAIN_WALLET_RESERVE_CENTS, CAPTAIN_MIN_BALANCE_CENTS\);/);
 assert.match(server, /minimumBalanceCents: walletOwner\.role === "captain" && Number\(walletOwner\.is_bot\) !== 1 \? 0 : walletMinimumBalanceCents\(walletOwner\)/);
 assert.match(server, /const balanceGuard = evaluateBalance\(/);
 assert.match(server, /if \(!balanceGuard\.allowed\)/);

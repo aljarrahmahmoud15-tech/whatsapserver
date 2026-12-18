@@ -22,6 +22,9 @@ assert.ok(accessStart >= 0 && accessEnd > accessStart, 'production group-access 
 const hmacFunction = source.slice(hashStart, hashEnd);
 const compareFunction = source.slice(compareStart, compareEnd);
 const accessFunctions = source.slice(accessStart, accessEnd);
+const consumeStart = source.indexOf('function consumeCaptainAccessRequest(');
+const consumeEnd = source.indexOf('\nfunction ', consumeStart + 1);
+const consumeFunction = source.slice(consumeStart, consumeEnd);
 
 test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accounts intact on uncertainty', async (t) => {
   const databasePath = path.join(os.tmpdir(), `captain-group-access-${process.pid}-${crypto.randomBytes(5).toString('hex')}.sqlite`);
@@ -35,12 +38,17 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
       id INTEGER PRIMARY KEY, phone TEXT NOT NULL, role TEXT NOT NULL, is_bot INTEGER NOT NULL,
       active INTEGER NOT NULL, account_status TEXT NOT NULL, captain_whatsapp_verified_at TEXT,
       captain_last_login_at TEXT, updated_at TEXT, wallet_cents INTEGER NOT NULL DEFAULT 0
-    );
+    , approved_at TEXT);
     CREATE TABLE captain_auth_challenges (
       id INTEGER PRIMARY KEY AUTOINCREMENT, captain_user_id INTEGER NOT NULL, phone TEXT NOT NULL,
       purpose TEXT NOT NULL, code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-      expires_at TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL
+      expires_at TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL, access_request_id INTEGER
     );
+    CREATE TABLE captain_access_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, captain_user_id INTEGER, status TEXT NOT NULL,
+      expires_at TEXT NOT NULL, consumed_at TEXT, updated_at TEXT
+    );
+    INSERT INTO captain_access_requests(id,captain_user_id,status,expires_at) VALUES(1,1,'approved','2099-01-01T00:00:00.000Z');
     INSERT INTO users(id,phone,role,is_bot,active,account_status,wallet_cents)
       VALUES(1,'fixture-captain-phone','captain',0,1,'active',12500);
   `);
@@ -100,7 +108,7 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
     audit: (...args) => audits.push(args),
   };
   vm.runInNewContext(
-    `${hmacFunction}\n${compareFunction}\n${accessFunctions}\nthis.__captainGroupAccess = { requestCaptainOfficialGroupAccessCode, verifyCaptainOfficialGroupAccessCode, getCaptainOfficialGroupMembership, invalidateCaptainGroupMembershipCache, captainAuthCodeHash };`,
+    `${hmacFunction}\n${compareFunction}\n${accessFunctions}\n${consumeFunction}\nthis.__captainGroupAccess = { requestCaptainOfficialGroupAccessCode, verifyCaptainOfficialGroupAccessCode, getCaptainOfficialGroupMembership, invalidateCaptainGroupMembershipCache, captainAuthCodeHash };`,
     context,
     { timeout: 3000 },
   );
@@ -119,8 +127,10 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   assert.equal((await api.getCaptainOfficialGroupMembership(fixturePhone)).status, 'member', 'a subsequent fresh read can re-establish membership');
   api.invalidateCaptainGroupMembershipCache();
 
+  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 2 })).status, 'owner_approval_required', 'no OTP without an owner-approved access request');
+  assert.equal(sentMessages.length, 0, 'no OTP is sent before the owner approves the login attempt');
   const readsBeforeIssue = freshReads.length;
-  const issued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
+  const issued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 1 });
   assert.equal(issued.status, 'sent');
   assert.equal(freshReads.length, readsBeforeIssue + 1);
   assert.equal(freshReads.at(-1).groupId, officialGroup);
@@ -147,10 +157,12 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   assert.equal(challenge.attempts, 5);
   assert.equal((await api.verifyCaptainOfficialGroupAccessCode(user, '000000')).status, 'expired', 'a sixth attempt is refused');
 
-  const reissued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
+  const reissued = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 1 });
   assert.equal(reissued.status, 'sent');
   const verified = await api.verifyCaptainOfficialGroupAccessCode(user, generatedCode);
   assert.equal(verified.status, 'verified');
+  assert.equal(db.prepare('SELECT status FROM captain_access_requests WHERE id=1').get().status, 'consumed', 'the approved login attempt is single-use');
+  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 1 })).status, 'owner_approval_required', 'a consumed approval cannot issue another OTP');
   assert.equal((await api.verifyCaptainOfficialGroupAccessCode(user, generatedCode)).status, 'expired', 'successful OTP is one-time only');
   const storedUser = db.prepare('SELECT active,account_status,wallet_cents,captain_whatsapp_verified_at FROM users WHERE id=1').get();
   assert.deepEqual({ active: storedUser.active, account_status: storedUser.account_status, wallet_cents: storedUser.wallet_cents }, { active: 1, account_status: 'active', wallet_cents: 12500 }, 'OTP verification preserves account state and wallet data');
@@ -158,12 +170,13 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
 
   const messagesBeforeUnavailable = sentMessages.length;
   const proofBeforeUnavailable = storedUser.captain_whatsapp_verified_at;
-  const pending = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
+  db.prepare("INSERT INTO captain_access_requests(id,captain_user_id,status,expires_at) VALUES(2,1,'approved','2099-01-01T00:00:00.000Z')").run();
+  const pending = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 2 });
   assert.equal(pending.status, 'sent');
   snapshotAvailable = false;
   api.invalidateCaptainGroupMembershipCache();
   assert.equal((await api.verifyCaptainOfficialGroupAccessCode(user, generatedCode)).status, 'unavailable', 'a null fresh snapshot blocks verification without consuming the OTP');
-  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' })).status, 'unavailable');
+  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 2 })).status, 'unavailable');
   assert.equal(sentMessages.length, messagesBeforeUnavailable + 1, 'no additional OTP is sent when membership cannot be checked');
   assert.equal(db.prepare('SELECT captain_whatsapp_verified_at FROM users WHERE id=1').get().captain_whatsapp_verified_at, proofBeforeUnavailable, 'transient read failures do not revoke access proof');
   let pendingChallenge = db.prepare('SELECT attempts,verified_at FROM captain_auth_challenges WHERE id=?').get(pending.challengeId);
@@ -181,7 +194,7 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   snapshotThrows = false;
   memberPresent = false;
   api.invalidateCaptainGroupMembershipCache();
-  const nonMember = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' });
+  const nonMember = await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 2 });
   assert.equal(nonMember.status, 'not_member');
   assert.equal(sentMessages.length, messagesBeforeUnavailable + 1, 'confirmed non-members receive no new code');
   const afterLeave = db.prepare('SELECT active,account_status,wallet_cents,captain_whatsapp_verified_at FROM users WHERE id=1').get();
@@ -192,7 +205,7 @@ test('Captain group OTP is gated, hashed, bounded, single-use, and leaves accoun
   const readsBeforeWrongGroup = freshReads.length;
   runtimeGroup = 'untrusted-group@g.us';
   api.invalidateCaptainGroupMembershipCache();
-  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link' })).status, 'unavailable', 'membership checks fail closed outside the configured official group');
+  assert.equal((await api.requestCaptainOfficialGroupAccessCode(user, { source: 'magic_link', accessRequestId: 2 })).status, 'unavailable', 'membership checks fail closed outside the configured official group');
   assert.equal(freshReads.length, readsBeforeWrongGroup, 'no participant lookup is performed for another group');
   assert.equal(sentMessages.length, messagesBeforeUnavailable + 1, 'no code is sent after a non-official-group check');
   assert.ok(audits.some((entry) => entry[0] === 'captain.group_access.revoked'));

@@ -20,7 +20,7 @@ assert.doesNotMatch(server, /app\.post\("\/api\/captain\/whatsapp\/(?:request-co
   'the alternate WhatsApp-code API routes are removed');
 assert.match(server, /app\.post\("\/api\/captain\/group-access\/verify"/,
   'the separate one-time-link flow retains its WhatsApp-code verification route');
-assert.match(server, /async function completeCaptainPhoneLogin\(user, res\)[\s\S]*?getCaptainOfficialGroupMembership\(user\.phone\)[\s\S]*?setCaptainSessionCookie\(res, token\)/,
+assert.match(server, /async function completeCaptainPhoneLogin\(user, res, accessRequestId\)[\s\S]*?getCaptainOfficialGroupMembership\(user\.phone\)[\s\S]*?setCaptainSessionCookie\(res, token\)/,
   'phone-only login creates a direct session only after current official-group membership is verified');
 const pinLoginRoute = server.slice(server.indexOf('app.post("/api/captain/login"'), server.indexOf('app.delete("/api/captain/account"'));
 assert.doesNotMatch(pinLoginRoute, /requestCaptainOfficialGroupAccessCode\(/,

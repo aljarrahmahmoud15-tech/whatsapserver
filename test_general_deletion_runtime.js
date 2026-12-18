@@ -26,6 +26,7 @@ const handler = [
 async function run(message, overrides = {}) {
   const calls = { deletions: [], notices: [], audits: [] };
   const context = {
+    isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\\+/, "").replace(/^00/, "") === "962782192665",
     configuredRuntimeGroupId: () => GROUP,
     isIncomingVoiceMessage: () => false,
     generalMessageDeletionEnabled: () => overrides.enabled !== false,

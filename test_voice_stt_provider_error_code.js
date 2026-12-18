@@ -149,5 +149,5 @@ test("the diagnostic is label-only: no new provider call, no header or message r
   assert.match(transcribeSlice, /speech_to_text_http_\$\{response\.status\}:\$\{providerErrorCode\}/);
   assert.match(transcribeSlice, /speech_to_text_http_\$\{response\.status\}`/);
   // Every capture point that writes voice error codes must still bound the stored length.
-  assert.equal(source.match(/String\(error\?\.message \|\| error\)\.slice\(0, 120\)/g).length, 4);
+  assert.equal(source.match(/String\(error\?\.message \|\| error\)\.slice\(0, 120\)/g).length, 7);
 });

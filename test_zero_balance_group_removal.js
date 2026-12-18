@@ -303,25 +303,47 @@ function makeHarness(options = {}) {
   assert.equal(firstConcurrentResponse.statusCode, 202);
   assert.equal(concurrent.removedParticipantIds.length, 1, 'the same preview must not run two removals');
 
-  const uncertain = makeHarness({ failContextReadAt: 4, cleanGroup: true });
-  const uncertainPreview = uncertain.response();
-  await uncertain.route('POST', '/api/admin/group/zero-balance-removals/preview')({ body: { groupId: uncertain.groupId } }, uncertainPreview);
-  const uncertainExecute = uncertain.response();
-  await uncertain.route('POST', '/api/admin/group/zero-balance-removals/execute')({ body: {
-    previewId: uncertainPreview.body.previewId,
-    fingerprint: uncertainPreview.body.fingerprint,
-    expectedCount: uncertainPreview.body.summary.count,
-    confirmation: 'REMOVE_ZERO_BALANCE_MEMBERS_FROM_OFFICIAL_GROUP_V1',
-  } }, uncertainExecute);
-  await uncertain.getPendingWork();
-  const uncertainStatus = uncertain.response();
-  uncertain.route('GET', '/api/admin/group/zero-balance-removals/status')({ query: { operationId: uncertainExecute.body.operationId } }, uncertainStatus);
-  assert.equal(uncertainStatus.body.operation.status, 'uncertain');
-  assert.equal(uncertainStatus.body.operation.results[0].status, 'unknown');
-  const uncertainAudit = uncertain.auditEvents.find((event) => event[0] === 'group.zero_balance_member.removal_unknown');
-  assert.equal(uncertainAudit[3].groupMembershipChanged, 'unknown', 'audit must not claim that an unverified request left membership unchanged');
-  assert.equal(uncertainStatus.body.operation.accountMutation, false);
-  assert.equal(uncertainStatus.body.operation.financialMutation, false);
+  // Owner-approved 2026-12-06: removal is confirmed from a forced fresh page snapshot, not from the
+  // chat context. A later context-read failure must neither undo a confirmed removal nor repeat it.
+  {
+    const uncertain = makeHarness({ failContextReadAt: 4, cleanGroup: true });
+    const uncertainPreview = uncertain.response();
+    await uncertain.route('POST', '/api/admin/group/zero-balance-removals/preview')({ body: { groupId: uncertain.groupId } }, uncertainPreview);
+    const uncertainExecute = uncertain.response();
+    await uncertain.route('POST', '/api/admin/group/zero-balance-removals/execute')({ body: {
+      previewId: uncertainPreview.body.previewId,
+      fingerprint: uncertainPreview.body.fingerprint,
+      expectedCount: uncertainPreview.body.summary.count,
+      confirmation: 'REMOVE_ZERO_BALANCE_MEMBERS_FROM_OFFICIAL_GROUP_V1',
+    } }, uncertainExecute);
+    await uncertain.getPendingWork();
+    const uncertainStatus = uncertain.response();
+    uncertain.route('GET', '/api/admin/group/zero-balance-removals/status')({ query: { operationId: uncertainExecute.body.operationId } }, uncertainStatus);
+    assert.equal(uncertainStatus.body.operation.status, 'succeeded', 'a post-removal context read failure keeps the snapshot-confirmed result');
+    assert.equal(uncertainStatus.body.operation.results[0].status, 'removed');
+    assert.equal(uncertain.removedParticipantIds.length, 1, 'the removal is never repeated');
+    assert.equal(uncertainStatus.body.operation.accountMutation, false);
+    assert.equal(uncertainStatus.body.operation.financialMutation, false);
+    assert.ok(!uncertain.auditEvents.some((event) => event[0] === 'group.zero_balance_member.removal_unknown'));
+  }
+
+  // A context-read failure before the removal request blocks the whole removal.
+  {
+    const blocked = makeHarness({ failContextReadAt: 2, cleanGroup: true });
+    const blockedPreview = blocked.response();
+    await blocked.route('POST', '/api/admin/group/zero-balance-removals/preview')({ body: { groupId: blocked.groupId } }, blockedPreview);
+    const blockedExecute = blocked.response();
+    await blocked.route('POST', '/api/admin/group/zero-balance-removals/execute')({ body: {
+      previewId: blockedPreview.body.previewId,
+      fingerprint: blockedPreview.body.fingerprint,
+      expectedCount: blockedPreview.body.summary.count,
+      confirmation: 'REMOVE_ZERO_BALANCE_MEMBERS_FROM_OFFICIAL_GROUP_V1',
+    } }, blockedExecute);
+    await blocked.getPendingWork();
+    assert.notEqual(blockedExecute.statusCode, 202, 're-verification failure must refuse the execute call');
+    assert.equal(blockedExecute.body.operation, undefined);
+    assert.equal(blocked.removedParticipantIds.length, 0, 'no member is removed when the group cannot be re-verified');
+  }
 
   const restarted = makeHarness({ operationRows: harness.operationRows });
   const restartedStatus = restarted.response();

@@ -47,7 +47,7 @@ assert.ok(server.includes("WHERE id=? AND status='issued' AND sent_at IS NULL"),
 assert.ok(server.includes('function topupCardTextMessage'), 'card text fallback has a dedicated formatter');
 assert.ok(server.includes('topup_card.sent_text_fallback'), 'text fallback delivery is audited without exposing the code');
 assert.ok(server.includes('res.json({ success: true, status: "sent", deliveryMode });'), 'delivery response does not expose the card code');
-const deliveryBlock = server.slice(server.indexOf('function topupCardTextMessage'), server.indexOf('app.post("/api/redeem"'));
+const deliveryBlock = server.slice(server.indexOf('function topupCardTextMessage'), server.indexOf('\napp.post("/api/admin/captains/fixed-pin/apply"'));
 assert.ok(deliveryBlock.indexOf('if (!sent) return res.status(504)') < deliveryBlock.indexOf('UPDATE topup_cards SET sent_at=?'), 'sent_at is updated only after WhatsApp confirms delivery');
 assert.doesNotMatch(deliveryBlock, /@c\.us/, 'stored card delivery must not force a legacy c.us recipient id');
 assert.doesNotMatch(deliveryBlock, /console\.(?:log|error)[^\n]*code/, 'card code must not be written to console logs');

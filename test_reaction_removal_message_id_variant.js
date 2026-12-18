@@ -105,6 +105,7 @@ function createFixture() {
 function makeContext(db, audits) {
   return {
     db,
+    ORDER_SETTLEMENT_EXEMPT_STATE: "exempt_below_min",
     messageIdCore: undefined,
     sourceMessageIdsEqual: undefined,
     findCaptainByPhone(phone) {

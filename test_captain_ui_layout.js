@@ -104,9 +104,9 @@ for (const id of ['classic', 'taj', 'red-white', 'rahlati', 'compact']) {
 
 // 7) لا تتضمن واجهة الكابتن طلبًا لتغيير التصميم بعد تثبيت المظهر؛ مسارات التشغيل تبقى كما هي.
 const EXPECTED = [
-  '/api/captain/access', '/api/captain/group-access/verify', '/api/captain/invites/', '/api/captain/login', '/api/captain/login-link/exchange',
+  '/api/captain/access', '/api/captain/access-requests', '/api/captain/group-access/verify', '/api/captain/invites/', '/api/captain/login', '/api/captain/login-link/exchange',
   '/api/captain/logout', '/api/captain/overview', '/api/captain/redeem-card', '/api/captain/register',
-  '/api/captain/topup-request', '/api/captain/withdrawal-requests', '/api/support/tickets',
+  '/api/captain/topup-request', '/api/captain/topup-request-five', '/api/captain/topup-request-five/status', '/api/captain/withdrawal-requests', '/api/support/tickets',
 ];
 const found = [...new Set((captain.match(/\/api\/[a-z0-9\/_-]+/gi) || []).map((p) => p.replace(/\/$/, '')))].sort();
 assert.deepEqual(found.map((p) => p.replace(/^\/api\/captain\/invites$/, '/api/captain/invites/')).sort(), EXPECTED.slice().sort(),
@@ -119,8 +119,8 @@ assert.doesNotMatch(captain, /wallet-adjust|commission-withdrawal|\/api\/staff\/
 assert.doesNotMatch(captain, /id="captain-change-pin-form"|\/api\/captain\/change-pin|pin-recovery|forgot-pin-btn|captain-pin-private-note|إدارة رمز الكابتن|تغيير رمز الدخول|استعادة رمز الدخول/);
 assert.doesNotMatch(captain, /id="pin"/);
 assert.match(captain, /placeholder="07xxxxxxxx"/);
-assert.match(captain, /async function loginCaptain\(phone\)/);
-assert.match(captain, /JSON\.stringify\(\{phone\}\)/);
+assert.match(captain, /async function loginCaptain\(phone(?:, approved = false)?\)/);
+assert.match(captain, /JSON\.stringify\(\s*(?:\{phone\}|body)\s*\)/);
 assert.doesNotMatch(captain.slice(captain.indexOf('async function loginCaptain'), captain.indexOf("$('#registration-form')")), /requiresGroupVerification|beginGroupVerification/);
 assert.doesNotMatch(captain, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/);
 assert.match(captain, /\/api\/captain\/group-access\/verify/);
