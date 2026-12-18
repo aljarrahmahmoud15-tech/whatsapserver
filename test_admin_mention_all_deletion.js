@@ -26,6 +26,7 @@ const ctx = {
   isOfficialGroupTarget: (g) => g === "120363000000000000@g.us",
   isOfficialGroupDeletionExemptPhone: (p) => ["962782192665","962782023233"].includes("962" + String(p||"").replace(/\D/g,"").replace(/^0/,"")),
   connectedBotPhone: () => "779111222",
+  isOfficialGroupMessageSenderProtected: (p) => String(p||"") === "7796532858",
   phoneWithCountry: (p) => "962" + String(p).replace(/\D/g, "").replace(/^0/, ""),
   officialGroupAdminSnapshotReady: () => true,
   officialGroupAdminPhones: new Set(["962779000001"]),
