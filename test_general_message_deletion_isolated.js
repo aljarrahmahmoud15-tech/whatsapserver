@@ -48,6 +48,7 @@ const handlerSandbox = {
   phoneWithCountry: (phone) => String(phone || ""),
   isGroupSetupOwner: () => false,
   isBotPhone: () => false,
+  isOfficialGroupUnapprovedKeepPhone: () => false,
   isOfficialGroupAdminPhone: () => false,
   officialGroupAdminSnapshotReady: () => true,
   serializedMessageId: (message) => message?.id || "",

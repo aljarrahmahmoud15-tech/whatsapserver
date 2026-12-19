@@ -13,7 +13,14 @@ function grab(name) {
 assert(src.includes("isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)") , "exemption wired into the voice protected-sender check");
 assert.strictEqual(src.split("isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)").length - 1, 1, "only the voice policy keeps the exempt-phone list");
 // Owner order 2026-12-19: unapproved general messages are kept only for group admins (+bot).
-assert.ok(src.includes("if (!normalizedPhone || isBotPhone(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {"), "general unapproved deletion exempts only the bot number and the admins");
+assert.ok(src.includes("if (!normalizedPhone || isBotPhone(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupUnapprovedKeepPhone(normalizedPhone)) {"), "general unapproved deletion exempts only bot, admins and the owner keep list");
+const keepHelpers = src.slice(src.indexOf("const OFFICIAL_GROUP_UNAPPROVED_KEEP_PHONES_SETTING_KEY"), src.indexOf("function messageSenderPhoneForProtection"));
+const keepCtx = { getSetting: () => null, phoneWithCountry: (v) => String(v || "").replace(/[^0-9]/g, "").replace(/^00/, "").replace(/^0/, "962") };
+vm.createContext(keepCtx);
+vm.runInContext(keepHelpers + "\nthis.isKeep = isOfficialGroupUnapprovedKeepPhone; this.list = officialGroupUnapprovedKeepPhones;", keepCtx);
+assert.equal(keepCtx.list().size, 12, "the owner keep list has the 12 unique numbers");
+for (const phone of ["962788171786","962787400067","962790636381","962778754669","962777163063","962798690353","962788005405","962779709696","962796114017","962785772155","962775741160","962779169448"]) assert.equal(keepCtx.isKeep(phone), true, `${phone} kept`);
+assert.equal(keepCtx.isKeep("0791234567"), false, "other captain not kept");
 assert.ok(src.includes("if (!participant?.isAdmin && !participant?.isSuperAdmin) continue;"), "superadmins count as admins");
 const generalStart = src.indexOf("async function handleIncomingGeneralMessageDeletionPolicy");
 const generalGuard = src.slice(generalStart, src.indexOf("officialGroupAdminSnapshotReady()", generalStart));

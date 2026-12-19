@@ -6909,6 +6909,19 @@ function isOfficialGroupMessageSenderProtected(phone) {
   const normalized = phoneWithCountry(phone);
   return Boolean(normalized) && officialGroupMessageSenderProtectedPhones().has(normalized);
 }
+// Owner order 2026-12-20: unapproved (non-order) messages in the official group from these captain
+// numbers are never deleted; together with the group admins and the bot number. Owner-editable setting.
+const OFFICIAL_GROUP_UNAPPROVED_KEEP_PHONES_SETTING_KEY = "official_group_unapproved_keep_phones";
+const DEFAULT_OFFICIAL_GROUP_UNAPPROVED_KEEP_PHONES = ["962788171786", "962787400067", "962790636381", "962778754669", "962777163063", "962798690353", "962788005405", "962779709696", "962796114017", "962785772155", "962775741160", "962779169448"];
+function officialGroupUnapprovedKeepPhones() {
+  const raw = getSetting(OFFICIAL_GROUP_UNAPPROVED_KEEP_PHONES_SETTING_KEY, null);
+  const list = Array.isArray(raw) ? raw : (typeof raw === "string" && raw.trim() ? raw.split(",") : DEFAULT_OFFICIAL_GROUP_UNAPPROVED_KEEP_PHONES);
+  return new Set(list.map((p) => phoneWithCountry(String(p || "").trim())).filter(Boolean));
+}
+function isOfficialGroupUnapprovedKeepPhone(phone) {
+  const normalized = phoneWithCountry(phone);
+  return Boolean(normalized) && officialGroupUnapprovedKeepPhones().has(normalized);
+}
 function messageSenderPhoneForProtection(message) {
   if (!message || message.fromMe === true) return "";
   const raw = message.author || message._data?.author || message.from || "";
@@ -7240,7 +7253,7 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
   const normalizedPhone = phoneWithCountry(senderPhone);
   // Owner order 2026-12-20: in the official group only the bot number and the group admins
   // (moderators/superadmins) are exempt from unapproved-message deletion; everything else is deleted.
-  if (!normalizedPhone || isBotPhone(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {
+  if (!normalizedPhone || isBotPhone(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupUnapprovedKeepPhone(normalizedPhone)) {
     audit("general_message_deletion.skipped_protected_sender", "message", serializedMessageId(message) || "unknown", { groupId, protectedSender: true, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "protected_sender" };
   }

@@ -107,6 +107,7 @@ function buildSandbox(world, counters) {
     updateOfficialGroupAdminSnapshot: () => {},
     isGroupSetupOwner: () => false,
     isBotPhone: () => false,
+    isOfficialGroupUnapprovedKeepPhone: () => false,
     isOfficialGroupAdminPhone: () => false,
     isIncomingVoiceMessage: () => false,
     isWalletKeywordMessage: (message) => /محفظة|محفظه|شحن|بطاقة/.test(String(message?.body || "")),
