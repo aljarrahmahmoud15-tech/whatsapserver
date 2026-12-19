@@ -33,6 +33,7 @@ async function run(message, overrides = {}) {
     generalMessageDeletionEmergencyStopped: () => false,
     phoneWithCountry: (value) => String(value || '').replace(/[^0-9]/g, ''),
     isGroupSetupOwner: () => false,
+    isBotPhone: () => false,
     isOfficialGroupAdminPhone: () => overrides.senderIsAdmin === true,
     officialGroupAdminSnapshotReady: () => true,
     serializedMessageId: (msg) => msg.id?._serialized || null,

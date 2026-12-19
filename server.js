@@ -6854,7 +6854,7 @@ function updateOfficialGroupAdminSnapshot(groupId, snapshot) {
   officialGroupSnapshotGeneration = connectionGeneration;
   const admins = new Set();
   for (const participant of snapshot.participants) {
-    if (!participant?.isAdmin) continue;
+    if (!participant?.isAdmin && !participant?.isSuperAdmin) continue;
     const phone = phoneWithCountry(participant.user || participant.id || "");
     if (phone) admins.add(phone);
   }
@@ -7238,9 +7238,9 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
     return { status: "paused", reason: "owner_emergency_stop" };
   }
   const normalizedPhone = phoneWithCountry(senderPhone);
-  // Owner order 2026-12-19: in the official group only the group admins (and the bot itself) are
-  // exempt from unapproved-message deletion; every other unapproved message is deleted.
-  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {
+  // Owner order 2026-12-20: in the official group only the bot number and the group admins
+  // (moderators/superadmins) are exempt from unapproved-message deletion; everything else is deleted.
+  if (!normalizedPhone || isBotPhone(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {
     audit("general_message_deletion.skipped_protected_sender", "message", serializedMessageId(message) || "unknown", { groupId, protectedSender: true, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "protected_sender" };
   }

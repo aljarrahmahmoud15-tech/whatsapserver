@@ -47,6 +47,7 @@ const handlerSandbox = {
   isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
   phoneWithCountry: (phone) => String(phone || ""),
   isGroupSetupOwner: () => false,
+  isBotPhone: () => false,
   isOfficialGroupAdminPhone: () => false,
   officialGroupAdminSnapshotReady: () => true,
   serializedMessageId: (message) => message?.id || "",
@@ -75,9 +76,14 @@ vm.runInNewContext(`${source.slice(handlerStart, handlerEnd)}\nthis.handle = han
   assert.equal(image.status, "skipped");
   const wrongGroup = await handlerSandbox.handle({ id: "wrong", body: "رسالة عشوائية", type: "chat" }, { groupId: "other@g.us", senderPhone: "962790000001" });
   assert.equal(wrongGroup.status, "not_applicable");
+  // Owner order 2026-12-20: a non-bot owner is no longer exempt; only the bot number is.
   handlerSandbox.isGroupSetupOwner = () => true;
   const owner = await handlerSandbox.handle({ id: "owner", body: "رسالة عشوائية", type: "chat" }, { groupId: "official-test@g.us", senderPhone: "962790000002" });
-  assert.equal(owner.status, "skipped");
+  assert.notEqual(owner.status, "skipped", "non-bot owner message is not protected any more");
+  handlerSandbox.isBotPhone = (phone) => String(phone || "").endsWith("790000002");
+  const bot = await handlerSandbox.handle({ id: "bot", body: "رسالة عشوائية", type: "chat" }, { groupId: "official-test@g.us", senderPhone: "962790000002" });
+  assert.equal(bot.status, "skipped", "bot number is exempt");
+  handlerSandbox.isBotPhone = () => false;
   handlerSandbox.isGroupSetupOwner = () => false;
   handlerSandbox.isOfficialGroupAdminPhone = () => true;
   const admin = await handlerSandbox.handle({ id: "admin", body: "رسالة عشوائية", type: "chat" }, { groupId: "official-test@g.us", senderPhone: "962790000003" });

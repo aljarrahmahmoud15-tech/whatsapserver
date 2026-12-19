@@ -13,7 +13,8 @@ function grab(name) {
 assert(src.includes("isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)") , "exemption wired into the voice protected-sender check");
 assert.strictEqual(src.split("isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone)").length - 1, 1, "only the voice policy keeps the exempt-phone list");
 // Owner order 2026-12-19: unapproved general messages are kept only for group admins (+bot).
-assert.ok(src.includes("if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {"), "general unapproved deletion exempts only admins and the bot");
+assert.ok(src.includes("if (!normalizedPhone || isBotPhone(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {"), "general unapproved deletion exempts only the bot number and the admins");
+assert.ok(src.includes("if (!participant?.isAdmin && !participant?.isSuperAdmin) continue;"), "superadmins count as admins");
 const generalStart = src.indexOf("async function handleIncomingGeneralMessageDeletionPolicy");
 const generalGuard = src.slice(generalStart, src.indexOf("officialGroupAdminSnapshotReady()", generalStart));
 assert.ok(!generalGuard.includes("isOfficialGroupDeletionExemptPhone") && !generalGuard.includes("isOfficialGroupMessageSenderProtected"), "general policy no longer exempts extra phones or protected senders");
