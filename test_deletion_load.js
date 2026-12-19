@@ -97,6 +97,9 @@ function buildSandbox(world, counters) {
     configuredRuntimeGroupId: () => GROUP,
     isConfiguredGroup: (groupId) => groupId === GROUP,
     isOfficialGroupDeletionExemptPhone: (phone) => String(phone || "").replace(/^\+/, "").replace(/^00/, "") === "962782192665",
+    // Owner order 2026-12-19: general unapproved deletion exempts only admins (+bot), not exempt phones.
+    isOfficialGroupMessageSenderProtected: () => false,
+    messageSenderPhoneForProtection: (m) => String(m?._data?.author || m?.author || "").split("@")[0],
     generalMessageDeletionEnabled: () => true,
     generalMessageDeletionEmergencyStopped: () => false,
     officialGroupAdminSnapshotReady: () => true,

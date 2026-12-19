@@ -7238,7 +7238,9 @@ async function handleIncomingGeneralMessageDeletionPolicy(message, { groupId, se
     return { status: "paused", reason: "owner_emergency_stop" };
   }
   const normalizedPhone = phoneWithCountry(senderPhone);
-  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone) || isOfficialGroupDeletionExemptPhone(normalizedPhone) || isOfficialGroupMessageSenderProtected(normalizedPhone)) {
+  // Owner order 2026-12-19: in the official group only the group admins (and the bot itself) are
+  // exempt from unapproved-message deletion; every other unapproved message is deleted.
+  if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {
     audit("general_message_deletion.skipped_protected_sender", "message", serializedMessageId(message) || "unknown", { groupId, protectedSender: true, financialMutation: false, orderMutation: false });
     return { status: "skipped", reason: "protected_sender" };
   }

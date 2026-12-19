@@ -44,7 +44,9 @@ for (const n of ["officialGroupMessageSenderProtectedPhones", "isOfficialGroupMe
   assert.strictEqual(r.reason, "exempt_sender", "reason");
   assert.ok(audits.some((a) => a[0] === "admin_mention_all_deletion.skipped_protected_message_sender"), "audit written");
   // source checks for every deletion path
-  assert.ok((src.match(/isOfficialGroupDeletionExemptPhone\(normalizedPhone\) \|\| isOfficialGroupMessageSenderProtected\(normalizedPhone\)/g) || []).length === 2, "voice+general guarded");
+  assert.ok((src.match(/isOfficialGroupDeletionExemptPhone\(normalizedPhone\) \|\| isOfficialGroupMessageSenderProtected\(normalizedPhone\)/g) || []).length === 1, "voice guarded");
+  // Owner order 2026-12-19: the general unapproved policy keeps only admins (+bot).
+  assert.ok(src.includes("if (!normalizedPhone || isGroupSetupOwner(normalizedPhone) || isOfficialGroupAdminPhone(normalizedPhone)) {"), "general policy is admins-only");
   assert.ok(src.includes("isOfficialGroupMessageSenderProtected(messageSenderPhoneForProtection(context.message))"), "central guard");
   assert.ok(src.includes("isCaptainAcceptance(quotedBody) && !isOfficialGroupMessageSenderProtected(messageSenderPhoneForProtection(quotedForRecovery))"), "owner quoted acceptance guarded");
   console.log("test_protected_message_sender: ALL PASSED");
