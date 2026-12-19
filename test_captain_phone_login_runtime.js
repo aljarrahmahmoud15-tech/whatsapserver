@@ -20,10 +20,11 @@ const captainLookup = sliceBetween('function findCaptainByPhone(', '\nfunction p
 const accessHelpers = sliceBetween('const CAPTAIN_GROUP_ACCESS_PURPOSE = "official_group_access";', 'async function resolveReadableGroupChat(groupId)', 'production captain group membership and session helpers');
 const sessionValidator = sliceBetween('async function validateCaptainSessionGroupAccess(session) {', '\nasync function requireCaptain', 'production live membership session guard');
 const accessRequestHelpers = sliceBetween('function inviteTokenHash(token) {', 'function expireCaptainInvites()', 'production owner-approved access request helpers');
+const autoLoginFlag = sliceBetween('const CAPTAIN_GROUP_AUTO_LOGIN_ENABLED', '\n', 'production captain group auto-login flag');
 const completeLogin = sliceBetween('async function completeCaptainPhoneLogin(user, res, accessRequestId) {', '\nasync function resolveReadableGroupChat(groupId)', 'production phone-only login completion');
 const loginRoute = sliceBetween('app.post("/api/captain/login", async (req, res) => {', '\napp.delete("/api/captain/account"', 'production phone-only login route');
 
-test('Captain phone-only login accepts local 07 and retains rate, account, and group gates without PIN or OTP', async (t) => {
+async function runLoginSuite(t, autoLoginEnv) {
   const databasePath = path.join(os.tmpdir(), `captain-phone-login-${process.pid}-${crypto.randomBytes(5).toString('hex')}.sqlite`);
   const db = new Database(databasePath);
   t.after(() => {
@@ -116,6 +117,7 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
     clientAddress: (req) => String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || ''),
     CAPTAIN_ACCESS_REQUEST_TTL_MS: 15 * 60 * 1000,
     notifyOperations: async () => {},
+    process: { env: { CAPTAIN_GROUP_AUTO_LOGIN: autoLoginEnv } },
     sha256Hex: (value) => crypto.createHash('sha256').update(String(value)).digest('hex'),
     jwt: {
       sign(payload, secret, options) {
@@ -128,7 +130,7 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
   };
 
   vm.runInNewContext(
-    `${rateLimitHelpers}\n${captainLookup}\n${accessHelpers}\n${sessionValidator}\n${accessRequestHelpers}\n${completeLogin}\n${loginRoute}\nthis.__loginTest = { validateCaptainSessionGroupAccess, invalidateCaptainGroupMembershipCache };`,
+    `${autoLoginFlag}\n${rateLimitHelpers}\n${captainLookup}\n${accessHelpers}\n${sessionValidator}\n${accessRequestHelpers}\n${completeLogin}\n${loginRoute}\nthis.__loginTest = { validateCaptainSessionGroupAccess, invalidateCaptainGroupMembershipCache };`,
     context,
     { timeout: 3000 },
   );
@@ -154,21 +156,36 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
     api.invalidateCaptainGroupMembershipCache();
     return invoke({ phone }, client);
   }
-  const first = await directLogin(localPhone, 'fixture-direct');
-  assert.equal(first.statusCode, 200, 'an official-group member logs in directly without owner approval');
-  assert.equal(first.body.authMethod, 'phone_only');
-  assert.ok(first.sessionToken, 'direct login issues the captain session');
-  const autoRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE source='auto_official_group_member' ORDER BY id DESC LIMIT 1").get();
-  assert.deepEqual(autoRow, { status: 'consumed', source: 'auto_official_group_member' }, 'the automatic approval is recorded and consumed once');
-  memberPresent = false; api.invalidateCaptainGroupMembershipCache();
-  const nonMemberDirect = await invoke({ phone: localPhone }, 'fixture-direct-nonmember');
-  assert.equal(nonMemberDirect.statusCode, 202, 'a confirmed non-member still waits for owner approval');
-  assert.equal(nonMemberDirect.sessionToken, null);
-  snapshotAvailable = false; api.invalidateCaptainGroupMembershipCache();
-  const unavailableDirect = await invoke({ phone: localPhone }, 'fixture-direct-unavailable');
-  assert.equal(unavailableDirect.statusCode, 503, 'uncertain membership fails closed and creates no approval');
-  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='auto_official_group_member'").get().c, 1);
-  snapshotAvailable = true;
+  if (autoLoginEnv) {
+    const first = await directLogin(localPhone, 'fixture-direct');
+    assert.equal(first.statusCode, 200, 'with explicit opt-in an official-group member logs in directly');
+    assert.equal(first.body.authMethod, 'phone_only');
+    assert.ok(first.sessionToken, 'direct login issues the captain session');
+    const autoRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE source='auto_official_group_member' ORDER BY id DESC LIMIT 1").get();
+    assert.deepEqual(autoRow, { status: 'consumed', source: 'auto_official_group_member' }, 'the automatic approval is recorded and consumed once');
+    memberPresent = false; api.invalidateCaptainGroupMembershipCache();
+    const nonMemberDirect = await invoke({ phone: localPhone }, 'fixture-direct-nonmember');
+    assert.equal(nonMemberDirect.statusCode, 202, 'a confirmed non-member still waits for owner approval');
+    assert.equal(nonMemberDirect.sessionToken, null);
+    snapshotAvailable = false; api.invalidateCaptainGroupMembershipCache();
+    const unavailableDirect = await invoke({ phone: localPhone }, 'fixture-direct-unavailable');
+    assert.equal(unavailableDirect.statusCode, 503, 'uncertain membership fails closed and creates no approval');
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='auto_official_group_member'").get().c, 1);
+    snapshotAvailable = true;
+  } else {
+    const readsBefore = freshReads.length;
+    const memberDirect = await invoke({ phone: localPhone }, 'fixture-direct');
+    assert.equal(memberDirect.statusCode, 202, 'by default even an official-group member waits for owner approval');
+    assert.equal(memberDirect.body.code, 'captain_owner_approval_pending');
+    assert.equal(memberDirect.sessionToken, null, 'no session is issued before owner approval');
+    assert.equal(freshReads.length, readsBefore, 'the default policy performs no automatic membership auto-approval read');
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='auto_official_group_member'").get().c, 0, 'no automatic approval rows are created');
+    const pendingRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE request_token_hash=?").get(context.sha256Hex(memberDirect.body.accessRequestToken));
+    assert.deepEqual(pendingRow, { status: 'pending', source: 'phone_login' });
+    const stillPending = await invoke({ phone: localPhone, accessRequestToken: memberDirect.body.accessRequestToken }, 'fixture-direct-again');
+    assert.equal(stillPending.statusCode, 202, 'the waiting captain sees the pending status, not a session');
+    assert.equal(stillPending.sessionToken, null);
+  }
   // Owner-approval fallback: the captain asks for access, the owner approves in the dashboard, then the captain retries with the token.
   async function requestAccess(phone, client) {
     memberPresent = false;
@@ -282,4 +299,9 @@ test('Captain phone-only login accepts local 07 and retains rate, account, and g
 
   assert.equal(db.prepare('SELECT wallet_cents FROM users WHERE id=1').get().wallet_cents, 12500, 'no wallet mutation occurs during login');
   assert.equal(sentMessages.length, 0, 'none of the login checks sends WhatsApp messages');
-});
+}
+for (const [label, autoLoginEnv] of [['owner approval only by default', ''], ['explicitly enabled direct member login', 'true']]) {
+  test(`Captain phone-only login accepts local 07 and retains rate, account, and group gates without PIN or OTP (${label})`, async (t) => {
+    await runLoginSuite(t, autoLoginEnv);
+  });
+}

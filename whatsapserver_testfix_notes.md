@@ -8,3 +8,5 @@
 - Admin @الكل messages never deleted (10db166).
 - Wallet keyword reply: البنك العربي الاسلامي / DARBRIHAN / بشار نصيرات / https://alwatan-vip-frankfurt-dvlp.onrender.com/captain (c712eec).
 - Owner-protected captains (no delete): 962788171786 962787400067 962790636381 962778754669 962777163063 962798690353 962788005405 962779709696 962796114017 962775741160 962785772155 962779169448 (+bot numbers).
+- 2026-12-19: BOT_PHONE=962771171953 (owner-approved), WHATSAPP_CLIENT_ID=waslni-962771171953. Official group switched to 120363433814059497@g.us («ًوصلني», invite GPMR0xvyTisBBbQOeKwqlV, 13 members, bot admin). Previous groups: 120363431107036255 (410), 120363430812277737 (190, bot not member). Old-session-profiles for 962771171953 archived. New route /api/admin/group/membership-check.
+- 2026-12-19: owner: captain login only with owner approval. Added CAPTAIN_GROUP_AUTO_LOGIN flag (default off) gating tryAutoApproveOfficialGroupCaptainLogin. test_captain_phone_login_runtime covers both modes.

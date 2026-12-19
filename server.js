@@ -194,6 +194,9 @@ const CAPTAIN_ACCESS_CARD_DEFAULT = false;
 const CAPTAIN_ACCESS_REAPPROVAL_RESET_SETTING_KEY = "captain_access_reapproval_reset_v1";
 const CAPTAIN_ACCESS_REQUEST_TTL_MS = 15 * 60 * 1000;
 const CAPTAIN_ACCESS_APPROVAL_TTL_MS = 10 * 60 * 1000;
+// Owner-only approval by default: no captain (including official-group members) gets a session
+// until the owner approves. Set CAPTAIN_GROUP_AUTO_LOGIN=true only to re-enable direct member login.
+const CAPTAIN_GROUP_AUTO_LOGIN_ENABLED = ["true", "1", "yes", "on"].includes(String(process.env.CAPTAIN_GROUP_AUTO_LOGIN || "").trim().toLowerCase());
 function captainAccessCardEnabled() {
   return readBooleanSetting(CAPTAIN_ACCESS_CARD_SETTING_KEY, CAPTAIN_ACCESS_CARD_DEFAULT);
 }
@@ -15470,6 +15473,7 @@ function createAutoApprovedCaptainAccessRequest(phone, captainUserId) {
   return { id: Number(result.lastInsertRowid) };
 }
 async function tryAutoApproveOfficialGroupCaptainLogin(user) {
+  if (!CAPTAIN_GROUP_AUTO_LOGIN_ENABLED) return { status: "owner_approval_required" };
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) return { status: "owner_approval_required" };
   if (!user.active || user.account_status !== "active") return { status: "owner_approval_required" };
   const membership = await getCaptainOfficialGroupMembership(user.phone);
@@ -15988,7 +15992,7 @@ app.post("/api/captain/login", async (req, res) => {
   const user = findCaptainByPhone(phone) || findCaptainByPhone(rawPhone);
   const accessRequestToken = String(req.body?.accessRequestToken || "").trim();
   if (!accessRequestToken) {
-    const autoApproval = await tryAutoApproveOfficialGroupCaptainLogin(user);
+    const autoApproval = CAPTAIN_GROUP_AUTO_LOGIN_ENABLED ? await tryAutoApproveOfficialGroupCaptainLogin(user) : { status: "owner_approval_required" };
     if (autoApproval.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
     if (autoApproval.status === "approved" && user) {
       if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "محاولات دخول كثيرة؛ حاول بعد قليل" });
