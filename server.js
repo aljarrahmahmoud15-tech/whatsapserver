@@ -17988,6 +17988,26 @@ app.patch("/api/admin/group/invite-link", requireOwnerAdmin, async (req, res) =>
   audit("group.invite_link.updated", "group", groupId, { mutation: "setting_only", inviteUrlHost: "chat.whatsapp.com", inviteCodeLength: inviteCode.length });
   return res.json({ success: true, mutation: "setting_only", groupId, inviteUrl, walletChanged: false });
 });
+// Read-only membership check for a group the bot is supposed to be in (group switch 2026-12-19).
+// Nothing is mutated unless the owner explicitly passes join=1 with an invite code.
+app.get("/api/admin/group/membership-check", requireOwnerAdmin, async (req, res) => {
+  const groupId = String(req.query.groupId || "").trim();
+  const code = String(req.query.code || "").split("/").filter(Boolean).pop()?.split("?")[0] || "";
+  if (!groupId.endsWith("@g.us") || !client || !isReady) return res.status(400).json({ success: false, error: "groupId أو WhatsApp غير جاهز" });
+  let joined = null;
+  try {
+    if (req.query.join === "1" && code) { joined = await withTimeout(client.acceptInvite(code), 60000, null).catch((e) => ({ error: String(e?.message || e).slice(0, 150) })); }
+    const chat = await withTimeout(client.getChatById(groupId), 20000, null);
+    if (!chat || !chat.isGroup) return res.json({ success: true, mutation: joined ? "invite_accept_attempted" : "none", botIsMember: false, joined, error: "bot_not_in_group" });
+    const parts = Array.isArray(chat.participants) ? chat.participants : [];
+    const botPhones = new Set([phoneWithCountry(BOT_PHONE), phoneWithCountry(BOT_PHONE_INTL), phoneWithCountry(connectedBotPhone?.() || "")].filter(Boolean));
+    const bot = parts.find((p) => botPhones.has(phoneWithCountry(String(p?.id?._serialized || p?.id || "").split("@")[0].split(":")[0])));
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, mutation: joined ? "invite_accept_attempted" : "none", joined, groupId, subject: chat.name || null, participants: parts.length, botIsMember: Boolean(bot), botIsAdmin: Boolean(bot && bot.isAdmin), adminCount: parts.filter((p) => p.isAdmin || p.isSuperAdmin).length, currentOfficialGroupId: WHATSAPP_GROUP_ID || null, matchesConfigured: groupId === WHATSAPP_GROUP_ID });
+  } catch (error) {
+    res.status(502).json({ success: false, mutation: joined ? "invite_accept_attempted" : "none", joined, botIsMember: false, error: boundedDiagnosticText(error?.message || error, 160) });
+  }
+});
 app.get("/api/admin/diagnostics/last-guide-video-send", requireAdmin, (req, res) => res.json({ telemetry: lastGuideVideoTelemetry }));
 app.get("/api/admin/group-messages", requireAdmin, adminReadLimiter, v27AdminReadCache("group-messages", 2000), (req, res) => {
   const groupId = String(req.query.groupId || getSetting("group_id", "")).trim();
