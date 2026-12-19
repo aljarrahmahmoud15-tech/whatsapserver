@@ -17994,16 +17994,20 @@ app.get("/api/admin/group/membership-check", requireOwnerAdmin, async (req, res)
   const groupId = String(req.query.groupId || "").trim();
   const code = String(req.query.code || "").split("/").filter(Boolean).pop()?.split("?")[0] || "";
   if (!groupId.endsWith("@g.us") || !client || !isReady) return res.status(400).json({ success: false, error: "groupId أو WhatsApp غير جاهز" });
-  let joined = null;
+  let joined = null; let joinRan = false; let joinedDebug = null;
   try {
-    if (req.query.join === "1" && code) { joined = await withTimeout(client.acceptInvite(code), 60000, null).catch((e) => ({ error: String(e?.message || e).slice(0, 150) })); }
+    if (String(req.query.join) === "1" && code) {
+      joinRan = true;
+      try { joined = await withTimeout(client.acceptInvite(code), 60000, null); joinedDebug = String(JSON.stringify(joined ?? null)).slice(0, 120); }
+      catch (e) { joinedDebug = "ERR " + String(e?.message || e).slice(0, 150); }
+    }
     const chat = await withTimeout(client.getChatById(groupId), 20000, null);
-    if (!chat || !chat.isGroup) return res.json({ success: true, mutation: joined ? "invite_accept_attempted" : "none", botIsMember: false, joined, error: "bot_not_in_group", debug: { join: req.query.join ?? null, codeLen: code.length } });
+    if (!chat || !chat.isGroup) return res.json({ success: true, mutation: joined ? "invite_accept_attempted" : "none", botIsMember: false, joined, error: "bot_not_in_group", debug: { join: req.query.join ?? null, codeLen: code.length, joinRan, joinedDebug } });
     const parts = Array.isArray(chat.participants) ? chat.participants : [];
     const botPhones = new Set([phoneWithCountry(BOT_PHONE), phoneWithCountry(BOT_PHONE_INTL), phoneWithCountry(connectedBotPhone?.() || "")].filter(Boolean));
     const bot = parts.find((p) => botPhones.has(phoneWithCountry(String(p?.id?._serialized || p?.id || "").split("@")[0].split(":")[0])));
     res.setHeader("Cache-Control", "no-store");
-    res.json({ success: true, mutation: joined ? "invite_accept_attempted" : "none", joined, groupId, subject: chat.name || null, participants: parts.length, botIsMember: Boolean(bot), botIsAdmin: Boolean(bot && bot.isAdmin), adminCount: parts.filter((p) => p.isAdmin || p.isSuperAdmin).length, currentOfficialGroupId: WHATSAPP_GROUP_ID || null, matchesConfigured: groupId === WHATSAPP_GROUP_ID, debug: { join: req.query.join ?? null, codeLen: code.length } });
+    res.json({ success: true, mutation: joined ? "invite_accept_attempted" : "none", joined, groupId, subject: chat.name || null, participants: parts.length, botIsMember: Boolean(bot), botIsAdmin: Boolean(bot && bot.isAdmin), adminCount: parts.filter((p) => p.isAdmin || p.isSuperAdmin).length, currentOfficialGroupId: WHATSAPP_GROUP_ID || null, matchesConfigured: groupId === WHATSAPP_GROUP_ID, debug: { join: req.query.join ?? null, codeLen: code.length, joinRan, joinedDebug } });
   } catch (error) {
     res.status(502).json({ success: false, mutation: joined ? "invite_accept_attempted" : "none", joined, botIsMember: false, error: boundedDiagnosticText(error?.message || error, 160) });
   }
