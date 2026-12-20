@@ -17850,7 +17850,9 @@ app.get("/api/admin/group/summary", requireAdmin, async (req, res) => {
       mutation: "none",
       groupId,
       groupName: snapshot.name || null,
-      participantCount: snapshot.participants.length,
+      // V26 displays human group members/captains; keep the raw WhatsApp
+      // participant count separately because it includes the bot identity.
+      participantCount: snapshot.participants.filter((participant) => !isBotPhone(groupParticipantPhone(participant))).length,
       participantRawCount: Number(snapshot.participantRawCount || snapshot.participants.length),
       participantSource: snapshot.participantSource || "unknown",
       generatedAt: now(),
