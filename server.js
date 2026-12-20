@@ -20260,6 +20260,75 @@ app.post("/api/admin/captains/owner-weekly-charge/apply", requireOwnerAdmin, adm
   const out = await executeOwnerWeeklyCharge("manual_owner");
   return res.status(out.status).json(out.body);
 });
+const OWNER_ZERO_OUTSIDE_CONFIRMATION = "OWNER_ZERO_OUTSIDE_GROUP_BALANCE_2026-12-20_A";
+async function ownerZeroOutsideGroupCandidates() {
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId || !isConfiguredGroup(groupId)) return { error: { status: 409, message: "لا يوجد قروب رسمي مضبوط" } };
+  if (!client || !isReady) return { error: { status: 503, message: "WhatsApp غير جاهز" } };
+  const chat = await readGroupSnapshot(groupId) || await resolveGroupChat(groupId);
+  if (!chat || !chat.isGroup) return { error: { status: 404, message: "القروب الرسمي غير متاح" } };
+  const normalize = (value) => phoneWithCountry(String(value || "").replace(/@c\.us$/, "").split(":")[0]);
+  const memberPhones = new Set((chat.participants || []).map(groupParticipantPhone).map(normalize).filter(Boolean));
+  const rows = db.prepare("SELECT id,phone,name,registration_name,wallet_cents FROM users WHERE role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL AND merged_into_user_id IS NULL AND wallet_cents>0 ORDER BY id").all();
+  const outside = [];
+  let protectedInside = 0;
+  for (const user of rows) {
+    const phone = normalize(user.phone);
+    if (memberPhones.has(phone)) { if (isProtectedOwnerIdentity(phone)) protectedInside += 1; continue; }
+    outside.push({ id: user.id, name: user.registration_name || user.name, phone, last4: String(user.phone || "").slice(-4), before: money(user.wallet_cents), beforeCents: Number(user.wallet_cents), after: "0.00" });
+  }
+  return { groupId, groupName: chat.name || null, memberCount: memberPhones.size, candidates: outside, protectedInside };
+}
+app.get("/api/admin/captains/owner-zero-outside-group/preview", requireOwnerAdmin, adminReadLimiter, async (req, res) => {
+  try {
+    const r = await ownerZeroOutsideGroupCandidates();
+    if (r.error) return res.status(r.error.status).json({ error: r.error.message });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, readOnly: true, financialMutation: false, groupName: r.groupName, memberCount: r.memberCount, count: r.candidates.length, totalCents: r.candidates.reduce((a, c) => a + c.beforeCents, 0), protectedInsideGroup: r.protectedInside, candidates: r.candidates });
+  } catch (error) { return res.status(500).json({ error: error.message }); }
+});
+async function executeOwnerZeroOutsideGroup(trigger = "manual_owner") {
+  const send = (status, body) => ({ status, body });
+  let r;
+  try { r = await ownerZeroOutsideGroupCandidates(); } catch (error) { return send(500, { error: error.message }); }
+  if (r.error) return send(r.error.status, { error: r.error.message, financialMutation: false });
+  let backupPath = null;
+  try {
+    const dir = path.join(DATA_DIR, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    backupPath = path.join(dir, `owner-zero-outside-group-${Date.now()}.sqlite`);
+    db.exec(`VACUUM INTO '${backupPath.replace(/'/g, "''")}'`);
+  } catch (error) { return send(500, { error: `تعذر النسخة الاحتياطية: ${error.message}`, financialMutation: false }); }
+  const batchKey = `OWNER-ZERO-OUTSIDE-2026-12-20`;
+  audit("captain.owner_zero_outside_group.started", "system", batchKey, { trigger, backup: path.basename(backupPath), candidates: r.candidates.length, totalCents: r.candidates.reduce((a, c) => a + c.beforeCents, 0), actor: "owner", delivery: "none" });
+  const applied = [], skipped = [];
+  for (const c of r.candidates) {
+    try {
+      const key = `${batchKey}-${c.id}`.slice(0, 100);
+      const outcome = db.transaction(() => {
+        if (db.prepare("SELECT id FROM wallet_ledger WHERE idempotency_key=? LIMIT 1").get(key)) return { state: "already" };
+        const current = db.prepare("SELECT id,phone,name,wallet_cents FROM users WHERE id=? AND role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL AND merged_into_user_id IS NULL").get(c.id);
+        if (!current || Number(current.wallet_cents) <= 0) return { state: "not_eligible" };
+        const before = Number(current.wallet_cents), stamp = now();
+        const updated = db.prepare("UPDATE users SET wallet_cents=0,updated_at=? WHERE id=? AND wallet_cents=?").run(stamp, current.id, before);
+        if (!updated.changes) throw new Error("wallet_changed_concurrently");
+        const ledger = db.prepare("INSERT INTO wallet_ledger(user_id,type,amount_cents,balance_after_cents,reference,note,created_at,details_json,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)")
+          .run(current.id, "owner_zero_outside_group", -before, 0, key, "تصفير رصيد - كابتن خارج القروب الرسمي", stamp, JSON.stringify({ amountCents: before, balanceBeforeCents: before, actor: "owner", source: "owner_zero_outside_group", groupId: r.groupId, delivery: "none" }), key);
+        audit("captain.wallet.owner_zeroed_outside_group", "user", current.id, { phone: current.phone, amountCents: before, balanceBeforeCents: before, balanceAfterCents: 0, ledgerId: ledger.lastInsertRowid, actor: "owner", notifications: "none" });
+        return { state: "applied", beforeCents: before };
+      })();
+      if (outcome.state === "applied") applied.push({ id: c.id, name: c.name, last4: c.last4, before: money(outcome.beforeCents), after: "0.00" });
+      else skipped.push({ id: c.id, last4: c.last4, reason: outcome.state });
+    } catch (error) { skipped.push({ id: c.id, last4: c.last4, reason: error.message }); }
+  }
+  audit("captain.owner_zero_outside_group.completed", "system", batchKey, { trigger, appliedCount: applied.length, skippedCount: skipped.length, totalCents: applied.reduce((a, x) => a + Math.round(Number(x.before) * 100), 0), actor: "owner", notifications: "none" });
+  return send(200, { success: true, batchKey, appliedCount: applied.length, skippedCount: skipped.length, totalZeroed: money(applied.reduce((a, x) => a + Math.round(Number(x.before) * 100), 0)), applied, skipped, backup: path.basename(backupPath), notifications: "none", financialMutation: applied.length > 0, walletMutation: applied.length > 0, orderMutation: false });
+}
+app.post("/api/admin/captains/owner-zero-outside-group/apply", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  if (String(req.body?.confirmation || "").trim() !== OWNER_ZERO_OUTSIDE_CONFIRMATION) return res.status(400).json({ error: "تأكيد المالك مطلوب", financialMutation: false });
+  const out = await executeOwnerZeroOutsideGroup("manual_owner");
+  return res.status(out.status).json(out.body);
+});
 app.get("/api/admin/captains/bulk-owner-deduction/preview", requireOwnerAdmin, adminReadLimiter, (req, res) => {
   const rows = bulkOwnerDeductTargets();
   res.setHeader("Cache-Control", "no-store");
