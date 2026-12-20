@@ -21,6 +21,9 @@ const accessHelpers = sliceBetween('const CAPTAIN_GROUP_ACCESS_PURPOSE = "offici
 const sessionValidator = sliceBetween('async function validateCaptainSessionGroupAccess(session) {', '\nasync function requireCaptain', 'production live membership session guard');
 const accessRequestHelpers = sliceBetween('function inviteTokenHash(token) {', 'function expireCaptainInvites()', 'production owner-approved access request helpers');
 const autoLoginFlag = sliceBetween('const CAPTAIN_GROUP_AUTO_LOGIN_ENABLED', '\n', 'production captain group auto-login flag');
+const directPinFlag = sliceBetween('const CAPTAIN_DIRECT_PIN_LOGIN_ENABLED', '\n', 'production captain direct PIN login flag (owner order 2026-12-20)');
+const sharedPin = sliceBetween('const CAPTAIN_SHARED_PIN', '\n', 'production captain shared PIN constant');
+const directPinRate = sliceBetween('const captainDirectPinRate', '\n', 'production direct PIN rate-limit store');
 const completeLogin = sliceBetween('async function completeCaptainPhoneLogin(user, res, accessRequestId) {', '\nasync function resolveReadableGroupChat(groupId)', 'production phone-only login completion');
 const loginRoute = sliceBetween('app.post("/api/captain/login", async (req, res) => {', '\napp.delete("/api/captain/account"', 'production phone-only login route');
 
@@ -130,7 +133,7 @@ async function runLoginSuite(t, autoLoginEnv) {
   };
 
   vm.runInNewContext(
-    `${autoLoginFlag}\n${rateLimitHelpers}\n${captainLookup}\n${accessHelpers}\n${sessionValidator}\n${accessRequestHelpers}\n${completeLogin}\n${loginRoute}\nthis.__loginTest = { validateCaptainSessionGroupAccess, invalidateCaptainGroupMembershipCache };`,
+    `${autoLoginFlag}\n${directPinFlag}\n${sharedPin}\n${directPinRate}\n${rateLimitHelpers}\n${captainLookup}\n${accessHelpers}\n${sessionValidator}\n${accessRequestHelpers}\n${completeLogin}\n${loginRoute}\nthis.__loginTest = { validateCaptainSessionGroupAccess, invalidateCaptainGroupMembershipCache };`,
     context,
     { timeout: 3000 },
   );
@@ -145,7 +148,7 @@ async function runLoginSuite(t, autoLoginEnv) {
     json(body) { this.body = body; return this; },
   });
   async function invoke(body, client = 'fixture-client') {
-    const req = { body, headers: { 'x-forwarded-for': client }, socket: { remoteAddress: '127.0.0.1' } };
+    const req = { body: { pin: '00000', ...body }, headers: { 'x-forwarded-for': client }, socket: { remoteAddress: '127.0.0.1' } }; // owner order 2026-12-20: default valid PIN
     const res = makeResponse();
     await handler(req, res);
     return res;
@@ -156,13 +159,22 @@ async function runLoginSuite(t, autoLoginEnv) {
     api.invalidateCaptainGroupMembershipCache();
     return invoke({ phone }, client);
   }
-  if (autoLoginEnv) {
+  {
+    // Owner order 2026-12-20: an official-group member logs in with phone + PIN 00000 without owner approval,
+    // regardless of the legacy CAPTAIN_GROUP_AUTO_LOGIN env flag.
+    const wrongPin = await invoke({ phone: localPhone, pin: '12345' }, 'fixture-badpin');
+    assert.equal(wrongPin.statusCode, 401, 'a wrong PIN is rejected');
+    assert.equal(wrongPin.body.code, 'captain_pin_invalid');
+    assert.equal(wrongPin.sessionToken, null);
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE captain_user_id=1").get().c, 0, 'a wrong PIN creates no approval row');
+    const noPin = await invoke({ phone: localPhone, pin: '' }, 'fixture-nopin');
+    assert.equal(noPin.statusCode, 401, 'a missing PIN is rejected');
     const first = await directLogin(localPhone, 'fixture-direct');
-    assert.equal(first.statusCode, 200, 'with explicit opt-in an official-group member logs in directly');
+    assert.equal(first.statusCode, 200, 'an official-group member with PIN 00000 logs in directly');
     assert.equal(first.body.authMethod, 'phone_only');
     assert.ok(first.sessionToken, 'direct login issues the captain session');
-    const autoRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE source='auto_official_group_member' ORDER BY id DESC LIMIT 1").get();
-    assert.deepEqual(autoRow, { status: 'consumed', source: 'auto_official_group_member' }, 'the automatic approval is recorded and consumed once');
+    const autoRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE source='direct_pin_official_group_member' ORDER BY id DESC LIMIT 1").get();
+    assert.deepEqual(autoRow, { status: 'consumed', source: 'direct_pin_official_group_member' }, 'the direct PIN approval is recorded and consumed once');
     memberPresent = false; api.invalidateCaptainGroupMembershipCache();
     const nonMemberDirect = await invoke({ phone: localPhone }, 'fixture-direct-nonmember');
     assert.equal(nonMemberDirect.statusCode, 202, 'a confirmed non-member still waits for owner approval');
@@ -170,21 +182,16 @@ async function runLoginSuite(t, autoLoginEnv) {
     snapshotAvailable = false; api.invalidateCaptainGroupMembershipCache();
     const unavailableDirect = await invoke({ phone: localPhone }, 'fixture-direct-unavailable');
     assert.equal(unavailableDirect.statusCode, 503, 'uncertain membership fails closed and creates no approval');
-    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='auto_official_group_member'").get().c, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='direct_pin_official_group_member'").get().c, 1);
     snapshotAvailable = true;
-  } else {
-    const readsBefore = freshReads.length;
-    const memberDirect = await invoke({ phone: localPhone }, 'fixture-direct');
-    assert.equal(memberDirect.statusCode, 202, 'by default even an official-group member waits for owner approval');
-    assert.equal(memberDirect.body.code, 'captain_owner_approval_pending');
-    assert.equal(memberDirect.sessionToken, null, 'no session is issued before owner approval');
-    assert.equal(freshReads.length, readsBefore, 'the default policy performs no automatic membership auto-approval read');
-    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='auto_official_group_member'").get().c, 0, 'no automatic approval rows are created');
-    const pendingRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE request_token_hash=?").get(context.sha256Hex(memberDirect.body.accessRequestToken));
-    assert.deepEqual(pendingRow, { status: 'pending', source: 'phone_login' });
-    const stillPending = await invoke({ phone: localPhone, accessRequestToken: memberDirect.body.accessRequestToken }, 'fixture-direct-again');
-    assert.equal(stillPending.statusCode, 202, 'the waiting captain sees the pending status, not a session');
-    assert.equal(stillPending.sessionToken, null);
+    for (let i = 0; i < 4; i += 1) {
+      const wrong = await invoke({ phone: localPhone, pin: '99999' }, 'fixture-badpin');
+      assert.equal(wrong.statusCode, 401);
+    }
+    const limited = await invoke({ phone: localPhone, pin: '99999' }, 'fixture-badpin');
+    assert.equal(limited.statusCode, 429, 'repeated wrong PINs are rate limited');
+    assert.equal(sentMessages.length, 0, 'PIN failures send no WhatsApp message');
+    assert.equal(db.prepare('SELECT wallet_cents FROM users WHERE id=1').get().wallet_cents, 12500, 'PIN failures never touch the wallet');
   }
   // Owner-approval fallback: the captain asks for access, the owner approves in the dashboard, then the captain retries with the token.
   async function requestAccess(phone, client) {
@@ -300,8 +307,8 @@ async function runLoginSuite(t, autoLoginEnv) {
   assert.equal(db.prepare('SELECT wallet_cents FROM users WHERE id=1').get().wallet_cents, 12500, 'no wallet mutation occurs during login');
   assert.equal(sentMessages.length, 0, 'none of the login checks sends WhatsApp messages');
 }
-for (const [label, autoLoginEnv] of [['owner approval only by default', ''], ['explicitly enabled direct member login', 'true']]) {
-  test(`Captain phone-only login accepts local 07 and retains rate, account, and group gates without PIN or OTP (${label})`, async (t) => {
+for (const [label, autoLoginEnv] of [['legacy auto-login flag off', ''], ['legacy auto-login flag on', 'true']]) {
+  test(`Captain phone-only login accepts local 07 and retains rate, account, group and PIN gates without WhatsApp OTP (${label})`, async (t) => {
     await runLoginSuite(t, autoLoginEnv);
   });
 }

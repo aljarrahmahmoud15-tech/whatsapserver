@@ -47,7 +47,8 @@ const phoneLogin = between(server, 'app.post("/api/captain/login"', 'app.delete(
 const magicLogin = between(server, 'app.post("/api/captain/login-link/exchange"', 'app.post("/api/internal/nexora/otp"');
 const directPhoneSession = between(server, 'async function completeCaptainPhoneLogin(user, res, accessRequestId)', 'async function resolveReadableGroupChat(groupId)');
 assert.match(phoneLogin, /captain_owner_approval_pending[\s\S]*?completeCaptainPhoneLogin\(user, res, accessRequest\.id\)/, 'phone-only login delegates to the direct membership-gated session issuer');
-assert.doesNotMatch(phoneLogin, /req\.body\?\.pin|validCaptainPin|requestCaptainOfficialGroupAccessCode\(|requiresGroupVerification|sendBotText\(/, 'manual phone-only login uses no PIN or WhatsApp OTP');
+assert.match(phoneLogin, /tryDirectCaptainPinLogin\(user, req\.body\?\.pin\)/, 'owner order 2026-12-20: manual login uses the fixed PIN 00000');
+assert.doesNotMatch(phoneLogin, /requestCaptainOfficialGroupAccessCode\(|requiresGroupVerification|sendBotText\(/, 'manual login sends no WhatsApp OTP or message');
 assert.match(directPhoneSession, /getCaptainOfficialGroupMembership\(user\.phone\)/);
 assert.match(directPhoneSession, /membership\.status !== "member"/);
 assert.match(directPhoneSession, /UPDATE users SET captain_whatsapp_verified_at=/);

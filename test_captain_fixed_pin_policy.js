@@ -57,8 +57,8 @@ assert.match(login, /captain_owner_approval_pending/);
 assert.match(login, /completeCaptainPhoneLogin\(user, res, accessRequest\.id\)/);
 assert.match(login, /consumeRateLimit\(loginRate/);
 assert.match(login, /consumeRateLimit\(captainGroupAccessRate/);
-assert.doesNotMatch(login, /req\.body\?\.pin|validCaptainPin|bcrypt\.compareSync|captain_pin_hash/,
-  'the manual phone-only login route never reads or validates a PIN');
+assert.match(login, /tryDirectCaptainPinLogin\(user, req\.body\?\.pin\)/, 'owner order 2026-12-20: login validates the fixed PIN 00000');
+assert.match(login, /consumeRateLimit\(captainDirectPinRate/, 'wrong PINs are rate limited');
 assert.doesNotMatch(login, /requestCaptainOfficialGroupAccessCode\(|respondCaptainGroupAccessCodeIssue\(/);
 assert.doesNotMatch(login, /setCaptainSessionCookie/,
   'the route delegates session creation to the membership-gated phone handler');

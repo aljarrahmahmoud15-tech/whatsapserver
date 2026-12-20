@@ -31,6 +31,6 @@ assert(captain.includes('id="phone"'), 'captain login accepts the registered pho
 assert(!captain.includes('id="pin"'), 'captain manual login no longer displays a PIN field');
 assert(!captain.includes('whatsapp-login-btn'), 'the legacy WhatsApp OTP login button is removed');
 assert(!captain.includes('/api/captain/whatsapp/request-code'), 'the legacy WhatsApp OTP request is not called by the Captain UI');
-assert(captain.includes('لا تحتاج إلى PIN أو رمز تحقق') && captain.includes('يفحص النظام عضويتك في القروب الرسمي تلقائيًا'), 'manual phone login checks current official-group membership without a PIN or OTP');
+assert(captain.includes('رمز PIN للكابتن (00000)') && captain.includes('الدخول متاح لكباتن القروب الرسمي'), 'manual login uses the fixed PIN 00000 and still checks official-group membership');
 assert(!captain.includes('id="login-auth-method"'), 'captain login has no second authentication selector');
 console.log('captain management, authentication, and historical-order guardrails verified');

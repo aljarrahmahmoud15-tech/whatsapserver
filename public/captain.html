@@ -146,8 +146,9 @@
       <form id="login-form" class="login-card">
         <div class="eyebrow">CAPTAIN ACCESS</div>
         <h1>دخول الكابتن</h1>
-        <p class="muted">بعد موافقة الشركة، أدخل رقم هاتفك المحلي المسجل الذي يبدأ بـ07 لعرض الرصيد والأرباح الفعلية. لا تحتاج إلى PIN أو رمز تحقق؛ يفحص النظام عضويتك في القروب الرسمي تلقائيًا.</p>
+        <p class="muted">أدخل رقم هاتفك المحلي المسجل الذي يبدأ بـ07 ورمز PIN للكابتن (00000) لعرض الرصيد والأرباح الفعلية. الدخول متاح لكباتن القروب الرسمي؛ يفحص النظام عضويتك في القروب الرسمي تلقائيًا.</p>
         <label class="label">رقم هاتف الكابتن المحلي<input class="input" id="phone" inputmode="tel" autocomplete="tel-national" placeholder="07xxxxxxxx" required></label>
+        <label class="label">رمز PIN للكابتن<input class="input" id="login-pin" type="password" inputmode="numeric" maxlength="5" placeholder="00000" required></label>
         <button class="primary" id="login-btn" type="submit">دخول البوابة</button>
         <div id="login-error" class="error" role="alert"></div>
         <div class="hint" id="invite-hint">للتسجيل لأول مرة، ارجع للصفحة السابقة واختر «تسجيل كابتن جديد ذاتيًا».</div>
@@ -472,7 +473,7 @@
       try { const data = await api('/api/captain/invites/' + encodeURIComponent(inviteToken)); updateInviteStatus(data.invite); if (data.invite.status === 'approved' || data.invite.status === 'rejected') { clearInterval(invitePoll); if (data.invite.status === 'approved' && submittedCaptain) await loginApprovedCaptain(); } } catch (error) { clearInterval(invitePoll); $('#register-error').textContent = error.message; }
     }
     async function loginCaptain(phone, approved = false) {
-      const body = {phone}; if (approved && captainLoginAccessToken) body.accessRequestToken = captainLoginAccessToken;
+      const body = {phone, pin: ($('#login-pin')?.value || '').trim()}; if (approved && captainLoginAccessToken) body.accessRequestToken = captainLoginAccessToken;
       const result = await api('/api/captain/login', {method:'POST', body:JSON.stringify(body)});
       if (result.status === 'pending_owner_approval') { beginCaptainAccessRequestWait(result, phone, 'phone'); return result; }
       clearCaptainAccessRequest(); await loadOverview(); showSection('app'); startCaptainAccessWatch(); return result;

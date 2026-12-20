@@ -10,8 +10,8 @@ assert.doesNotMatch(page, /aria-label="إدارة رمز الكابتن"|captain
   'the legacy Captain page contains no PIN change or recovery path');
 assert.match(server, /app\.post\("\/api\/captain\/login"/,
   'phone-only Captain login remains registered');
-assert.doesNotMatch(page, /id="pin"|type="password"/,
-  'the manual Captain login page contains no PIN field');
+assert.match(page, /id="login-pin"/,
+  'owner order 2026-12-20: the manual Captain login page has the fixed PIN field');
 assert.match(page, /placeholder="07xxxxxxxx"/,
   'the manual login page requests the local 07 phone format');
 assert.doesNotMatch(page, /whatsapp-login-btn|\/api\/captain\/whatsapp\/request-code/,
@@ -25,8 +25,8 @@ assert.match(server, /async function completeCaptainPhoneLogin\(user, res, acces
 const pinLoginRoute = server.slice(server.indexOf('app.post("/api/captain/login"'), server.indexOf('app.delete("/api/captain/account"'));
 assert.doesNotMatch(pinLoginRoute, /requestCaptainOfficialGroupAccessCode\(/,
   'manual phone login does not request a WhatsApp OTP');
-assert.doesNotMatch(pinLoginRoute, /req\.body\?\.pin|validCaptainPin|bcrypt\.compareSync/,
-  'manual phone login does not read or validate a PIN');
+assert.match(pinLoginRoute, /tryDirectCaptainPinLogin\(user, req\.body\?\.pin\)/,
+  'owner order 2026-12-20: manual login validates the fixed PIN 00000 (self change still retired)');
 assert.match(server, /app\.post\("\/api\/captain\/pin-recovery\/request-code"/,
   'the separate owner-only recovery request route remains untouched');
 assert.match(server, /app\.post\("\/api\/captain\/pin-recovery\/reset"/,

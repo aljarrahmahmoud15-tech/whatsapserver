@@ -449,6 +449,9 @@ const loginRate = new Map();
 const redeemRate = new Map();
 const adminActionRate = new Map();
 const captainGroupAccessRate = new Map();
+// Owner order 2026-12-20: captains in the official group log in with phone + fixed PIN 00000, no owner approval.
+const CAPTAIN_DIRECT_PIN_LOGIN_ENABLED = true;
+const captainDirectPinRate = new Map();
 const captainPinRecoveryRate = new Map();
 const customerAuthRate = new Map();
 const nexoraOtpRate = new Map();
@@ -15477,14 +15480,14 @@ function createCaptainAccessRequest(phone, { captainUserId = null, source = "pho
   void notifyOperations({ event: "captain.access_request.pending", title: "طلب دخول كابتن بانتظار موافقة المالك", lines: [`الهاتف: ****${normalized.slice(-4)}`, captainUserId ? "حساب كابتن مسجل" : "رقم غير مسجل بعد", "لم يُرسل رمز ولم تُنشأ جلسة. يجب اعتماد الطلب من زر المالك."], ownersOnly: true });
   return { id: Number(result.lastInsertRowid), token, status: "pending", expiresAt, reused: false };
 }
-function createAutoApprovedCaptainAccessRequest(phone, captainUserId) {
+function createAutoApprovedCaptainAccessRequest(phone, captainUserId, source = "auto_official_group_member") {
   const normalized = phoneWithCountry(phone);
   const token = crypto.randomBytes(32).toString("base64url");
   const stamp = now();
   const expiresAt = new Date(Date.now() + CAPTAIN_ACCESS_REQUEST_TTL_MS).toISOString();
   const result = db.prepare("INSERT INTO captain_access_requests(request_token_hash,request_token_last8,phone,captain_user_id,status,source,created_at,updated_at,approved_at,expires_at,decision_note) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-    .run(inviteTokenHash(token), token.slice(-8), normalized, Number(captainUserId), "approved", "auto_official_group_member", stamp, stamp, stamp, expiresAt, "موافقة تلقائية: عضو نشط في القروب الرسمي");
-  audit("captain.access_request.auto_approved", "captain_access_request", result.lastInsertRowid, { phoneLast4: normalized.slice(-4), captainUserId: Number(captainUserId), source: "auto_official_group_member", status: "approved", financialMutation: false, walletMutation: false, orderMutation: false });
+    .run(inviteTokenHash(token), token.slice(-8), normalized, Number(captainUserId), "approved", String(source || "auto_official_group_member").slice(0, 40), stamp, stamp, stamp, expiresAt, "موافقة تلقائية: عضو نشط في القروب الرسمي");
+  audit("captain.access_request.auto_approved", "captain_access_request", result.lastInsertRowid, { phoneLast4: normalized.slice(-4), captainUserId: Number(captainUserId), source: String(source || "auto_official_group_member").slice(0, 40), status: "approved", financialMutation: false, walletMutation: false, orderMutation: false });
   return { id: Number(result.lastInsertRowid) };
 }
 async function tryAutoApproveOfficialGroupCaptainLogin(user) {
@@ -15496,6 +15499,20 @@ async function tryAutoApproveOfficialGroupCaptainLogin(user) {
   if (membership.status !== "member") return { status: "owner_approval_required" };
   const created = createAutoApprovedCaptainAccessRequest(user.phone, user.id);
   void notifyOperations({ event: "captain.access_request.auto_approved", title: "دخول كابتن تلقائي (عضو في القروب الرسمي)", lines: [`الكابتن: ${user.name || "—"}`, `الهاتف: ****${String(user.phone).slice(-4)}`, "لا يلزم أي إجراء من المالك."], ownersOnly: true });
+  return { status: "approved", id: created.id };
+}
+// Owner order 2026-12-20: direct login for an active, non-bot, non-merged captain inside the official
+// group, with the fixed PIN 00000. Wrong PINs are rate limited and audited; no WhatsApp message is sent.
+async function tryDirectCaptainPinLogin(user, pin) {
+  if (!CAPTAIN_DIRECT_PIN_LOGIN_ENABLED) return { status: "not_eligible", reason: "disabled" };
+  if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) return { status: "not_eligible", reason: "not_captain" };
+  if (!user.active || user.account_status !== "active" || user.merged_into_user_id || user.archived_at) return { status: "not_eligible", reason: "inactive" };
+  if (String(pin || "").trim() !== CAPTAIN_SHARED_PIN) return { status: "bad_pin" };
+  const membership = await getCaptainOfficialGroupMembership(user.phone);
+  if (membership.status === "unavailable") return { status: "unavailable" };
+  if (membership.status !== "member") return { status: "not_eligible", reason: "not_official_group_member" };
+  const created = createAutoApprovedCaptainAccessRequest(user.phone, user.id, "direct_pin_official_group_member");
+  audit("captain.access_request.direct_pin_approved", "captain_access_request", created.id, { phoneLast4: String(user.phone).slice(-4), captainUserId: Number(user.id), source: "direct_pin_official_group_member" });
   return { status: "approved", id: created.id };
 }
 function getCaptainAccessRequestByToken(token) {
@@ -16007,6 +16024,20 @@ app.post("/api/captain/login", async (req, res) => {
   const user = findCaptainByPhone(phone) || findCaptainByPhone(rawPhone);
   const accessRequestToken = String(req.body?.accessRequestToken || "").trim();
   if (!accessRequestToken) {
+    const directPin = await tryDirectCaptainPinLogin(user, req.body?.pin);
+    if (directPin.status === "bad_pin") {
+      if (!consumeRateLimit(captainDirectPinRate, `${clientAddress(req)}:${phone}:pin`, 5)) {
+        audit("captain.direct_pin_login.rate_limited", "user", user?.id || null, { phoneLast4: String(phone).slice(-4) });
+        return res.status(429).json({ code: "captain_pin_rate_limited", error: "رمز PIN خاطئ تكرر؛ حاول بعد 15 دقيقة" });
+      }
+      audit("captain.direct_pin_login.bad_pin", "user", user?.id || null, { phoneLast4: String(phone).slice(-4) });
+      return res.status(401).json({ code: "captain_pin_invalid", error: "رمز PIN غير صحيح" });
+    }
+    if (directPin.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
+    if (directPin.status === "approved" && user) {
+      if (!consumeRateLimit(captainGroupAccessRate, `${clientAddress(req)}:${user.phone}:request`, 4)) return res.status(429).json({ error: "محاولات دخول كثيرة؛ حاول بعد قليل" });
+      return completeCaptainPhoneLogin(user, res, directPin.id);
+    }
     const autoApproval = CAPTAIN_GROUP_AUTO_LOGIN_ENABLED ? await tryAutoApproveOfficialGroupCaptainLogin(user) : { status: "owner_approval_required" };
     if (autoApproval.status === "unavailable") return res.status(503).json({ code: "captain_group_verification_unavailable", error: "تعذر فحص عضوية القروب الرسمي مؤقتًا؛ أعد المحاولة بعد قليل." });
     if (autoApproval.status === "approved" && user) {
