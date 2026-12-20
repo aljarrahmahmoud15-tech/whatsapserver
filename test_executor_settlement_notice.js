@@ -190,10 +190,10 @@ test('owner kill switch suppresses the captain settlement receipt entirely', asy
   assert.equal(harness.notifications.size, 0);
 });
 
-test('server.js enables only the executor receipt by owner order 2026-12-20', () => {
+test('server.js enables executor and producer receipts by owner order 2026-12-20', () => {
   const src = fs.readFileSync('server.js', 'utf8');
   assert.match(src, /^const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = true;$/m);
-  assert.match(src, /^const CAPTAIN_PRODUCER_NOTICE_ENABLED = false;$/m);
+  assert.match(src, /^const CAPTAIN_PRODUCER_NOTICE_ENABLED = true;$/m);
   const producer = src.slice(src.indexOf('async function sendProducerSettlementNotice'), src.indexOf('async function sendSettlementNotices'));
   assert.match(producer, /if \(!CAPTAIN_PRODUCER_NOTICE_ENABLED\) return/);
   assert.doesNotMatch(producer, /if \(!CAPTAIN_SETTLEMENT_NOTICE_ENABLED\)/);

@@ -13,7 +13,7 @@ function between(start, end) {
 }
 
 test("owner policy leaves only final booking confirmation and wallet group notice", () => {
-  assert.match(source, /const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = true;\nconst CAPTAIN_PRODUCER_NOTICE_ENABLED = false;/);
+  assert.match(source, /const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = true;\nconst CAPTAIN_PRODUCER_NOTICE_ENABLED = true;/);
   assert.match(source, /const GENERIC_BRANDED_MEDIA_ENABLED = false;/);
   assert.match(source, /function finalBookingConfirmationText\(/);
   assert.match(source, /function notifyOfficialGroupWalletCredit\(/);

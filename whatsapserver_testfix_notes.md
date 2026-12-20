@@ -31,3 +31,4 @@
 ## 2026-12-20 owner order: executor ride receipt
 - CAPTAIN_SETTLEMENT_NOTICE_ENABLED=true, producer notice split into CAPTAIN_PRODUCER_NOTICE_ENABLED=false.
 - Receipt text is the single line "تم تنفيذ الرحلة بنجاح" (no balance). Tests updated.
+- 22:15 owner order: producer captain also receives "تم تنفيذ الرحلة بنجاح" (CAPTAIN_PRODUCER_NOTICE_ENABLED=true).
