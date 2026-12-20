@@ -20269,12 +20269,18 @@ async function ownerZeroOutsideGroupCandidates() {
   if (!chat || !chat.isGroup) return { error: { status: 404, message: "القروب الرسمي غير متاح" } };
   const normalize = (value) => phoneWithCountry(String(value || "").replace(/@c\.us$/, "").split(":")[0]);
   const memberPhones = new Set((chat.participants || []).map(groupParticipantPhone).map(normalize).filter(Boolean));
+  let groupOwnerPhone = "";
+  try {
+    const rawChat = await withTimeout(client.getChatById(groupId), 10000, null);
+    const ownerRaw = rawChat?.groupMetadata?.owner?._serialized || rawChat?.groupMetadata?.owner || null;
+    groupOwnerPhone = ownerRaw ? normalize(String(ownerRaw).replace(/@c\.us$/, "").split(":")[0]) : "";
+  } catch (_) { groupOwnerPhone = ""; }
   const rows = db.prepare("SELECT id,phone,name,registration_name,wallet_cents FROM users WHERE role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL AND merged_into_user_id IS NULL AND wallet_cents>0 ORDER BY id").all();
   const outside = [], protectedExcluded = [];
   for (const user of rows) {
     const phone = normalize(user.phone);
     const base = { id: user.id, name: user.registration_name || user.name, phone, last4: String(user.phone || "").slice(-4), before: money(user.wallet_cents), beforeCents: Number(user.wallet_cents), after: "0.00" };
-    if (isProtectedOwnerIdentity(phone)) { protectedExcluded.push({ ...base, reason: memberPhones.has(phone) ? "protected_in_group" : "protected_owner_or_bot" }); continue; }
+    if (isProtectedOwnerIdentity(phone) || (groupOwnerPhone && phone === groupOwnerPhone)) { protectedExcluded.push({ ...base, reason: groupOwnerPhone && phone === groupOwnerPhone ? "protected_group_owner" : (memberPhones.has(phone) ? "protected_in_group" : "protected_owner_or_bot") }); continue; }
     if (memberPhones.has(phone)) continue;
     outside.push(base);
   }

@@ -28,7 +28,8 @@ db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY, phone TEXT, name TEXT, regis
 CREATE TABLE wallet_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, order_id INTEGER, type TEXT, amount_cents INTEGER, balance_after_cents INTEGER, reference TEXT, note TEXT, created_at TEXT, details_json TEXT, idempotency_key TEXT);`);
 const ins = db.prepare("INSERT INTO users VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)");
 ins.run(1, "962778960765", "owner", null, 8366, "captain", 1, 0, "active", null, null); // owner/bot, outside
-ins.run(2, "962790862891", "a", "A", 1437, "captain", 1, 0, "active", null, null); // outside
+ins.run(2, "962790862891", "a", "A", 1437, "captain", 1, 0, "active", null, null); // group owner, outside
+ins.run(9, "962770000001", "h", null, 777, "captain", 1, 0, "active", null, null); // plain outside
 ins.run(3, "962776271415", "b", null, 1323, "captain", 1, 0, "active", null, null); // outside
 ins.run(4, "962779819698", "c", null, 1227, "captain", 1, 0, "active", null, null); // INSIDE
 ins.run(5, "962792935154", "d", null, 5, "captain", 0, 0, "suspended", null, null); // suspended
@@ -56,7 +57,8 @@ const ctx = {
   isConfiguredGroup: (g) => g === GROUP,
   readGroupSnapshot: async () => snapshots[Math.min(reads++, snapshots.length - 1)],
   resolveGroupChat: async () => null,
-  client: {}, isReady: true,
+  client: { getChatById: async () => ({ groupMetadata: { owner: "962790862891@c.us" } }) }, isReady: true,
+  withTimeout: async (p, _ms, fb) => (await p) || fb,
   phoneWithCountry: (v) => String(v || "").replace(/^0?(\d+)$/, (m, d) => "962" + d.replace(/^962/, "")).slice(0, 13),
   groupParticipantPhone: (p) => String(p.id._serialized || p.id.user).replace(/@c\.us$/, ""),
   isProtectedOwnerIdentity: (p) => p === "962778960765" || p === "962771171953",
@@ -74,9 +76,9 @@ function mkRes() { const r = { code: 0, body: null, setHeader() {}, status(c) { 
   const res = mkRes(); await routes.get["/api/admin/captains/owner-zero-outside-group/preview"]({ query: {} }, res);
   assert.strictEqual(res.body.readOnly, true);
   assert.strictEqual(res.body.count, 2, "expected 2 outside candidates, got " + res.body.count);
-  assert.strictEqual(JSON.stringify(res.body.candidates.map((c) => c.id).sort()), JSON.stringify([2, 3]));
-  assert.strictEqual(res.body.totalCents, 1437 + 1323);
-  assert.strictEqual(res.body.protectedExcluded.length, 1, "owner/bot account must be excluded as protected");
+  assert.strictEqual(JSON.stringify(res.body.candidates.map((c) => c.id).sort()), JSON.stringify([3, 9]));
+  assert.strictEqual(res.body.totalCents, 1323 + 777);
+  assert.strictEqual(res.body.protectedExcluded.length, 2, "group owner must be excluded as protected");
   assert.strictEqual(db.prepare("SELECT SUM(wallet_cents) s FROM users").get().s, before, "preview must not mutate");
   assert.strictEqual(db.prepare("SELECT COUNT(*) c FROM wallet_ledger").get().c, 0);
 
@@ -89,18 +91,18 @@ function mkRes() { const r = { code: 0, body: null, setHeader() {}, status(c) { 
   res2 = mkRes(); await routes.post["/api/admin/captains/owner-zero-outside-group/apply"]({ body: { confirmation: T ? ctx.OWNER_ZERO_OUTSIDE_CONFIRMATION : "" } }, res2);
   assert.strictEqual(res2.code, 200, JSON.stringify(res2.body));
   assert.strictEqual(res2.body.appliedCount, 2);
-  assert.strictEqual(res2.body.totalZeroed, "27.60");
+  assert.strictEqual(res2.body.totalZeroed, "21.00");
   assert.strictEqual(res2.body.notifications, "none");
   const bal = Object.fromEntries(db.prepare("SELECT id,wallet_cents FROM users").all().map((r) => [r.id, r.wallet_cents]));
-  assert.strictEqual(JSON.stringify(bal), JSON.stringify({ 1: 8366, 2: 0, 3: 0, 4: 1227, 5: 5, 6: 5, 7: 500, 8: 0 }));
+  assert.strictEqual(JSON.stringify(bal), JSON.stringify({ 1: 8366, 2: 1437, 3: 0, 4: 1227, 5: 5, 6: 5, 7: 500, 8: 0, 9: 0 }));
   const led = db.prepare("SELECT * FROM wallet_ledger ORDER BY id").all();
   assert.strictEqual(led.length, 2);
   assert.strictEqual(led[0].type, "owner_zero_outside_group");
-  assert.strictEqual(led[0].amount_cents, -1437);
+  assert.strictEqual(led[0].amount_cents, -1323);
   assert.strictEqual(led[0].balance_after_cents, 0);
   assert.ok(audits.some((a) => a[0] === "captain.wallet.owner_zeroed_outside_group"));
   assert.ok(res2.body.backup && fs.existsSync(path.join(dir, "backups", res2.body.backup)), "backup must exist");
-  assert.ok(!JSON.stringify(res2.body).includes("962790862891"), "no full phone in response");
+  assert.ok(!JSON.stringify(res2.body).includes("962770000001"), "no full phone in response");
 
   // 4. Re-run is idempotent (already) and changes nothing
   const res3 = mkRes(); await routes.post["/api/admin/captains/owner-zero-outside-group/apply"]({ body: { confirmation: ctx.OWNER_ZERO_OUTSIDE_CONFIRMATION } }, res3);
