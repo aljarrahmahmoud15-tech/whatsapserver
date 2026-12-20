@@ -983,7 +983,11 @@ app.post("/api/public/direct-rides/:id/cancel", publicSpecialBookingLimiter, (re
   if (!result.ok) return res.status(result.status || 409).json({ success: false, error: result.error });
   res.json({ success: true, ride: directRideService.getPublicRide(id, token), walletChanged: false });
 });
-app.get("/captain/ride", v27PageLimiter, (req, res) => retiredPanel(res));
+app.get("/captain/ride", v27PageLimiter, (req, res) => {
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Referrer-Policy", "same-origin");
+  sendPanelFile(res, path.join(__dirname, "public", "ride-captain.html"));
+});
 app.post("/api/public/special-bookings", publicSpecialBookingLimiter, (req, res) => {
   const policy = currentSpecialBookingPolicy();
   if (!policy.enabled) return res.status(409).json({ success: false, error: "استقبال طلبات الرحلة الذكية متوقف حاليًا من إعدادات المالك" });
@@ -1079,24 +1083,40 @@ app.get("/admin-v26.html", (req, res) => {
   res.setHeader("X-Waslni-Primary-Panel", "admin-v26");
   sendPanelFile(res, PRIMARY_PANEL_FILE);
 });
-app.get("/v27", v27PageLimiter, (req, res) => retiredPanel(res));
-app.get("/v27.html", v27PageLimiter, (req, res) => retiredPanel(res));
+// Owner decision (2026-12-20): V27 command center and its sub-pages are active again.
+// They share the same server, database, WhatsApp session and group configuration as V26.
+const V27_PANEL_FILE = path.join(__dirname, "public", "admin-v27.html");
+function sendV27Panel(res) {
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("X-Waslni-Primary-Panel", "admin-v26");
+  sendPanelFile(res, V27_PANEL_FILE);
+}
+function sendV27Tool(res, fileName) {
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Referrer-Policy", "same-origin");
+  sendPanelFile(res, path.join(__dirname, "public", fileName));
+}
+app.get("/v27", v27PageLimiter, (req, res) => sendV27Panel(res));
+app.get("/v27.html", v27PageLimiter, (req, res) => sendV27Panel(res));
 app.get("/admin", (req, res) => retiredPanel(res));
 app.get("/admin.html", (req, res) => retiredPanel(res));
-app.get("/admin-v27.html", (req, res) => retiredPanel(res));
+app.get("/admin-v27.html", (req, res) => sendV27Panel(res));
 app.get("/admin-v24.html", (req, res) => retiredPanel(res));
 app.get("/admin-merged-readonly.html", (req, res) => retiredPanel(res));
 app.get("/waslni-now", (req, res) => retiredPanel(res));
 app.get("/waslni-v26", (req, res) => retiredPanel(res));
-app.get("/waslni-v27", (req, res) => retiredPanel(res));
-app.get("/v27/special-booking", v27PageLimiter, (req, res) => retiredPanel(res));
+app.get("/waslni-v27", (req, res) => sendV27Panel(res));
+app.get("/v27/special-booking", v27PageLimiter, (req, res) => sendV27Tool(res, "special-booking-settings.html"));
 app.get("/v27/customer-bookings", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
   sendPanelFile(res, path.join(__dirname, "public", "customer-booking-settings.html"));
 });
-app.get("/v27/direct-rides", v27PageLimiter, (req, res) => retiredPanel(res));
-app.get("/special-booking-settings.html", v27PageLimiter, (req, res) => retiredPanel(res));
+app.get("/v27/direct-rides", v27PageLimiter, (req, res) => sendV27Tool(res, "direct-ride-admin.html"));
+app.get("/special-booking-settings.html", v27PageLimiter, (req, res) => sendV27Tool(res, "special-booking-settings.html"));
+app.get("/direct-ride-admin.html", v27PageLimiter, (req, res) => sendV27Tool(res, "direct-ride-admin.html"));
+app.get("/captain-link-test.html", v27PageLimiter, (req, res) => sendV27Tool(res, "captain-link-test.html"));
 app.get("/customer-booking-settings.html", v27PageLimiter, (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Referrer-Policy", "same-origin");
@@ -1112,7 +1132,7 @@ app.get("/v27/ride", v27PageLimiter, (req, res) => {
   res.setHeader("Referrer-Policy", "same-origin");
   res.redirect(302, "/book.html");
 });
-app.get("/special-booking/confirm.html", v27PageLimiter, (req, res) => retiredPanel(res));
+app.get("/special-booking/confirm.html", v27PageLimiter, (req, res) => sendV27Tool(res, "special-booking-confirmation.html"));
 app.get("/owner-direct", (req, res) => {
   const provided = String(req.query.token || "");
   const validToken = OWNER_DIRECT_TOKEN && constantTimeEquals(provided, OWNER_DIRECT_TOKEN);
@@ -1153,11 +1173,9 @@ app.get("/staff", (req, res) => {
   return res.redirect(302, "/staff.html");
 });
 const RETIRED_PANEL_PATHS = new Set([
-  "/admin", "/admin.html", "/admin-v24.html", "/admin-v26", "/admin-v27.html",
-  "/admin-merged-readonly.html", "/v27", "/v27.html", "/waslni-now",
-  "/waslni-v26", "/waslni-v27", "/v27/special-booking", "/v27/direct-rides",
-  "/special-booking-settings.html", "/special-booking/confirm.html",
-  "/direct-ride-admin.html", "/captain-link-test.html", "/captain/ride",
+  // V27 routes were re-activated by owner decision on 2026-12-20 and are no longer retired.
+  "/admin", "/admin.html", "/admin-v24.html", "/admin-v26",
+  "/admin-merged-readonly.html", "/waslni-now", "/waslni-v26",
 ]);
 // Any retired dashboard file is answered with HTTP 410 and never served.
 app.use((req, res, next) => {

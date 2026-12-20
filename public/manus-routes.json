@@ -67,6 +67,50 @@
     {
       "path": "/ride.html",
       "title": "تحويل إلى واجهة الحجز"
+    },
+    {
+      "path": "/v27",
+      "title": "لوحة القيادة V27"
+    },
+    {
+      "path": "/v27.html",
+      "title": "لوحة القيادة V27"
+    },
+    {
+      "path": "/admin-v27.html",
+      "title": "لوحة القيادة V27"
+    },
+    {
+      "path": "/waslni-v27",
+      "title": "لوحة القيادة V27"
+    },
+    {
+      "path": "/v27/special-booking",
+      "title": "إعدادات الرحلات الذكية V27"
+    },
+    {
+      "path": "/special-booking-settings.html",
+      "title": "إعدادات الرحلات الذكية"
+    },
+    {
+      "path": "/special-booking/confirm.html",
+      "title": "تأكيد حجز الرحلة الذكية"
+    },
+    {
+      "path": "/v27/direct-rides",
+      "title": "الرحلات المباشرة V27"
+    },
+    {
+      "path": "/direct-ride-admin.html",
+      "title": "الرحلات المباشرة"
+    },
+    {
+      "path": "/captain-link-test.html",
+      "title": "اختبار رابط الكابتن"
+    },
+    {
+      "path": "/captain/ride",
+      "title": "صفحة رحلة الكابتن"
     }
   ]
 }
