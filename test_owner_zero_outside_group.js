@@ -76,6 +76,7 @@ function mkRes() { const r = { code: 0, body: null, setHeader() {}, status(c) { 
   assert.strictEqual(res.body.count, 2, "expected 2 outside candidates, got " + res.body.count);
   assert.strictEqual(JSON.stringify(res.body.candidates.map((c) => c.id).sort()), JSON.stringify([2, 3]));
   assert.strictEqual(res.body.totalCents, 1437 + 1323);
+  assert.strictEqual(res.body.protectedExcluded.length, 1, "owner/bot account must be excluded as protected");
   assert.strictEqual(db.prepare("SELECT SUM(wallet_cents) s FROM users").get().s, before, "preview must not mutate");
   assert.strictEqual(db.prepare("SELECT COUNT(*) c FROM wallet_ledger").get().c, 0);
 

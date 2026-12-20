@@ -20270,21 +20270,22 @@ async function ownerZeroOutsideGroupCandidates() {
   const normalize = (value) => phoneWithCountry(String(value || "").replace(/@c\.us$/, "").split(":")[0]);
   const memberPhones = new Set((chat.participants || []).map(groupParticipantPhone).map(normalize).filter(Boolean));
   const rows = db.prepare("SELECT id,phone,name,registration_name,wallet_cents FROM users WHERE role='captain' AND active=1 AND is_bot=0 AND account_status='active' AND archived_at IS NULL AND merged_into_user_id IS NULL AND wallet_cents>0 ORDER BY id").all();
-  const outside = [];
-  let protectedInside = 0;
+  const outside = [], protectedExcluded = [];
   for (const user of rows) {
     const phone = normalize(user.phone);
-    if (memberPhones.has(phone)) { if (isProtectedOwnerIdentity(phone)) protectedInside += 1; continue; }
-    outside.push({ id: user.id, name: user.registration_name || user.name, phone, last4: String(user.phone || "").slice(-4), before: money(user.wallet_cents), beforeCents: Number(user.wallet_cents), after: "0.00" });
+    const base = { id: user.id, name: user.registration_name || user.name, phone, last4: String(user.phone || "").slice(-4), before: money(user.wallet_cents), beforeCents: Number(user.wallet_cents), after: "0.00" };
+    if (isProtectedOwnerIdentity(phone)) { protectedExcluded.push({ ...base, reason: memberPhones.has(phone) ? "protected_in_group" : "protected_owner_or_bot" }); continue; }
+    if (memberPhones.has(phone)) continue;
+    outside.push(base);
   }
-  return { groupId, groupName: chat.name || null, memberCount: memberPhones.size, candidates: outside, protectedInside };
+  return { groupId, groupName: chat.name || null, memberCount: memberPhones.size, candidates: outside, protectedExcluded };
 }
 app.get("/api/admin/captains/owner-zero-outside-group/preview", requireOwnerAdmin, adminReadLimiter, async (req, res) => {
   try {
     const r = await ownerZeroOutsideGroupCandidates();
     if (r.error) return res.status(r.error.status).json({ error: r.error.message });
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ success: true, readOnly: true, financialMutation: false, groupName: r.groupName, memberCount: r.memberCount, count: r.candidates.length, totalCents: r.candidates.reduce((a, c) => a + c.beforeCents, 0), protectedInsideGroup: r.protectedInside, candidates: r.candidates });
+    return res.json({ success: true, readOnly: true, financialMutation: false, groupName: r.groupName, memberCount: r.memberCount, count: r.candidates.length, totalCents: r.candidates.reduce((a, c) => a + c.beforeCents, 0), protectedExcluded: r.protectedExcluded.map((x) => ({ last4: x.last4, before: x.before, reason: x.reason })), candidates: r.candidates });
   } catch (error) { return res.status(500).json({ error: error.message }); }
 });
 async function executeOwnerZeroOutsideGroup(trigger = "manual_owner") {
