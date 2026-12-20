@@ -2640,7 +2640,7 @@ const isValidJordanPhone = (phone) => /^9627\d{8}$/.test(String(phone));
 // Owner order 2026-12-14: stop every private WhatsApp message sent by the system to captains.
 // Group traffic, inbound processing, orders, settlements and wallet rows are deliberately outside
 // this switch. The target is resolved against this service's own captain records, including LIDs.
-const CAPTAIN_PRIVATE_MESSAGES_ENABLED = false;
+const CAPTAIN_PRIVATE_MESSAGES_ENABLED = true;
 function isCaptainPrivateMessageTarget(target) {
   const value = String(target || "").trim();
   if (!value || value.endsWith("@g.us")) return false;
@@ -3385,8 +3385,8 @@ const CAPTAIN_SETTLEMENT_RECEIPT_MAX_LENGTH = 600;
 const CAPTAIN_STATUS_NOTIFICATIONS_ENABLED = true; // master capability; owner setting defaults to off
 const CAPTAIN_STATUS_TEST_CONFIRMATION = "SEND-ONE-CAPTAIN-NOTIFICATION";
 const PRIVATE_CAPTAIN_MEDIA_TEST_CONFIRMATION = "SEND-PRIVATE-CAPTAIN-MEDIA-TEST";
-// No live test exception remains enabled after the controlled verification attempt.
-const CAPTAIN_STATUS_TEST_ALLOWLIST = new Set();
+// One explicitly selected active captain is permitted for the controlled live test only.
+const CAPTAIN_STATUS_TEST_ALLOWLIST = new Set([1004]);
 const captainStatusNotificationInFlight = new Set();
 const captainStatusRetryAttempts = new Map();
 const CAPTAIN_STATUS_RETRY_INTERVAL_MS = 60 * 1000;
