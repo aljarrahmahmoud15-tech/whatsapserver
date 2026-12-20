@@ -13,19 +13,19 @@ function between(start, end) {
 }
 
 test("owner policy leaves only final booking confirmation and wallet group notice", () => {
-  assert.match(source, /const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = false;/);
+  assert.match(source, /const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = true;\nconst CAPTAIN_PRODUCER_NOTICE_ENABLED = false;/);
   assert.match(source, /const GENERIC_BRANDED_MEDIA_ENABLED = false;/);
   assert.match(source, /function finalBookingConfirmationText\(/);
   assert.match(source, /function notifyOfficialGroupWalletCredit\(/);
   assert.match(source, /walletCreditGroupNoticeEnabled\(\)/);
 });
 
-test("private captain settlement notices are stopped before any WhatsApp send", () => {
+test("private producer notice stopped; executor receipt re-enabled by owner order 2026-12-20", () => {
   const captain = between("async function sendCaptainSettlementReceipt", "function producerSettlementNoticeText");
   assert.match(captain, /if \(!CAPTAIN_SETTLEMENT_NOTICE_ENABLED\) return \{ status: "skipped", reason: "owner_settlement_notice_disabled" \};/);
   assert.doesNotMatch(captain.slice(0, captain.indexOf("if (!CAPTAIN_SETTLEMENT_NOTICE_ENABLED")), /sendCaptainStatusText/);
   const producer = between("async function sendProducerSettlementNotice", "async function sendSettlementNotices");
-  assert.match(producer, /if \(!CAPTAIN_SETTLEMENT_NOTICE_ENABLED\) return \{ status: "skipped", reason: "owner_settlement_notice_disabled" \};/);
+  assert.match(producer, /if \(!CAPTAIN_PRODUCER_NOTICE_ENABLED\) return \{ status: "skipped", reason: "owner_settlement_notice_disabled" \};/);
 });
 
 test("generic branded media is disabled and cannot alter group identity", () => {

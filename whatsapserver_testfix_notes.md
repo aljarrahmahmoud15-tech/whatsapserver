@@ -27,3 +27,7 @@
 - After deploy WhatsApp needed QR re-scan (session UNPAIRED); temporary QR link issued 18:06Z.
 
 - 2026-12-20 21:18 +03: owner: «المشروع على V26 فقط» + «اعتمد المشروع» (link /admin-v26.html?locale=ar). Reverted 0c84590: V27 routes retired again (410), V26 /admin-v26.html sole admin panel. V27 captain-card work (4a93d98) stays in repo but unreachable. server.js change = pure route revert; no money/session code.
+
+## 2026-12-20 owner order: executor ride receipt
+- CAPTAIN_SETTLEMENT_NOTICE_ENABLED=true, producer notice split into CAPTAIN_PRODUCER_NOTICE_ENABLED=false.
+- Receipt text is the single line "تم تنفيذ الرحلة بنجاح" (no balance). Tests updated.

@@ -3473,14 +3473,14 @@ async function sendCaptainStatusText({ phone, event, title, text, idempotencyKey
 // Owner order 2026-12-14: stop the private captain/producer settlement notices. The only
 // settlement-facing messages left enabled are the official-group final booking confirmation
 // and the official-group manual wallet-credit notice.
-const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = false;
+// Owner order 2026-12-20: re-enable ONLY the executor receipt, single line "تم تنفيذ الرحلة بنجاح".
+// Producer share notice stays disabled (uses CAPTAIN_PRODUCER_NOTICE_ENABLED below).
+const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = true;
+const CAPTAIN_PRODUCER_NOTICE_ENABLED = false;
 function captainSettlementReceiptText({ order, deductedCents, remainingCents }) {
   void order;
   void deductedCents;
-  return [
-    "تم تنفيذ الرحلة بنجاح",
-    `الرصيد المتبقي: ${money(remainingCents)} د.أ`,
-  ].join("\n");
+  return "تم تنفيذ الرحلة بنجاح";
 }
 async function sendCaptainSettlementReceipt({ order, captain, chargedWallet, settlement }) {
   if (!CAPTAIN_SETTLEMENT_NOTICE_ENABLED) return { status: "skipped", reason: "owner_settlement_notice_disabled" };
@@ -3510,7 +3510,7 @@ function producerSettlementNoticeText() {
   return "تم تنفيذ الرحلة بنجاح.";
 }
 async function sendProducerSettlementNotice({ order, captain, settlement }) {
-  if (!CAPTAIN_SETTLEMENT_NOTICE_ENABLED) return { status: "skipped", reason: "owner_settlement_notice_disabled" };
+  if (!CAPTAIN_PRODUCER_NOTICE_ENABLED) return { status: "skipped", reason: "owner_settlement_notice_disabled" };
   const trace = (reason, extra = {}) => {
     console.log(`[ProducerNotice] order=${order?.id || "-"} result=${reason} ${JSON.stringify(extra)}`);
     return { status: "skipped", reason };

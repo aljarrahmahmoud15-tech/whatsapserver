@@ -8,7 +8,7 @@ const start = source.indexOf('async function sendCaptainStatusText');
 const end = source.indexOf('const customerStatusNotificationInFlight', start);
 assert.ok(start >= 0 && end > start, 'captain settlement receipt helpers exist');
 // The kill-switch constant lives inside the slice; drop it so the harness decides it per test.
-const helpers = source.slice(start, end).replace(/^const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = (?:true|false);$/m, '');
+const helpers = source.slice(start, end).replace(/^const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = (?:true|false);\nconst CAPTAIN_PRODUCER_NOTICE_ENABLED = (?:true|false);$/m, '');
 
 // Owner kill switch CAPTAIN_SETTLEMENT_NOTICE_ENABLED is false in server.js today; the harness turns it on
 // to keep testing the receipt logic itself, plus one test that the kill switch suppresses everything.
@@ -116,11 +116,7 @@ test('captain settlement receipt uses the approved Arabic format and the settlem
   assert.equal(result.status, 'sent');
   assert.equal(harness.sentMessages.length, 1);
   assert.equal(harness.sentMessages[0].to, '962770000042@c.us');
-  assert.equal(harness.sentMessages[0].text, [
-    'تم تنفيذ الرحلة بنجاح',
-    'الرصيد المتبقي: 48.00 د.أ',
-  ].join('\n'));
-  assert.ok(harness.sentMessages[0].text.length < 60, 'the owner-approved receipt is short: success line plus remaining balance only');
+  assert.equal(harness.sentMessages[0].text, 'تم تنفيذ الرحلة بنجاح'); // owner order 2026-12-20: success line only
   assert.equal(harness.notifications.size, 1);
   assert.equal(harness.notifications.get('ORDER-EXECUTED-CAPTAIN-501-42').delivery_status, 'sent');
   assert.equal(harness.sqlStatements.some((sql) => /UPDATE\s+users\s+SET\s+wallet_cents|INSERT\s+INTO\s+wallet_ledger/i.test(sql)), false);
@@ -131,7 +127,8 @@ test('captain settlement receipt carries no order number, route, price, or deduc
   await runReceipt(harness, baseArgs({ settlement: { confirmingCaptainFeeCents: 150 } }));
   const text = harness.sentMessages[0].text;
   assert.doesNotMatch(text, /11582|اربد|المنارة|قيمة الطلب|تم خصم|عمولة|لا يوجد أي خصم آخر/);
-  assert.match(text, /^تم تنفيذ الرحلة بنجاح\nالرصيد المتبقي: 48\.00 د\.أ$/);
+  assert.equal(text, 'تم تنفيذ الرحلة بنجاح');
+  assert.doesNotMatch(text, /الرصيد المتبقي/);
 });
 
 test('captain settlement receipt is idempotent once per order and captain', async () => {
@@ -191,4 +188,13 @@ test('owner kill switch suppresses the captain settlement receipt entirely', asy
   assert.equal(result.reason, 'owner_settlement_notice_disabled');
   assert.equal(harness.sentMessages.length, 0);
   assert.equal(harness.notifications.size, 0);
+});
+
+test('server.js enables only the executor receipt by owner order 2026-12-20', () => {
+  const src = fs.readFileSync('server.js', 'utf8');
+  assert.match(src, /^const CAPTAIN_SETTLEMENT_NOTICE_ENABLED = true;$/m);
+  assert.match(src, /^const CAPTAIN_PRODUCER_NOTICE_ENABLED = false;$/m);
+  const producer = src.slice(src.indexOf('async function sendProducerSettlementNotice'), src.indexOf('async function sendSettlementNotices'));
+  assert.match(producer, /if \(!CAPTAIN_PRODUCER_NOTICE_ENABLED\) return/);
+  assert.doesNotMatch(producer, /if \(!CAPTAIN_SETTLEMENT_NOTICE_ENABLED\)/);
 });
