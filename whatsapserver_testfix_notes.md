@@ -19,8 +19,11 @@
 - 2026-12-20 02:22 +03: owner final: official group = 120363414817698422 "🕸️وصلني الان 🕸️" (HFVUWQ445h48jCDQOCLj3y). Bot member+admin (1 admin). Deploy dep-dcjh3hqvcj2c738gfo9g live; ready: 962771171953.
 - 2026-12-20 02:47 +03: owner approved: official_group_unapproved_keep_phones default 12 numbers (962788171786,962787400067,962790636381,962778754669,962777163063,962798690353,962788005405,962779709696,962796114017,962785772155,962775741160,962779169448) exempt from unapproved deletion together with bot+admins; «تم» without sufficient balance still deleted for every captain.
 - 2026-12-20 02:38 +03 evidence in new official group 120363414817698422: price order posted by bot (msg 4517, "السعر 20 عمان->المفرق"), candidate 2753; 23:38:58 captain 499 (…76658, not in keep list) «تم» quoted, required 3.00 vs balance 1.82 -> rejected, «تم» revoked=true within ~3s, order reopened. Works as designed.
+
 - 2026-12-20 19:32 +03: owner «فعل فيه 27 وجميع مساراتها». V27 routes re-activated: /v27, /v27.html, /admin-v27.html, /waslni-v27 -> public/admin-v27.html; /v27/special-booking + /special-booking-settings.html -> special-booking-settings.html; /v27/direct-rides + /direct-ride-admin.html -> direct-ride-admin.html; /captain-link-test.html; /captain/ride -> ride-captain.html; /special-booking/confirm.html -> special-booking-confirmation.html. Removed from RETIRED_PANEL_PATHS; /admin, /admin.html, /admin-v24, /admin-v26, merged-readonly, /waslni-now, /waslni-v26 stay 410. Tests updated (dead_routes, v27_phase2).
 
 ## 2026-12-20 V27 captain card buttons (owner approved 17:49Z, commit 4a93d98)
 - public/admin-v27.html only; server.js untouched. Added: five-card, withdrawal approve, topup approve, PIN info, status toggle, access requests, debit, outside-group remove; credit/debit instant card update + background sync. Test: test_v27_captain_card_buttons.js (puppeteer, mocked APIs).
 - After deploy WhatsApp needed QR re-scan (session UNPAIRED); temporary QR link issued 18:06Z.
+
+- 2026-12-20 21:18 +03: owner: «المشروع على V26 فقط» + «اعتمد المشروع» (link /admin-v26.html?locale=ar). Reverted 0c84590: V27 routes retired again (410), V26 /admin-v26.html sole admin panel. V27 captain-card work (4a93d98) stays in repo but unreachable. server.js change = pure route revert; no money/session code.
