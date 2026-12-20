@@ -33,3 +33,4 @@
 - Receipt text is the single line "تم تنفيذ الرحلة بنجاح" (no balance). Tests updated.
 - 22:15 owner order: producer captain also receives "تم تنفيذ الرحلة بنجاح" (CAPTAIN_PRODUCER_NOTICE_ENABLED=true).
 - 22:24 owner order: captain login /captain = phone + PIN 00000, direct login for active non-bot non-merged official-group captains (no owner approval); wrong PIN rate-limited + audited; tests updated.
+- 22:39 owner order: V26 captain card shows direct credit/debit result instantly (balance before/after, amount, ledger #, toast, flash) like V27; X-Idempotency-Key on debit; server.js untouched. Test: test_v26_captain_card_instant_balance.js.
