@@ -22,12 +22,12 @@ assert.match(captain, /api\('\/api\/captain\/withdrawal-requests'/,
 assert.match(server, /app\.post\("\/api\/captain\/topup-request", requireCaptain/,
   'captain top-up API remains unchanged; this is a UI hide only');
 assert.match(v26,
-  /data-safe-action="edit">تعديل البيانات<\/button><button class="secondary" type="button" data-captain-topup-five-send="\$\{id\}"[^>]*>إرسال بطاقة 5 د\.أ<\/button><button class="secondary" type="button" data-captain-withdrawal-approve="\$\{id\}"[^>]*>موافقة السحب<\/button><button class="secondary" type="button" data-captain-topup-approve="\$\{id\}"/,
-  'fixed 5 JOD card button is beside edit while existing withdrawal and requested-value top-up actions remain available');
+  /data-safe-action="edit">تعديل البيانات<\/button><button class="secondary" type="button" data-captain-topup-five-create="\$\{id\}"[^>]*>إنشاء بطاقة 5 د\.أ<\/button><button class="secondary" type="button" data-captain-withdrawal-approve="\$\{id\}"[^>]*>موافقة السحب<\/button><button class="secondary" type="button" data-captain-topup-approve="\$\{id\}"/,
+  'fixed 5 JOD create button is beside edit while withdrawal and other top-up actions remain available');
 assert.match(v26, /async function approveCaptainTopup\(/,
   'V26 approval handler exists');
-assert.match(v26, /async function sendFiveJodTopupCard\(/,
-  'V26 fixed 5 JOD send handler exists');
+assert.match(v26, /async function createFiveJodTopupCard\(/,
+  'V26 fixed 5 JOD create-and-save handler exists');
 assert.ok(v26.includes("api('/api/admin/captain-topup-request-status')"),
   'V26 loads a batched, read-only top-up request status for the red marker');
 assert.ok(v26.includes("api('/api/admin/captain-topup-request-status').catch(()=>({requests:[]}))"),
@@ -45,23 +45,34 @@ assert.match(screenLoader, /screen==='captains'\?api\('\/api\/admin\/captain-top
   'opening or refreshing the captains screen fetches the optional top-up summary');
 assert.match(screenLoader, /if\(screen==='captains'\)state\.topupRequestCounts=Object\.fromEntries\(/,
   'the top-up request map is updated before captain cards are rendered');
-const fiveButtonStart = v26.indexOf('async function sendFiveJodTopupCard(');
+const fiveButtonStart = v26.indexOf('async function createFiveJodTopupCard(');
 const fiveButtonEnd = v26.indexOf('async function approveCaptainTopup(', fiveButtonStart);
 assert.ok(fiveButtonStart >= 0 && fiveButtonEnd > fiveButtonStart,
   'fixed 5 JOD handler boundaries exist');
 const fiveButtonHandler = v26.slice(fiveButtonStart, fiveButtonEnd);
 assert.match(fiveButtonHandler, /tickets\.length!==1/,
-  'fixed 5 JOD send refuses zero or multiple open requests');
-assert.match(fiveButtonHandler, /valueCents!==500/,
-  'fixed 5 JOD send refuses any requested value other than exactly 500 fils');
-assert.match(fiveButtonHandler, /fixedFiveJod:true/,
-  'fixed 5 JOD send asks the server to revalidate the special path');
-assert.match(v26, /window\.confirm\(`إرسال بطاقة 5\.00 JOD/,
-  'the owner must explicitly confirm card issuance and WhatsApp delivery');
+  'fixed 5 JOD creation refuses zero or multiple open requests');
+assert.match(fiveButtonHandler, /Math\.round\(numberFromMoney\(ticket\?\.requestedValue\)\*100\)!==500/,
+  'fixed 5 JOD creation refuses any requested value other than exactly 500 fils');
+assert.match(fiveButtonHandler, /createFixedFiveJodCardForTicket\(ticket,button,'captain'\)/,
+  'fixed 5 JOD action uses the owner-confirmed saved-card flow');
+assert.doesNotMatch(fiveButtonHandler, /fulfill-topup|send-text/,
+  'the fixed 5 JOD create button cannot send a card');
+assert.match(v26, /window\.confirm\(`إنشاء وحفظ بطاقة 5\.00 JOD/,
+  'the owner explicitly confirms creation while the confirmation states that delivery remains manual');
+assert.match(v26, /data-card-create-five-topup-card/,
+  'the cards panel also offers creation for a unique open five-JOD request');
+assert.match(v26, /إرسال يدوي عبر WhatsApp/,
+  'saved cards have a separate manual-delivery control');
+const captainApproveStart = v26.indexOf('async function approveCaptainTopup(');
+const captainApproveEnd = v26.indexOf('async function approveCaptainWithdrawal(', captainApproveStart);
+const captainApproveHandler = v26.slice(captainApproveStart, captainApproveEnd);
+assert.match(captainApproveHandler, /numberFromMoney\(ticket\.requestedValue\)\*100\)===500\)\{await createFixedFiveJodCardForTicket/,
+  'the alternate V26 approval button routes five-JOD requests to manual-only creation');
 assert.ok(v26.includes("api('/api/admin/captains/'+encodeURIComponent(id)+'/topup-requests')"),
   'V26 loads scoped pending requests for the selected captain');
 assert.ok(v26.includes("api('/api/admin/support-tickets/'+encodeURIComponent(ticket.id)+'/fulfill-topup'"),
-  'V26 reuses the existing top-up fulfillment route');
+  'the pre-existing non-five-JOD approval path remains available');
 assert.match(v26, /window\.confirm\(`اعتماد طلب الشحن/,
   'the owner must confirm the amount and card-send effect before fulfillment');
 assert.match(v26, /tickets\.length!==1/,

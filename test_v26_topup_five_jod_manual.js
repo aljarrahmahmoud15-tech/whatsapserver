@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const server = fs.readFileSync('./server.js', 'utf8');
+const v26 = fs.readFileSync('./public/admin-v26.html', 'utf8');
 const v27 = fs.readFileSync('./public/admin-v27.html', 'utf8');
 
 const createRouteStart = server.indexOf('app.post("/api/admin/support-tickets/:id/create-fixed-five-jod-card", requireOwnerAdmin');
@@ -21,15 +22,27 @@ assert.match(server, /supportTicketId: supportTicketMatch \? Number\(supportTick
 assert.match(server, /support\.topup_request\.fulfilled_manually/, 'linked request is closed only after the manual delivery handler succeeds');
 assert.match(server, /app\.post\("\/api\/admin\/cards\/:id\/send-text"/, 'manual card send route remains separate');
 
-assert.match(v27, /data-create-five-topup-card/, 'V27 renders a per-request fixed five-JOD create button');
-assert.match(v27, /createFiveJodCardForRequest/, 'V27 wires the fixed-value button to its create handler');
-assert.match(v27, /CREATE_FIVE_JOD_TOPUP_CARD/, 'V27 sends the explicit confirmation to the owner-only endpoint');
-assert.match(v27, /لم تُرسل للكابتن/, 'V27 visibly notifies the owner that creation did not send the card');
-assert.match(v27, /\/api\/admin\/cards\/\$\{encodeURIComponent\(id\)\}\/send-text/, 'V27 retains a separate manual send action');
+assert.match(v26, /data-card-create-five-topup-card/, 'V26 renders the fixed-value create button for a matching open request');
+assert.match(v26, /createFixedFiveJodCardForTicket/, 'V26 wires the request button to its saved-card handler');
+assert.match(v26, /CREATE_FIVE_JOD_TOPUP_CARD/, 'V26 sends explicit owner confirmation to the protected endpoint');
+assert.match(v26, /لم تُرسل/, 'V26 visibly notifies the owner that the new card remains unsent');
+assert.match(v26, /data-card-send/, 'V26 exposes a separate manual send action for saved cards');
+assert.match(v26, /إرسال يدوي عبر WhatsApp/, 'V26 labels the separate saved-card delivery action as manual');
+const cardsPanelStart = v26.indexOf('function cardsPanel(){');
+const cardsPanelEnd = v26.indexOf('\nfunction cardsStatus(', cardsPanelStart);
+assert.ok(cardsPanelStart >= 0 && cardsPanelEnd > cardsPanelStart, 'V26 card-panel action boundaries exist');
+const cardsPanelSource = v26.slice(cardsPanelStart, cardsPanelEnd);
+const fiveJodBranchStart = cardsPanelSource.indexOf('else if(valueCents===500&&openCount===1)');
+const genericApprovalStart = cardsPanelSource.indexOf('data-card-approve=', fiveJodBranchStart);
+assert.ok(fiveJodBranchStart >= 0 && genericApprovalStart > fiveJodBranchStart, 'the five-JOD branch precedes the generic approval branch');
+const fiveJodAction = cardsPanelSource.slice(fiveJodBranchStart, genericApprovalStart);
+assert.match(fiveJodAction, /data-card-create-five-topup-card/, 'a unique open five-JOD request gets only the saved-card creation action');
+assert.doesNotMatch(fiveJodAction, /data-card-approve|fulfill-topup/, 'a five-JOD request cannot use the send-on-approval action');
+assert.doesNotMatch(v27, /data-create-five-topup-card|createFiveJodCardForRequest/, 'the feature UI is not left in retired V27');
 
-const scripts = [...v27.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
-assert.ok(scripts.length > 0, 'V27 page contains inline scripts');
-new vm.Script(scripts.at(-1), { filename: 'public/admin-v27.html#script' });
+const scripts = [...v26.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+assert.ok(scripts.length > 0, 'V26 page contains inline scripts');
+new vm.Script(scripts.at(-1), { filename: 'public/admin-v26.html#script' });
 
 function responseStub() {
   const result = { statusCode: 200, body: null };
@@ -131,4 +144,4 @@ wrongValueHandler({ params: { id: '501' }, body: { confirmation: 'CREATE_FIVE_JO
 assert.equal(wrongValueResponse.result.statusCode, 409, 'request values other than 5 JOD are rejected');
 assert.equal(wrongValueFixture.insertCount, 0, 'a non-5-JOD request cannot create this card');
 
-console.log('V27 fixed 5 JOD create/save, owner confirmation, idempotency, manual-only delivery, and no automatic wallet credit: PASS');
+console.log('V26 fixed 5 JOD create/save, owner confirmation, idempotency, manual-only delivery, and no automatic wallet credit: PASS');
