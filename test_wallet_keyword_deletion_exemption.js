@@ -11,7 +11,7 @@ function loadWalletHelpers() {
   assert.ok(start >= 0 && end > start, 'wallet keyword helpers exist in server.js');
   const slice = source.slice(start, end);
   const context = {};
-  vm.runInNewContext(`${slice}\n__helpers = { isWalletKeywordMessage, isCaptainWalletKeywordRequest, walletKeywordMessageText };`, context, { timeout: 1000 });
+  vm.runInNewContext(`${slice}\n__helpers = { isWalletKeywordMessage, isCaptainWalletKeywordRequest, isCaptainWalletReplyKeywordRequest, walletKeywordMessageText };`, context, { timeout: 1000 });
   return context.__helpers;
 }
 
@@ -53,7 +53,18 @@ test('wallet reply still runs in the official group before any deletion policy i
   const generalDeletionIndex = source.indexOf('const generalDeletionResult = typeof handleIncomingGeneralMessageDeletionPolicy');
   assert.ok(walletIndex >= 0 && generalDeletionIndex > walletIndex, 'wallet reply returns before the general deletion policy');
   assert.match(source, /const walletKeywordRequest = Boolean\(officialGroupTarget && groupCaptain && isCaptainWalletKeywordRequest\(msg\)\);/);
-  assert.match(source, /if \(officialGroupTarget && groupCaptain && \/\^\(محفظة\|محفظه\|شحن محفظة\|شحن محفظه\)\$\/\.test\(normalizedGroupBody\) \|\| walletKeywordRequest\)/);
+  assert.match(source, /const walletReplyKeywordRequest = Boolean\(officialGroupTarget && groupCaptain && isCaptainWalletReplyKeywordRequest\(msg\)\);/);
+  assert.match(source, /if \(walletReplyKeywordRequest \|\| \(walletKeywordRequest && topupCardRequest\)\)/);
+});
+
+test('wallet replies trigger only for exact approved keywords and legacy phrases', () => {
+  const { isCaptainWalletReplyKeywordRequest } = loadWalletHelpers();
+  for (const body of ['محفظة', 'محفظه', 'شحن', 'رصيد', 'شحن محفظة', 'شحن محفظه']) {
+    assert.equal(isCaptainWalletReplyKeywordRequest({ body }), true, `wallet reply should trigger: ${body}`);
+  }
+  for (const body of ['بدي رصيد', 'أريد شحن رصيد', 'وين المحفظة', 'مرحبا']) {
+    assert.equal(isCaptainWalletReplyKeywordRequest({ body }), false, `wallet reply should not trigger: ${body}`);
+  }
 });
 
 test('wallet preservation never touches money or order state', () => {

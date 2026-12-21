@@ -30,7 +30,7 @@ test('the card starts with the captain first name', () => {
   assert.equal(api.captainWalletCardHeading('🌹 عمر الشرمان'), 'عمر');
   const lines = api.captainWalletCardText('محمد أحمد').split('\n');
   assert.equal(lines[0], 'محمد', 'the first line is the captain name');
-  assert.deepEqual(lines.slice(1), ['البنك العربي الاسلامي','DARBRIHAN','بشار نصيرات','https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login']);
+  assert.deepEqual(lines.slice(1), ['مروان','البنك العربي الاسلامي','DARBRIHAN','بشار نصيرات','https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login','وصلني الآن']);
 });
 
 test('without a registered name the ticket code identifies the captain', () => {
@@ -49,7 +49,8 @@ test('the card keeps the approved wallet lines and captain link', () => {
   assert.equal((text.match(/0775200256/g) || []).length, 0);
   assert.equal((text.match(/FADI137137|الاتحاد/g) || []).length, 0, 'old wallet identity removed');
   assert.ok(text.includes('DARBRIHAN'));
-  assert.ok(text.endsWith('https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login'));
+  assert.ok(text.includes('https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login'));
+  assert.ok(text.endsWith('وصلني الآن'));
 });
 
 test('«بطاقة» is a card request keyword, long order text is not', () => {

@@ -249,6 +249,7 @@ function message(id, body, sender, quoted = null) {
   isBotGeneratedMessage,
   isCaptainAcceptance: (body) => /^تم(?:$|[\s،,:؛.!؟؟\-–—])/u.test(String(body || "").trim()),
   isCaptainWalletKeywordRequest: (message) => Boolean(message) && /مح(?:فظ|فض)|شحن/u.test(String(message.body || message.caption || "")),
+  isCaptainWalletReplyKeywordRequest: () => false,
   ORDER_MIN_SETTLEMENT_DEFAULT_CENTS: 500,
   ORDER_MIN_SETTLEMENT_ENFORCED_SETTING_KEY: "order_min_settlement_enforced",
   ORDER_MIN_SETTLEMENT_SETTING_KEY: "order_min_settlement_cents",

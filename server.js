@@ -3677,13 +3677,14 @@ function sendCaptainOperationsCard(to, title, lines) {
 // Keep this fixed in code instead of an environment override so a stale Render variable cannot
 // reintroduce the second number or the old multi-line instructions.
 const CAPTAIN_WALLET_PORTAL_LINK = "https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login";
-// Owner order 2026-12-18 (latest, «تعديل على محتوى عندما يرسل الكابتن كلمة محفظة: البنك العربي
-// الاسلامي DARBRIHAN بشار نصيرات + رابط دخول الكابتن»): fixed approved lines, no emoji.
+// Owner-approved reply for captain wallet/top-up/balance keywords; fixed text, no environment override.
 const CAPTAIN_WALLET_TOPUP_INSTRUCTIONS = [
+  "مروان",
   "البنك العربي الاسلامي",
   "DARBRIHAN",
   "بشار نصيرات",
   CAPTAIN_WALLET_PORTAL_LINK,
+  "وصلني الآن",
 ].join("\n");
 // Owner order 2026-12-12 («عندما يطلب الكابتن بطاقة يظهر اسم الكابتن أو رقم اللوحة في أول اسم
 // من الأسامي حتى يظهر أمام المالك للموافقة على إرسال البطاقة»): the card starts with the
@@ -3719,14 +3720,10 @@ function captainWalletGroupReplyAllowed(phone) {
   return true;
 }
 const captainWalletInstructionInFlight = new Set();
-async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = null, captainName = null }) {
+async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = null }) {
   const recipientPhone = phoneWithCountry(phone);
   if (!isValidJordanPhone(recipientPhone) || isBlockedPhone(recipientPhone)) return { status: "invalid" };
-  let resolvedCardName = captainName;
-  if (!resolvedCardName && typeof findCaptainByPhone === "function") {
-    try { resolvedCardName = findCaptainByPhone(recipientPhone)?.name || null; } catch (_) { resolvedCardName = null; }
-  }
-  const cardText = captainWalletCardText(resolvedCardName);
+  const cardText = CAPTAIN_WALLET_TOPUP_INSTRUCTIONS;
   const sourceKey = String(sourceMessageId || `${recipientPhone}-${Date.now()}`).trim();
   const idempotencyKey = `CAPTAIN-WALLET-INSTRUCTIONS-${sourceKey}`.slice(0, 100);
   if (captainWalletInstructionInFlight.has(idempotencyKey)) return { status: "pending", duplicate: true };
@@ -3777,8 +3774,8 @@ async function sendCaptainWalletTopupInstructions({ phone, sourceMessageId = nul
   });
   return { status: deliveryStatus, notificationId, messageId };
 }
-async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId = null, senderPhone = null, captainName = null, ticketCode = null }) {
-  const cardText = captainWalletCardText(captainName, ticketCode);
+async function sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId = null, senderPhone = null, captainName = null, ticketCode = null, includeCaptainHeading = true }) {
+  const cardText = includeCaptainHeading ? captainWalletCardText(captainName, ticketCode) : CAPTAIN_WALLET_TOPUP_INSTRUCTIONS;
   const targetGroup = String(groupId || "").trim();
   if (!isOfficialGroupTarget(targetGroup)) return { status: "blocked", reason: "official_group_required" };
   const sourceKey = String(sourceMessageId || `${targetGroup}-${Date.now()}`).trim();
@@ -4650,7 +4647,7 @@ async function handleCustomerMessage(msg) {
   if (!body) return;
   const normalized = normalizeCustomerText(body);
   const captain = findActiveRegisteredUser(phone);
-  if (captain && /^(محفظة|محفظه|شحن محفظة|شحن محفظه)$/.test(normalized)) {
+  if (captain && isCaptainWalletReplyKeywordRequest(msg)) {
     await sendCaptainWalletTopupInstructions({ phone, sourceMessageId: msg.id?._serialized || null });
     return;
   }
@@ -7157,14 +7154,13 @@ async function handleIncomingVoiceMessagePolicy(message, { groupId, senderPhone 
 function messageTextForPolicy(message) {
   return String(message?.body || message?.caption || "").replace(/\u200f|\u200e/g, " ").trim();
 }
-// Owner order 2026-12-11 («أوقف حذف كلمة محفظة») and its confirmation
-// («منع حذف: محفظة، بدي محفظة، محفضه، شحن، بدي أشحن رصيد»): every wallet or top-up wording is an
-// operational request, never unapproved chatter. It is excluded from every automatic deletion
-// path in the official group, and the captain still receives the approved Orange Money instructions.
+// Wallet/top-up wording remains exempt from automatic deletion; exact reply keywords are matched
+// separately below, while the broad detector also preserves card/top-up request compatibility.
 const WALLET_KEYWORD_TEXT_PATTERN = /مح(?:فظ|فض)|شحن/u;
 // Owner order 2026-12-12: «بطاقة» is a card request keyword, never an unapproved message.
 const CAPTAIN_TOPUP_CARD_KEYWORD_PATTERN = /بطاق(?:ة|ه)/u;
 const WALLET_KEYWORD_REQUEST_MAX_LENGTH = 60;
+const CAPTAIN_WALLET_REPLY_KEYWORD_PATTERN = /^(?:محفظة|محفظه|شحن|رصيد|شحن\s+محفظة|شحن\s+محفظه)$/u;
 function walletKeywordMessageText(message) {
   return String(message?.body || message?.caption || "")
     .replace(/[\u200f\u200e\u064b-\u065f\u0640]/g, " ")
@@ -7180,6 +7176,10 @@ function isWalletKeywordMessage(message) {
 function isCaptainWalletKeywordRequest(message) {
   const text = walletKeywordMessageText(message);
   return Boolean(text) && text.length <= WALLET_KEYWORD_REQUEST_MAX_LENGTH && WALLET_KEYWORD_TEXT_PATTERN.test(text);
+}
+function isCaptainWalletReplyKeywordRequest(message) {
+  const text = walletKeywordMessageText(message);
+  return Boolean(text) && CAPTAIN_WALLET_REPLY_KEYWORD_PATTERN.test(text);
 }
 // Owner order 2026-12-12: «بطاقة» is a card request, not an unapproved message, so it is never
 // deleted and it answers with the card headed by the captain's name.
@@ -13282,18 +13282,18 @@ async function handleIncomingMessage(msg, { allowSelf = false } = {}) {
     ? groupPolicy(groupId)
     : { receiveMessages: true, processOrders: true, settlements: true, moderation: true, reactions: true };
   if (!policy?.receiveMessages) return;
-  const normalizedGroupBody = typeof normalizeCustomerText === "function" ? normalizeCustomerText(body) : body;
   const groupCaptain = typeof findActiveRegisteredUser === "function" ? findActiveRegisteredUser(senderPhone) : null;
   const officialGroupTarget = typeof isOfficialGroupTarget === "function" && isOfficialGroupTarget(groupId);
   const walletKeywordRequest = Boolean(officialGroupTarget && groupCaptain && isCaptainWalletKeywordRequest(msg));
+  const walletReplyKeywordRequest = Boolean(officialGroupTarget && groupCaptain && isCaptainWalletReplyKeywordRequest(msg));
   const topupCardRequest = Boolean(officialGroupTarget && groupCaptain && typeof isCaptainTopupCardKeywordMessage === "function" && isCaptainTopupCardKeywordMessage(msg));
-  if (officialGroupTarget && groupCaptain && /^(محفظة|محفظه|شحن محفظة|شحن محفظه)$/.test(normalizedGroupBody) || walletKeywordRequest) {
+  if (walletReplyKeywordRequest || (walletKeywordRequest && topupCardRequest)) {
     const isAdminSender = typeof isOfficialGroupAdminPhone === "function" && isOfficialGroupAdminPhone(senderPhone);
     if (!isAdminSender && captainWalletGroupReplyAllowed(senderPhone)) {
       const cardRequest = topupCardRequest && typeof ensureCaptainGroupTopupCardRequest === "function"
         ? ensureCaptainGroupTopupCardRequest({ captain: groupCaptain, message: msg, sourceMessageId: serializedMessageId(msg) || null })
         : null;
-      await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null, senderPhone, captainName: groupCaptain.name || null, ticketCode: cardRequest?.ticketCode || null });
+      await sendCaptainWalletTopupGroupInstructions({ groupId, sourceMessageId: serializedMessageId(msg) || null, senderPhone, captainName: groupCaptain.name || null, ticketCode: cardRequest?.ticketCode || null, includeCaptainHeading: topupCardRequest });
     }
     return;
   }
