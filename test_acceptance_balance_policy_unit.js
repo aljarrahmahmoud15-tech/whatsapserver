@@ -301,7 +301,7 @@ test('exact spendable threshold allows acceptance, while a configured special fe
   }
 });
 
-test('private notice truthfully distinguishes confirmed deletion from failed deletion and reports spendable balance', () => {
+test('private notice shows only the order commission and approved top-up instructions', () => {
   const deleted = insufficientAcceptanceNotice({
     publicTripNo: 'symbolic-trip-1',
     balanceCents: 224,
@@ -309,14 +309,18 @@ test('private notice truthfully distinguishes confirmed deletion from failed del
     minimumBalanceCents: 100,
     deletionStatus: 'deleted',
   });
-  assert.match(deleted, /symbolic-trip-1/);
-  assert.match(deleted, /1\.25/);
-  assert.match(deleted, /2\.24/);
-  assert.match(deleted, /1\.24/);
-  assert.match(deleted, /تم حذف رسالة/);
-  assert.match(deleted, /لم تُخصم منك عمولة/);
-  assert.match(deleted, /للشحن عبر المحفظة: https:\/\/alwatan-vip-frankfurt-dvlp\.onrender\.com\/captain\?mode=login\nOrange Money 0775200256\n🌹عمر الشرمان 🌹/);
-  assert.match(deleted, /للشحن عبر المحفظة/);
+  assert.equal(deleted, [
+    'كابتن، تم حذف رسالة «تم» لأن رصيدك لا يكفي لتغطية عمولة هذا الطلب.',
+    'عمولة الطلب فقط: 1.25 د.أ.',
+    'يرجى شحن قيمة العمولة ثم إعادة إرسال «تم».',
+    '',
+    'مروان',
+    'البنك العربي الاسلامي',
+    'DARBRIHAN',
+    'بشار نصيرات',
+    'https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login',
+    'وصلني الآن',
+  ].join('\n'));
 
   const failed = insufficientAcceptanceNotice({
     publicTripNo: 'symbolic-trip-2',
@@ -325,14 +329,11 @@ test('private notice truthfully distinguishes confirmed deletion from failed del
     minimumBalanceCents: 100,
     deletionStatus: 'failed',
   });
-  assert.match(failed, /symbolic-trip-2/);
-  assert.match(failed, /1\.25/);
-  assert.match(failed, /0\.99/);
-  assert.match(failed, /0\.00/);
   assert.match(failed, /لم يتأكد حذف رسالة/);
-  assert.doesNotMatch(failed, /تم حذف رسالة «تم» الخاصة بهذا الطلب فقط/);
-  assert.match(failed, /الطلب يبقى متاحًا لكابتن آخر/);
-  assert.match(failed, /captain\?mode=login\nOrange Money 0775200256\n🌹عمر الشرمان 🌹$/);
+  assert.match(failed, /عمولة الطلب فقط: 1\.25 د\.أ\./);
+  assert.doesNotMatch(failed, /تم حذف رسالة «تم» لأن/);
+  assert.doesNotMatch(failed, /symbolic-trip-2|0\.99|0\.00|رصيدك الحالي|الرصيد المتاح للعمولة/);
+  assert.ok(failed.endsWith('مروان\nالبنك العربي الاسلامي\nDARBRIHAN\nبشار نصيرات\nhttps://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login\nوصلني الآن'));
 });
 
 console.log('acceptance balance policy: durable rejection, pending release, source/final protection, reserve threshold, and truthful private notice verified');

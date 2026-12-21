@@ -83,7 +83,7 @@ for (const mode of ['bot_approval','reaction_approval','owner_approval']) {
     assert.equal(f.cards.length,0);assert.deepEqual(f.deleted.map((d)=>d.id),['done-a']);
     assert.equal(f.deleted[0].ctx.exactAcceptanceOnly,true);
     assert.equal(f.sent.length,1);assert.equal(f.sent[0].id,3);
-    assert.match(f.sent[0].text,/3\.00/);assert.match(f.sent[0].text,/2\.99/);assert.match(f.sent[0].text,/الرصيد المتاح للعمولة: 2\.99/);assert.doesNotMatch(f.sent[0].text,/الاحتياطي/);
+    assert.match(f.sent[0].text,/عمولة الطلب فقط: 3\.00 د\.أ\./);assert.doesNotMatch(f.sent[0].text,/2\.99|الرصيد المتاح للعمولة|الاحتياطي/);
     assert.match(f.sent[0].text,/لم يتأكد حذف/);assert.doesNotMatch(f.sent[0].text,/تم حذف رسالة/);
     // The still-visible rejected message does not become valid after a top-up.
     f.db.prepare('UPDATE users SET wallet_cents=900 WHERE id=3').run();

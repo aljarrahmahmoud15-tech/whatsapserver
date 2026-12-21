@@ -41,25 +41,28 @@ function rejectAcceptanceForBalance(db, { groupId, candidateId, captainId, messa
   })();
 }
 
-// Owner-approved format 2026-12-10 (final): captain link, Orange Money number, account name.
+// Owner-approved private instructions for captain wallet top-ups.
 const WALLET_TOPUP_INSTRUCTIONS = [
+  'مروان',
+  'البنك العربي الاسلامي',
+  'DARBRIHAN',
+  'بشار نصيرات',
   'https://alwatan-vip-frankfurt-dvlp.onrender.com/captain?mode=login',
-  'Orange Money 0775200256',
-  '🌹عمر الشرمان 🌹',
+  'وصلني الآن',
 ].join('\n');
 
 function insufficientAcceptanceNotice({ publicTripNo, balanceCents, requiredCents, minimumBalanceCents, deletionStatus, walletInstructions = WALLET_TOPUP_INSTRUCTIONS }) {
   if (![balanceCents, requiredCents, minimumBalanceCents].every(Number.isSafeInteger)) throw new TypeError('notice amounts must be integer cents');
   const money = (value) => (value / 100).toFixed(2);
-  const availableCents = Math.max(0, balanceCents - minimumBalanceCents);
+  const deletionLine = deletionStatus === 'deleted'
+    ? 'كابتن، تم حذف رسالة «تم» لأن رصيدك لا يكفي لتغطية عمولة هذا الطلب.'
+    : 'كابتن، لم يتأكد حذف رسالة «تم»، لكن القبول مرفوض داخل النظام لعدم كفاية الرصيد.';
   return [
-    `رُفض ردك «تم» على الطلب رقم ${String(publicTripNo || 'غير محدد')} لعدم كفاية الرصيد.`,
-    `عمولة الطلب المطلوبة: ${money(requiredCents)} د.أ.`,
-    `رصيدك الحالي: ${money(balanceCents)} د.أ.`,
-    `الرصيد المتاح للعمولة: ${money(availableCents)} د.أ.`,
-    deletionStatus === 'deleted' ? 'تم حذف رسالة «تم» الخاصة بهذا الطلب فقط.' : 'لم يتأكد حذف رسالة «تم»، لكنها مرفوضة داخل النظام ولا تثبّت الطلب.',
-    'الطلب يبقى متاحًا لكابتن آخر. لم تُخصم منك عمولة لهذا القبول.',
-    `للشحن عبر المحفظة: ${String(walletInstructions || WALLET_TOPUP_INSTRUCTIONS)}`,
+    deletionLine,
+    `عمولة الطلب فقط: ${money(requiredCents)} د.أ.`,
+    'يرجى شحن قيمة العمولة ثم إعادة إرسال «تم».',
+    '',
+    String(walletInstructions || WALLET_TOPUP_INSTRUCTIONS),
   ].join('\n');
 }
 

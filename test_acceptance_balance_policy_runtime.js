@@ -196,9 +196,11 @@ test('private notice is canonical, idempotent, single-flight, and truthful on de
     const first = await context.notify(args(pn));
     assert.equal(first.status, 'sent');
     assert.equal(sent.length, 1);
-    assert.match(sent[0].content, /رصيدك الحالي: 2\.24/);
-    assert.match(sent[0].content, /الرصيد المتاح للعمولة: 1\.24/);
+    assert.match(sent[0].content, /عمولة الطلب فقط: 1\.25 د\.أ\./);
+    assert.doesNotMatch(sent[0].content, /رصيدك الحالي|الرصيد المتاح للعمولة/);
     assert.match(sent[0].content, /تم حذف رسالة/);
+    assert.match(sent[0].content, /مروان\nالبنك العربي الاسلامي\nDARBRIHAN\nبشار نصيرات/);
+    assert.ok(sent[0].content.endsWith('وصلني الآن'));
     assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM notifications').get().count, 1);
 
     const canonicalDuplicate = await context.notify(args(lid));
