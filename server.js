@@ -23706,9 +23706,13 @@ app.get("/api/admin/topup-card-archive", requireAdmin, (req, res) => {
 app.get("/api/admin/cards", requireAdmin, (req, res) => {
   const requestedLimit = Number(req.query.limit || 50);
   const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 200)) : 50;
-  const cards = db.prepare("SELECT c.id,c.code_last4,c.value_cents,c.status,c.assigned_captain_id,c.sent_at,c.redeemed_at,c.created_at,u.name AS captain_name,u.phone AS captain_phone FROM topup_cards c LEFT JOIN users u ON u.id=c.assigned_captain_id ORDER BY c.id DESC LIMIT ?").all(limit);
+  const cards = db.prepare("SELECT c.id,c.code_last4,c.value_cents,c.status,c.assigned_captain_id,c.issue_idempotency_key,c.sent_at,c.redeemed_at,c.created_at,u.name AS captain_name,u.phone AS captain_phone FROM topup_cards c LEFT JOIN users u ON u.id=c.assigned_captain_id ORDER BY c.id DESC LIMIT ?").all(limit);
   res.setHeader("Cache-Control", "no-store");
-  res.json({ success: true, cards: cards.map((card) => ({ ...card, value: money(card.value_cents), deliveryStatus: card.sent_at ? "sent" : "pending" })) });
+  res.json({ success: true, cards: cards.map((card) => {
+    const supportTicketMatch = String(card.issue_idempotency_key || "").match(/^SUPPORT-TICKET-(\d+)$/);
+    const { issue_idempotency_key, ...safeCard } = card;
+    return { ...safeCard, supportTicketId: supportTicketMatch ? Number(supportTicketMatch[1]) : null, value: money(card.value_cents), deliveryStatus: card.sent_at ? "sent" : "pending" };
+  }) });
 });
 app.get("/api/admin/bulk-topup/preview", requireAdmin, (req, res) => {
   const rows = db.prepare("SELECT id,phone,name,registration_name,wallet_cents,active,account_status,is_bot FROM users WHERE role='captain' AND active=1 AND account_status='active' AND is_bot=0 AND wallet_cents<>0 ORDER BY id").all();
@@ -23814,6 +23818,12 @@ async function handleStoredTopupCardDelivery(req, res, deliveryMode = "media") {
     if (!update.changes) return res.json({ success: true, alreadySent: true, status: "sent" });
     const event = deliveryMode === "text" ? "topup_card.sent_text_fallback" : "topup_card.sent";
     audit(event, "topup_card", cardId, { captainId: card.assigned_captain_id, messageId: sent.id?._serialized || null, deliveryIdempotencyKey, deliveryMode });
+    const supportTicketMatch = String(card.issue_idempotency_key || "").match(/^SUPPORT-TICKET-(\d+)$/);
+    if (supportTicketMatch) {
+      const supportTicketId = Number(supportTicketMatch[1]);
+      const completed = db.prepare("UPDATE support_tickets SET status='resolved',admin_reply=?,updated_at=? WHERE id=? AND category='topup_card' AND status IN ('new','in_progress')").run(`تم إرسال البطاقة #${cardId} يدويًا عبر WhatsApp.`, now(), supportTicketId);
+      if (completed.changes) audit("support.topup_request.fulfilled_manually", "support_ticket", supportTicketId, { cardId, captainId: card.assigned_captain_id, deliveryMode });
+    }
     void notifyOperations({ event, title: "تأكيد إرسال بطاقة شحن", lines: [`الكابتن: ${card.captain_name}`, `القيمة: ${money(card.value_cents)} JOD`, `رقم البطاقة الداخلي: #${cardId}`, deliveryMode === "text" ? "تم إرسال البطاقة نصيًا إلى الكابتن عبر المسار الاحتياطي." : "تم إرسال البطاقة المصوّرة إلى الكابتن.", "يُضاف الرصيد عند إدخال الرمز من بوابة التشغيل."], ownersOnly: true });
     res.json({ success: true, status: "sent", deliveryMode });
   } catch (_) { audit("topup_card.delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey, deliveryMode }); res.status(502).json({ error: "تعذر إرسال بطاقة الرصيد عبر WhatsApp" }); }
@@ -24526,6 +24536,41 @@ function isSingleFiveJodTopupRequest(ticketId, valueCents, openTicketIds) {
   const id = Number(ticketId);
   return Number.isSafeInteger(id) && id > 0 && Number(valueCents) === 500 && Array.isArray(openTicketIds) && openTicketIds.length === 1 && Number(openTicketIds[0]) === id;
 }
+app.post("/api/admin/support-tickets/:id/create-fixed-five-jod-card", requireOwnerAdmin, (req, res) => {
+  const ticketId = Number(req.params.id);
+  if (!Number.isSafeInteger(ticketId) || ticketId < 1) return res.status(400).json({ error: "رقم طلب الشحن غير صالح" });
+  if (String(req.body?.confirmation || "") !== "CREATE_FIVE_JOD_TOPUP_CARD") return res.status(400).json({ error: "تأكيد إنشاء بطاقة 5 د.أ مطلوب" });
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 30)) return res.status(429).json({ error: "محاولات إنشاء كثيرة؛ حاول لاحقًا" });
+  if (!cardEncryptionKey) return res.status(503).json({ error: "تشفير بطاقات الشحن غير مهيأ" });
+  const ticket = db.prepare("SELECT * FROM support_tickets WHERE id=? LIMIT 1").get(ticketId);
+  if (!ticket) return res.status(404).json({ error: "طلب الشحن غير موجود" });
+  if (ticket.category !== "topup_card") return res.status(409).json({ error: "هذا الطلب ليس طلب شحن رصيد" });
+  if (!["new", "in_progress"].includes(String(ticket.status || ""))) return res.status(409).json({ error: "طلب الشحن مغلق أو تمت معالجته" });
+  const phone = phoneWithCountry(ticket.account_ref || "");
+  const captain = db.prepare("SELECT id,name,phone,active FROM users WHERE phone=? AND role='captain' LIMIT 1").get(phone);
+  if (!captain || !captain.active) return res.status(409).json({ error: "الكابتن غير موجود أو غير نشط" });
+  const valueCents = Number(ticket.requested_value_cents || 0);
+  const openTicketIds = db.prepare("SELECT id FROM support_tickets WHERE account_ref=? AND category='topup_card' AND status IN ('new','in_progress') ORDER BY id").all(phone).map((row) => Number(row.id));
+  if (!isSingleFiveJodTopupRequest(ticketId, valueCents, openTicketIds)) return res.status(409).json({ error: "يلزم طلب مفتوح واحد فقط بقيمة 5.00 د.أ لهذا الكابتن" });
+  const issueIdempotencyKey = `SUPPORT-TICKET-${ticketId}`;
+  let card = db.prepare("SELECT * FROM topup_cards WHERE issue_idempotency_key=? LIMIT 1").get(issueIdempotencyKey);
+  if (card && (Number(card.assigned_captain_id) !== Number(captain.id) || Number(card.value_cents) !== 500)) return res.status(409).json({ error: "الطلب مرتبط ببطاقة مختلفة" });
+  if (card && card.status !== "issued") return res.status(409).json({ error: `البطاقة حالتها ${card.status} ولا يمكن استخدامها` });
+  if (card?.sent_at) return res.status(409).json({ error: "البطاقة المرتبطة بالطلب مرسلة سابقًا" });
+  let created = false;
+  if (!card) {
+    let code = randomCode();
+    while (db.prepare("SELECT id FROM topup_cards WHERE code_hash=?").get(hashCode(code))) code = randomCode();
+    const encryptedCode = encryptCardCode(code);
+    const result = db.prepare("INSERT INTO topup_cards(code_hash,code_last4,value_cents,status,assigned_captain_id,issue_idempotency_key,code_ciphertext,created_at) VALUES(?,?,500,'issued',?,?,?,?)").run(hashCode(code), code.slice(-4), captain.id, issueIdempotencyKey, encryptedCode, now());
+    card = db.prepare("SELECT * FROM topup_cards WHERE id=?").get(result.lastInsertRowid);
+    created = true;
+  }
+  const stamp = now();
+  db.prepare("UPDATE support_tickets SET status='in_progress',admin_reply=?,updated_at=? WHERE id=? AND status IN ('new','in_progress')").run(`تم إنشاء بطاقة 5.00 JOD وحفظها (#${card.id})؛ بانتظار الإرسال اليدوي من لوحة V27.`, stamp, ticketId);
+  if (created) audit("support.topup_request.card_created", "support_ticket", ticketId, { cardId: card.id, captainId: captain.id, valueCents: 500 }, req.ownerSession?.staffId || null);
+  res.status(created ? 201 : 200).json({ success: true, created, ticketId, cardId: card.id, value: "5.00", status: "issued", sent: false });
+});
 app.get("/api/admin/captains/:id/topup-requests", requireAdmin, adminReadLimiter, (req, res) => {
   const captainId = Number(req.params.id);
   if (!Number.isSafeInteger(captainId) || captainId <= 0) return res.status(400).json({ error: "رقم الكابتن غير صالح" });
