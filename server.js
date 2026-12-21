@@ -23714,6 +23714,45 @@ app.get("/api/admin/cards", requireAdmin, (req, res) => {
     return { ...safeCard, supportTicketId: supportTicketMatch ? Number(supportTicketMatch[1]) : null, value: money(card.value_cents), deliveryStatus: card.sent_at ? "sent" : "pending" };
   }) });
 });
+app.post("/api/admin/cards/owner-five-jod", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  if (String(req.body?.confirmation || "") !== "CREATE_OWNER_UNASSIGNED_FIVE_JOD_CARD") return res.status(400).json({ error: "تأكيد المالك لإنشاء بطاقة 5 د.أ مطلوب" });
+  const issueIdempotencyKey = String(req.body?.idempotencyKey || "").trim();
+  if (issueIdempotencyKey.length < 16 || issueIdempotencyKey.length > 100) return res.status(400).json({ error: "مفتاح منع التكرار مطلوب" });
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 30)) return res.status(429).json({ error: "محاولات إنشاء كثيرة؛ حاول لاحقًا" });
+  if (!cardEncryptionKey) return res.status(503).json({ error: "تشفير بطاقات الشحن غير مهيأ" });
+  const existing = db.prepare("SELECT id,value_cents,status,assigned_captain_id,sent_at FROM topup_cards WHERE issue_idempotency_key=? LIMIT 1").get(issueIdempotencyKey);
+  if (existing) {
+    if (Number(existing.value_cents) !== 500) return res.status(409).json({ error: "مفتاح العملية مرتبط ببطاقة مختلفة" });
+    return res.json({ success: true, created: false, cardId: Number(existing.id), value: money(existing.value_cents), status: existing.status, assigned: existing.assigned_captain_id !== null && existing.assigned_captain_id !== undefined, sent: Boolean(existing.sent_at) });
+  }
+  let code = randomCode();
+  while (db.prepare("SELECT id FROM topup_cards WHERE code_hash=?").get(hashCode(code))) code = randomCode();
+  const encryptedCode = encryptCardCode(code);
+  const result = db.prepare("INSERT INTO topup_cards(code_hash,code_last4,value_cents,status,assigned_captain_id,issue_idempotency_key,code_ciphertext,created_at) VALUES(?,?,500,'issued',NULL,?,?,?)").run(hashCode(code), code.slice(-4), issueIdempotencyKey, encryptedCode, now());
+  audit("topup_card.owner_unassigned_issued", "topup_card", result.lastInsertRowid, { valueCents: 500, assignedCaptainId: null, issueIdempotencyKey }, req.ownerSession?.staffId || null);
+  res.status(201).json({ success: true, created: true, cardId: Number(result.lastInsertRowid), value: "5.00", status: "issued", assigned: false, sent: false });
+});
+app.post("/api/admin/cards/:id/assign", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  const cardId = Number(req.params.id);
+  if (!Number.isSafeInteger(cardId) || cardId < 1) return res.status(400).json({ error: "رقم البطاقة غير صالح" });
+  if (String(req.body?.confirmation || "") !== "ASSIGN_UNASSIGNED_TOPUP_CARD") return res.status(400).json({ error: "تأكيد المالك لتخصيص البطاقة مطلوب" });
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 30)) return res.status(429).json({ error: "محاولات التخصيص كثيرة؛ حاول لاحقًا" });
+  const phone = phoneWithCountry(String(req.body?.phone || "").replace(/[^0-9]/g, ""));
+  if (!isValidJordanPhone(phone) || isBlockedPhone(phone)) return res.status(400).json({ error: "رقم كابتن أردني صالح مطلوب" });
+  const card = db.prepare("SELECT id,value_cents,status,assigned_captain_id,sent_at FROM topup_cards WHERE id=? LIMIT 1").get(cardId);
+  if (!card) return res.status(404).json({ error: "البطاقة غير موجودة" });
+  if (card.status !== "issued" || card.sent_at) return res.status(409).json({ error: "لا يمكن تخصيص بطاقة مرسلة أو مستردة أو مبطلة" });
+  const captain = db.prepare("SELECT id,name,phone FROM users WHERE phone=? AND role='captain' AND active=1 AND account_status='active' AND is_bot=0 LIMIT 1").get(phone);
+  if (!captain) return res.status(409).json({ error: "اختر كابتنًا نشطًا ومعتمدًا" });
+  if (card.assigned_captain_id !== null && card.assigned_captain_id !== undefined) {
+    if (Number(card.assigned_captain_id) !== Number(captain.id)) return res.status(409).json({ error: "البطاقة مخصصة لكابتن آخر ولا يمكن نقلها" });
+    return res.json({ success: true, assigned: true, alreadyAssigned: true, cardId, captainName: captain.name, phone: captain.phone });
+  }
+  const updated = db.prepare("UPDATE topup_cards SET assigned_captain_id=? WHERE id=? AND status='issued' AND sent_at IS NULL AND assigned_captain_id IS NULL").run(captain.id, cardId);
+  if (!updated.changes) return res.status(409).json({ error: "تغيّرت حالة البطاقة؛ حدّث القائمة وحاول مجددًا" });
+  audit("topup_card.owner_assigned", "topup_card", cardId, { valueCents: Number(card.value_cents), captainId: Number(captain.id), phone: captain.phone }, req.ownerSession?.staffId || null);
+  res.json({ success: true, assigned: true, alreadyAssigned: false, cardId, captainName: captain.name, phone: captain.phone, sent: false });
+});
 app.get("/api/admin/bulk-topup/preview", requireAdmin, (req, res) => {
   const rows = db.prepare("SELECT id,phone,name,registration_name,wallet_cents,active,account_status,is_bot FROM users WHERE role='captain' AND active=1 AND account_status='active' AND is_bot=0 AND wallet_cents<>0 ORDER BY id").all();
   const maskPhone = (phone) => {
