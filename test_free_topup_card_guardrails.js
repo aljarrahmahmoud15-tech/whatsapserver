@@ -10,6 +10,8 @@ must(/app\.post\("\/api\/admin\/free-cards", requireAdmin/, 'owner-only free-car
 must(/card_scope='free'/, 'free-card scope guard missing');
 must(/assigned_captain_id\)\s+VALUES|assigned_captain_id,issue_idempotency_key/, 'free card must be unassigned');
 must(/app\.post\("\/api\/admin\/free-cards\/:id\/send-text", requireAdmin/, 'free-card delivery route missing');
+must(/app\.get\(.*free-cards.*code.*requireOwnerAdmin/, 'owner-only free-card code view route missing');
+must(/topup_card\.free_code_viewed/, 'free-card code viewing must be audited');
 must(/getCaptainOfficialGroupMembership\(phone\)/, 'free-card delivery must verify official-group membership');
 must(/getCaptainOfficialGroupMembership\(captain\.phone\)/, 'free-card redemption must verify official-group membership');
 must(/card\.card_scope !== "free" && Number\(card\.assigned_captain_id\)/, 'free-card redemption must not be captain-bound');
@@ -17,4 +19,5 @@ must(/UPDATE topup_cards SET status='redeemed'.*redemption_idempotency_key/, 're
 must(/INSERT INTO wallet_ledger\([^\n]+idempotency_key\)/, 'redemption must write an idempotent wallet ledger entry');
 if (!admin.includes('بطاقة شحن حُرّة') || !admin.includes('/api/admin/free-cards')) throw new Error('V26 free-card panel missing');
 if (!admin.includes('data-free-card-send') || !admin.includes('إرسال لكابتن')) throw new Error('V26 free-card delivery control missing');
+if (!admin.includes('data-free-card-code') || !admin.includes('عرض الكود') || !admin.includes('سجل بطاقات الشحن')) throw new Error('V26 free-card code history control missing');
 console.log('free top-up card guardrails verified');

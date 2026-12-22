@@ -23949,6 +23949,17 @@ async function handleStoredTopupCardDelivery(req, res, deliveryMode = "media") {
   } catch (_) { audit("topup_card.delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey, deliveryMode }); res.status(502).json({ error: "تعذر إرسال بطاقة الرصيد عبر WhatsApp" }); }
   finally { cardDeliveryInFlight.delete(cardId); }
 }
+app.get("/api/admin/free-cards/:id/code", requireOwnerAdmin, (req, res) => {
+  const cardId = Number(req.params.id);
+  if (!Number.isInteger(cardId) || cardId < 1) return res.status(400).json({ error: "معرف البطاقة غير صالح" });
+  const card = db.prepare("SELECT id,value_cents,status,card_scope,code_ciphertext FROM topup_cards WHERE id=? AND card_scope='free' LIMIT 1").get(cardId);
+  if (!card) return res.status(404).json({ error: "بطاقة حرة غير موجودة" });
+  if (!card.code_ciphertext || ["redeemed", "void"].includes(String(card.status))) return res.status(409).json({ error: "كود البطاقة لم يعد متاحًا" });
+  const code = decryptCardCode(card.code_ciphertext);
+  audit("topup_card.free_code_viewed", "topup_card", cardId, { status: card.status, ownerOnly: true }, req.ownerSession?.staffId || null);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, id: card.id, value: money(card.value_cents), status: card.status, code });
+});
 app.post("/api/admin/free-cards/:id/send-text", requireAdmin, async (req, res) => {
   const cardId = Number(req.params.id);
   const phone = phoneWithCountry(String(req.body?.phone || "").replace(/[^0-9]/g, ""));
