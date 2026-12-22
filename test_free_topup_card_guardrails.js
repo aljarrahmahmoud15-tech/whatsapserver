@@ -20,4 +20,6 @@ must(/INSERT INTO wallet_ledger\([^\n]+idempotency_key\)/, 'redemption must writ
 if (!admin.includes('بطاقة شحن حُرّة') || !admin.includes('/api/admin/free-cards')) throw new Error('V26 free-card panel missing');
 if (!admin.includes('data-free-card-send') || !admin.includes('إرسال لكابتن')) throw new Error('V26 free-card delivery control missing');
 if (!admin.includes('data-free-card-code') || !admin.includes('عرض الكود') || !admin.includes('سجل بطاقات الشحن')) throw new Error('V26 free-card code history control missing');
+if (!admin.includes('freeCardCodes') || !admin.includes('هذا كود الشحن') || !admin.includes('free-card-code-row')) throw new Error('V26 free-card code must persist in the panel with highlighted styling');
+if (!admin.includes('state.freeCardCodes[String(card.id)]') || !admin.includes('باللون الأصفر')) throw new Error('V26 free-card issue must save returned code into the panel');
 console.log('free top-up card guardrails verified');
