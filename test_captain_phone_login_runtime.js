@@ -153,15 +153,14 @@ async function runLoginSuite(t, autoLoginEnv) {
     await handler(req, res);
     return res;
   }
-  // Direct login for active registered captains who are members of the official group; others need owner approval.
+  // The shared PIN validates the request only; live access requires owner approval unless group auto-login is explicitly enabled.
   async function directLogin(phone, client) {
     memberPresent = true;
     api.invalidateCaptainGroupMembershipCache();
     return invoke({ phone }, client);
   }
   {
-    // Owner order 2026-12-20: an official-group member logs in with phone + PIN 00000 without owner approval,
-    // regardless of the legacy CAPTAIN_GROUP_AUTO_LOGIN env flag.
+    // A wrong or missing shared PIN is still rejected before an owner request is created.
     const wrongPin = await invoke({ phone: localPhone, pin: '12345' }, 'fixture-badpin');
     assert.equal(wrongPin.statusCode, 401, 'a wrong PIN is rejected');
     assert.equal(wrongPin.body.code, 'captain_pin_invalid');
@@ -170,19 +169,25 @@ async function runLoginSuite(t, autoLoginEnv) {
     const noPin = await invoke({ phone: localPhone, pin: '' }, 'fixture-nopin');
     assert.equal(noPin.statusCode, 401, 'a missing PIN is rejected');
     const first = await directLogin(localPhone, 'fixture-direct');
-    assert.equal(first.statusCode, 200, 'an official-group member with PIN 00000 logs in directly');
-    assert.equal(first.body.authMethod, 'phone_only');
-    assert.ok(first.sessionToken, 'direct login issues the captain session');
-    const autoRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE source='direct_pin_official_group_member' ORDER BY id DESC LIMIT 1").get();
-    assert.deepEqual(autoRow, { status: 'consumed', source: 'direct_pin_official_group_member' }, 'the direct PIN approval is recorded and consumed once');
+    if (autoLoginEnv === 'true') {
+      assert.equal(first.statusCode, 200, 'group auto-login remains available only when explicitly enabled');
+      assert.equal(first.body.authMethod, 'phone_only');
+      assert.ok(first.sessionToken, 'explicit group auto-login issues the captain session');
+      const autoRow = db.prepare("SELECT status,source FROM captain_access_requests WHERE source='auto_official_group_member' ORDER BY id DESC LIMIT 1").get();
+      assert.deepEqual(autoRow, { status: 'consumed', source: 'auto_official_group_member' }, 'explicit auto-login is recorded and consumed once');
+    } else {
+      assert.equal(first.statusCode, 202, 'an official-group member still waits for owner approval');
+      assert.equal(first.body.code, 'captain_owner_approval_pending');
+      assert.equal(first.sessionToken, null, 'a valid shared PIN cannot issue a session before owner approval');
+    }
     memberPresent = false; api.invalidateCaptainGroupMembershipCache();
     const nonMemberDirect = await invoke({ phone: localPhone }, 'fixture-direct-nonmember');
     assert.equal(nonMemberDirect.statusCode, 202, 'a confirmed non-member still waits for owner approval');
     assert.equal(nonMemberDirect.sessionToken, null);
     snapshotAvailable = false; api.invalidateCaptainGroupMembershipCache();
     const unavailableDirect = await invoke({ phone: localPhone }, 'fixture-direct-unavailable');
-    assert.equal(unavailableDirect.statusCode, 503, 'uncertain membership fails closed and creates no approval');
-    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='direct_pin_official_group_member'").get().c, 1);
+    assert.equal(unavailableDirect.statusCode, autoLoginEnv === 'true' ? 503 : 202, 'only explicit auto-login requires a live membership lookup before requesting access');
+    assert.equal(db.prepare("SELECT COUNT(*) AS c FROM captain_access_requests WHERE source='direct_pin_official_group_member'").get().c, 0, 'shared PIN never authorizes a direct session');
     snapshotAvailable = true;
     for (let i = 0; i < 4; i += 1) {
       const wrong = await invoke({ phone: localPhone, pin: '99999' }, 'fixture-badpin');

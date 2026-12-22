@@ -449,8 +449,8 @@ const loginRate = new Map();
 const redeemRate = new Map();
 const adminActionRate = new Map();
 const captainGroupAccessRate = new Map();
-// Owner order 2026-12-20: captains in the official group log in with phone + fixed PIN 00000, no owner approval.
-const CAPTAIN_DIRECT_PIN_LOGIN_ENABLED = true;
+// Owner-only captain access: the shared PIN may validate a request, but must never bypass approval.
+const CAPTAIN_DIRECT_PIN_LOGIN_ENABLED = false;
 const captainDirectPinRate = new Map();
 const captainPinRecoveryRate = new Map();
 const customerAuthRate = new Map();
@@ -15561,10 +15561,10 @@ async function tryAutoApproveOfficialGroupCaptainLogin(user) {
 // Owner order 2026-12-20: direct login for an active, non-bot, non-merged captain inside the official
 // group, with the fixed PIN 00000. Wrong PINs are rate limited and audited; no WhatsApp message is sent.
 async function tryDirectCaptainPinLogin(user, pin) {
-  if (!CAPTAIN_DIRECT_PIN_LOGIN_ENABLED) return { status: "not_eligible", reason: "disabled" };
   if (!user || Number(user.id) <= 0 || user.role !== "captain" || Number(user.is_bot) === 1) return { status: "not_eligible", reason: "not_captain" };
   if (!user.active || user.account_status !== "active" || user.merged_into_user_id || user.archived_at) return { status: "not_eligible", reason: "inactive" };
   if (String(pin || "").trim() !== CAPTAIN_SHARED_PIN) return { status: "bad_pin" };
+  if (!CAPTAIN_DIRECT_PIN_LOGIN_ENABLED) return { status: "owner_approval_required" };
   const membership = await getCaptainOfficialGroupMembership(user.phone);
   if (membership.status === "unavailable") return { status: "unavailable" };
   if (membership.status !== "member") return { status: "not_eligible", reason: "not_official_group_member" };
