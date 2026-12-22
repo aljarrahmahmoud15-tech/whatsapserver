@@ -2122,7 +2122,10 @@ if (!existingCaptainAuthChallengeColumns.includes("purpose")) db.exec("ALTER TAB
 if (!existingCaptainAuthChallengeColumns.includes("access_request_id")) db.exec("ALTER TABLE captain_auth_challenges ADD COLUMN access_request_id INTEGER REFERENCES captain_access_requests(id)");
 const existingRideRatingColumns = db.prepare("PRAGMA table_info(ride_ratings)").all().map((column) => column.name);
 if (!existingRideRatingColumns.includes("reminder_sent_at")) db.exec("ALTER TABLE ride_ratings ADD COLUMN reminder_sent_at TEXT");
-const existingCardColumns = db.prepare("PRAGMA table_info(topup_cards)").all().map((column) => column.name);
+	const existingCardColumns = db.prepare("PRAGMA table_info(topup_cards)").all().map((column) => column.name);
+	if (!existingCardColumns.includes("card_scope")) db.exec("ALTER TABLE topup_cards ADD COLUMN card_scope TEXT NOT NULL DEFAULT 'captain'");
+	if (!existingCardColumns.includes("sent_to_phone")) db.exec("ALTER TABLE topup_cards ADD COLUMN sent_to_phone TEXT");
+	if (!existingCardColumns.includes("sent_to_recipient_id")) db.exec("ALTER TABLE topup_cards ADD COLUMN sent_to_recipient_id TEXT");
 if (!existingCardColumns.includes("assigned_captain_id")) db.exec("ALTER TABLE topup_cards ADD COLUMN assigned_captain_id INTEGER");
 if (!existingCardColumns.includes("sent_at")) db.exec("ALTER TABLE topup_cards ADD COLUMN sent_at TEXT");
 if (!existingCardColumns.includes("delivery_idempotency_key")) db.exec("ALTER TABLE topup_cards ADD COLUMN delivery_idempotency_key TEXT");
@@ -2156,7 +2159,8 @@ CREATE INDEX IF NOT EXISTS idx_topup_card_archive_archived_at ON topup_card_arch
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_topup_cards_issue_idempotency ON topup_cards(issue_idempotency_key) WHERE issue_idempotency_key IS NOT NULL AND issue_idempotency_key <> ''");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_topup_cards_delivery_idempotency ON topup_cards(delivery_idempotency_key) WHERE delivery_idempotency_key IS NOT NULL AND delivery_idempotency_key <> ''");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_topup_cards_void_idempotency ON topup_cards(void_idempotency_key) WHERE void_idempotency_key IS NOT NULL AND void_idempotency_key <> ''");
-db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_topup_cards_redemption_idempotency ON topup_cards(redemption_idempotency_key) WHERE redemption_idempotency_key IS NOT NULL AND redemption_idempotency_key <> ''");
+	db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_topup_cards_redemption_idempotency ON topup_cards(redemption_idempotency_key) WHERE redemption_idempotency_key IS NOT NULL AND redemption_idempotency_key <> ''");
+	db.exec("CREATE INDEX IF NOT EXISTS idx_topup_cards_scope_created ON topup_cards(card_scope,created_at DESC)");
 ensureDirectRideSchema(db);
 db.exec(`
   UPDATE users SET account_status=CASE WHEN active=1 THEN 'active' ELSE 'suspended' END
@@ -2840,6 +2844,53 @@ function withTimeoutStrict(promise, timeoutMs, fallback = null) {
     new Promise((resolve) => setTimeout(() => resolve(fallback), timeoutMs)),
   ]);
 }
+// whatsapp-web.js shares one Chromium page for sends and group metadata reads.
+// Serialize those operations so a slow page.evaluate cannot run concurrently with
+// sendMessage. Sends have priority; each operation keeps its own existing deadline.
+const whatsappOperationQueue = {
+  pending: [],
+  running: false,
+  sequence: 0,
+  stats: { queued: 0, completed: 0, failed: 0, sends: 0, groupReads: 0, lastKind: null, lastStartedAt: null, lastFinishedAt: null },
+};
+function enqueueWhatsAppOperation(kind, operation) {
+  const priority = kind === "send" ? 0 : 10;
+  return new Promise((resolve, reject) => {
+    whatsappOperationQueue.pending.push({ kind, operation, priority, sequence: whatsappOperationQueue.sequence += 1, resolve, reject });
+    whatsappOperationQueue.stats.queued += 1;
+    void drainWhatsAppOperationQueue();
+  });
+}
+async function drainWhatsAppOperationQueue() {
+  if (whatsappOperationQueue.running) return;
+  whatsappOperationQueue.running = true;
+  try {
+    while (whatsappOperationQueue.pending.length) {
+      whatsappOperationQueue.pending.sort((a, b) => a.priority - b.priority || a.sequence - b.sequence);
+      const entry = whatsappOperationQueue.pending.shift();
+      whatsappOperationQueue.stats.lastKind = entry.kind;
+      whatsappOperationQueue.stats.lastStartedAt = new Date().toISOString();
+      if (entry.kind === "send") whatsappOperationQueue.stats.sends += 1;
+      if (entry.kind === "group_read") whatsappOperationQueue.stats.groupReads += 1;
+      try {
+        const result = await entry.operation();
+        whatsappOperationQueue.stats.completed += 1;
+        entry.resolve(result);
+      } catch (error) {
+        whatsappOperationQueue.stats.failed += 1;
+        entry.reject(error);
+      } finally {
+        whatsappOperationQueue.stats.lastFinishedAt = new Date().toISOString();
+      }
+    }
+  } finally {
+    whatsappOperationQueue.running = false;
+    if (whatsappOperationQueue.pending.length) void drainWhatsAppOperationQueue();
+  }
+}
+function whatsappOperationQueueSnapshot() {
+  return { running: whatsappOperationQueue.running, pending: whatsappOperationQueue.pending.length, stats: { ...whatsappOperationQueue.stats } };
+}
 const RECENT_WHATSAPP_MESSAGE_TTL_MS = 15 * 60 * 1000;
 const RECENT_WHATSAPP_MESSAGE_MAX = 500;
 const recentWhatsAppMessages = new Map();
@@ -2907,7 +2958,7 @@ function getPersistedWhatsAppMessageReceipt(messageId) {
   return { ...row, messageIds: [...new Set([row.message_id, ...messageIds].map((value) => String(value || "").trim()).filter(Boolean))] };
 }
 const WHATSAPP_SEND_TIMEOUT = Symbol("whatsapp_send_timeout");
-async function sendWhatsAppAtMostOnce(to, content, options = undefined, timeoutMs = 20000) {
+async function sendWhatsAppAtMostOnceUnlocked(to, content, options = undefined, timeoutMs = 20000) {
   if (captainPrivateMessageSuppressed(to)) return { status: "suppressed", message: null, error: "captain_private_messages_disabled", errorCode: "captain_private_messages_disabled" };
   if (!isServer2OutboundTargetAllowed(to)) return { status: "blocked", message: null, error: "server2_target_not_allowed", errorCode: "server2_target_not_allowed" };
   if (!client || !isReady || typeof client.sendMessage !== "function") return { status: "unavailable", message: null, error: "whatsapp_not_ready", errorCode: "whatsapp_not_ready" };
@@ -2922,6 +2973,9 @@ async function sendWhatsAppAtMostOnce(to, content, options = undefined, timeoutM
   } catch (error) {
     return { status: "failed", message: null, error: String(error?.message || error).slice(0, 240), errorCode: String(error?.code || "").slice(0, 120) || null };
   }
+}
+async function sendWhatsAppAtMostOnce(to, content, options = undefined, timeoutMs = 20000) {
+  return enqueueWhatsAppOperation("send", () => sendWhatsAppAtMostOnceUnlocked(to, content, options, timeoutMs));
 }
 const insufficientBalanceCaptainNotificationInFlight = new Set();
 async function notifyCaptainInsufficientAcceptanceBalance({ captain, balanceCents, requiredCents, sourceMessageId, publicTripNo, minimumBalanceCents = captainWalletMinimumBalanceCents(), deletionStatus = "failed" }) {
@@ -7327,7 +7381,7 @@ function snapshotFromGroupChat(groupId, chat) {
   if (!participants.length) return null;
   return { id: groupId, name: String(chat.formattedTitle || chat.name || ""), isGroup: true, participants, participantSource, participantRawCount: rawParticipants.length };
 }
-async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
+async function readGroupSnapshotUnlocked(groupId, { forceRefresh = false } = {}) {
   const clientAtStart = client;
   const pageAtStart = clientAtStart?.pupPage;
   const generationAtStart = connectionGeneration;
@@ -7580,6 +7634,9 @@ async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
   };
   updateOfficialGroupAdminSnapshot(groupId, result.snapshot);
   return result.snapshot;
+}
+async function readGroupSnapshot(groupId, { forceRefresh = false } = {}) {
+  return enqueueWhatsAppOperation("group_read", () => readGroupSnapshotUnlocked(groupId, { forceRefresh }));
 }
 const CAPTAIN_GROUP_ACCESS_PURPOSE = "official_group_access";
 const CAPTAIN_GROUP_MEMBERSHIP_CACHE_TTL_MS = 10000;
@@ -16521,6 +16578,7 @@ function buildPublicStatusPayload() {
     groupReceiverReady,
     groupReceiverMode: baileysReady ? "webjs+baileys" : (isReady ? "webjs" : "offline"),
     groupHydration: { ...lastGroupHydrationDiagnostic },
+    whatsappOperationQueue: whatsappOperationQueueSnapshot(),
     lastGroupEventSeen: Boolean(lastGroupEventGroupId),
     lastGroupEventAt: lastGroupMessageTelemetry?.at || null,
     lastGroupEventMatched: lastGroupMessageTelemetry ? Boolean(lastGroupMessageTelemetry.configured) : null,
@@ -17559,6 +17617,7 @@ function buildV27BootstrapPayload() {
     groupReceiverReady,
     groupReceiverMode: baileysReady ? 'webjs+baileys' : (isReady ? 'webjs' : 'offline'),
     groupHydration: { ...lastGroupHydrationDiagnostic },
+    whatsappOperationQueue: whatsappOperationQueueSnapshot(),
     groupMemberCount: cachedGroup?.participantCount ?? null,
     whatsappState,
     whatsappLastError,
@@ -23706,12 +23765,15 @@ app.get("/api/admin/topup-card-archive", requireAdmin, (req, res) => {
 app.get("/api/admin/cards", requireAdmin, (req, res) => {
   const requestedLimit = Number(req.query.limit || 50);
   const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 200)) : 50;
-  const cards = db.prepare("SELECT c.id,c.code_last4,c.value_cents,c.status,c.assigned_captain_id,c.issue_idempotency_key,c.sent_at,c.redeemed_at,c.created_at,u.name AS captain_name,u.phone AS captain_phone FROM topup_cards c LEFT JOIN users u ON u.id=c.assigned_captain_id ORDER BY c.id DESC LIMIT ?").all(limit);
+  const scope = String(req.query.scope || "").trim().toLowerCase();
+  const cards = db.prepare(`SELECT c.id,c.code_last4,c.value_cents,c.status,c.card_scope,c.assigned_captain_id,c.issue_idempotency_key,c.sent_to_phone,c.sent_at,c.redeemed_at,c.created_at,u.name AS captain_name,u.phone AS captain_phone
+    FROM topup_cards c LEFT JOIN users u ON u.id=c.assigned_captain_id
+    ${scope === "free" ? "WHERE c.card_scope='free'" : ""} ORDER BY c.id DESC LIMIT ?`).all(limit);
   res.setHeader("Cache-Control", "no-store");
   res.json({ success: true, cards: cards.map((card) => {
     const supportTicketMatch = String(card.issue_idempotency_key || "").match(/^SUPPORT-TICKET-(\d+)$/);
     const { issue_idempotency_key, ...safeCard } = card;
-    return { ...safeCard, supportTicketId: supportTicketMatch ? Number(supportTicketMatch[1]) : null, value: money(card.value_cents), deliveryStatus: card.sent_at ? "sent" : "pending" };
+    return { ...safeCard, supportTicketId: supportTicketMatch ? Number(supportTicketMatch[1]) : null, scope: card.card_scope || "captain", value: money(card.value_cents), deliveryStatus: card.sent_at ? "sent" : "pending" };
   }) });
 });
 app.post("/api/admin/cards/owner-five-jod", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
@@ -23814,6 +23876,25 @@ app.post("/api/admin/cards", requireAdmin, (req, res) => {
   audit("topup_card.issued", "topup_card", result.lastInsertRowid, { valueCents: amountCents, captainId: captain.id, issueIdempotencyKey });
   res.status(201).json({ id: result.lastInsertRowid, code, value: money(amountCents), phone, captainName: captain.name, status: "issued", reused: false });
 });
+app.post("/api/admin/free-cards", requireAdmin, (req, res) => {
+  if (!cardEncryptionKey) return res.status(503).json({ error: "تشفير بطاقات الشحن غير مهيأ" });
+  if (!consumeRateLimit(adminActionRate, clientAddress(req), 30)) return res.status(429).json({ error: "محاولات إصدار كثيرة؛ حاول لاحقًا" });
+  const value = Number(req.body?.value);
+  const amountCents = cents(value);
+  const issueIdempotencyKey = String(req.body?.idempotencyKey || "").trim();
+  if (!Number.isFinite(value) || amountCents <= 0 || value > 1000 || issueIdempotencyKey.length < 16 || issueIdempotencyKey.length > 100) return res.status(400).json({ error: "قيمة صحيحة ومفتاح idempotency مطلوبان" });
+  const existing = db.prepare("SELECT id,value_cents,status,card_scope,code_ciphertext FROM topup_cards WHERE issue_idempotency_key=? LIMIT 1").get(issueIdempotencyKey);
+  if (existing) {
+    if (existing.card_scope !== "free" || Number(existing.value_cents) !== amountCents) return res.status(409).json({ error: "مفتاح العملية مستخدم لبطاقة مختلفة" });
+    if (existing.status !== "issued") return res.status(409).json({ error: `البطاقة حالتها ${existing.status} ولا يمكن إعادة إصدارها` });
+    return res.json({ id: existing.id, code: decryptCardCode(existing.code_ciphertext), value: money(existing.value_cents), status: existing.status, scope: "free", reused: true });
+  }
+  let code = randomCode();
+  while (db.prepare("SELECT id FROM topup_cards WHERE code_hash=?").get(hashCode(code))) code = randomCode();
+  const created = db.prepare("INSERT INTO topup_cards(code_hash,code_last4,value_cents,status,card_scope,assigned_captain_id,issue_idempotency_key,code_ciphertext,created_at) VALUES(?,?,?,'issued','free',NULL,?,?,?)").run(hashCode(code), code.slice(-4), amountCents, issueIdempotencyKey, encryptCardCode(code), now());
+  audit("topup_card.free_issued", "topup_card", created.lastInsertRowid, { valueCents: amountCents, scope: "free", issueIdempotencyKey });
+  res.status(201).json({ id: created.lastInsertRowid, code, value: money(amountCents), status: "issued", scope: "free", reused: false });
+});
 function topupCardTextMessage({ cardId, code, valueCents, captainName, appUrl }) {
   return brandedMessage("بطاقة شحن رسمية", [
     `الكابتن: ${captainName || "حسابك"}`,
@@ -23868,6 +23949,41 @@ async function handleStoredTopupCardDelivery(req, res, deliveryMode = "media") {
   } catch (_) { audit("topup_card.delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey, deliveryMode }); res.status(502).json({ error: "تعذر إرسال بطاقة الرصيد عبر WhatsApp" }); }
   finally { cardDeliveryInFlight.delete(cardId); }
 }
+app.post("/api/admin/free-cards/:id/send-text", requireAdmin, async (req, res) => {
+  const cardId = Number(req.params.id);
+  const phone = phoneWithCountry(String(req.body?.phone || "").replace(/[^0-9]/g, ""));
+  const deliveryIdempotencyKey = String(req.body?.idempotencyKey || "").trim();
+  if (!Number.isInteger(cardId) || cardId < 1 || !isValidJordanPhone(phone) || deliveryIdempotencyKey.length < 16 || deliveryIdempotencyKey.length > 100) return res.status(400).json({ error: "معرف البطاقة ورقم كابتن صحيح ومفتاح idempotency مطلوبون" });
+  const card = db.prepare("SELECT * FROM topup_cards WHERE id=? AND card_scope='free' LIMIT 1").get(cardId);
+  if (!card) return res.status(404).json({ error: "بطاقة حرة غير موجودة" });
+  const captain = db.prepare("SELECT id,name,phone,active,account_status,is_bot FROM users WHERE phone=? AND role='captain' LIMIT 1").get(phone);
+  if (!captain || !captain.active || captain.account_status !== "active" || captain.is_bot) return res.status(409).json({ error: "المستلم يجب أن يكون كابتنًا مسجلًا ونشطًا" });
+  const membership = await getCaptainOfficialGroupMembership(phone);
+  if (membership.status === "unavailable") return res.status(503).json({ error: "تعذر التحقق من عضوية القروب الرسمي؛ لم تُرسل البطاقة" });
+  if (membership.status !== "member") return res.status(403).json({ error: "لا يمكن إرسال البطاقة إلا لكابتن عضو في القروب الرسمي" });
+  if (card.sent_at) return res.json({ success: true, alreadySent: true, status: "sent", phone: card.sent_to_phone || phone });
+  if (card.delivery_idempotency_key && card.delivery_idempotency_key !== deliveryIdempotencyKey) return res.status(409).json({ error: "إرسال البطاقة مسجل بمفتاح مختلف" });
+  if (!client || !isReady) return res.status(503).json({ error: "WhatsApp غير جاهز حاليًا؛ البطاقة محفوظة ولم تُرسل" });
+  if (cardDeliveryInFlight.has(cardId)) return res.status(409).json({ error: "إرسال البطاقة قيد التنفيذ" });
+  cardDeliveryInFlight.add(cardId);
+  try {
+    const recipient = await resolveWhatsAppRecipientId(phone);
+    if (!recipient) return res.status(409).json({ error: "تعذر حل حساب WhatsApp للكابتن؛ البطاقة محفوظة ولم تُرسل" });
+    const code = decryptCardCode(card.code_ciphertext);
+    const text = brandedMessage("بطاقة شحن حُرّة", [
+      `الكابتن: ${captain.name || "حسابك"}`, `القيمة: ${money(card.value_cents)} JOD`,
+      "هذه بطاقة حرة صالحة لأي كابتن مسجل وعضو في القروب الرسمي وتُستخدم مرة واحدة فقط.",
+      `رمز البطاقة: ${code}`, "أدخل الرمز من بوابة الكابتن لإضافة الرصيد مباشرة.", `رقم البطاقة الداخلي: #${cardId}`,
+    ]);
+    const sent = await sendServer2DirectAtMostOnce(recipient, text, undefined, 30000);
+    if (!sent) return res.status(504).json({ error: "انتهت مهلة إرسال البطاقة" });
+    const update = db.prepare("UPDATE topup_cards SET sent_at=?,sent_to_phone=?,sent_to_recipient_id=?,delivery_idempotency_key=? WHERE id=? AND card_scope='free' AND status='issued' AND sent_at IS NULL").run(now(), phone, String(recipient), deliveryIdempotencyKey, cardId);
+    if (!update.changes) return res.json({ success: true, alreadySent: true, status: "sent" });
+    audit("topup_card.free_sent", "topup_card", cardId, { captainId: captain.id, phoneLast4: phone.slice(-4), deliveryIdempotencyKey, messageId: sent.id?._serialized || null });
+    res.json({ success: true, status: "sent", phone: `${phone.slice(0, 5)}****${phone.slice(-2)}` });
+  } catch (_) { audit("topup_card.free_delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey }); res.status(502).json({ error: "تعذر إرسال بطاقة الشحن الحرة عبر WhatsApp" }); }
+  finally { cardDeliveryInFlight.delete(cardId); }
+});
 app.post("/api/admin/cards/:id/send", requireAdmin, async (req, res) => handleStoredTopupCardDelivery(req, res, "media"));
 app.post("/api/admin/cards/:id/send-text", requireAdmin, async (req, res) => handleStoredTopupCardDelivery(req, res, "text"));
 app.post("/api/admin/bulk-topup/zero-balance-5", requireAdmin, async (req, res) => {
@@ -24400,12 +24516,20 @@ app.get("/api/admin/captains/enforce-wallet-policy/:runKey", requireAdmin, (req,
   if (!run) return res.status(404).json({ error: "عملية إزالة المحافظ غير موجودة أو انتهت من الذاكرة" });
   res.json({ success: true, ...run, mutation: "negative_balance_floor_checked_no_removal", financialMutation: false, groupMutation: false });
 });
-app.post("/api/redeem", (req, res) => {
+app.post("/api/redeem", async (req, res) => {
   if (!consumeRateLimit(redeemRate, clientAddress(req), 12)) return res.status(429).json({ error: "Too many redemption attempts; try again later" });
   const phone = phoneWithCountry(req.body.phone || "");
   const code = String(req.body.code || "").trim().toUpperCase();
   if (!phone || !code) return res.status(400).json({ error: "phone and code are required" });
   if (isBlockedPhone(phone)) return res.status(403).json({ error: "This phone is blocked by company policy" });
+  const requestedCard = db.prepare("SELECT card_scope FROM topup_cards WHERE code_hash=? LIMIT 1").get(hashCode(code));
+  if (requestedCard?.card_scope === "free") {
+    const registered = db.prepare("SELECT id,active,account_status,is_bot FROM users WHERE phone=? AND role='captain' LIMIT 1").get(phone);
+    if (!registered || !registered.active || registered.account_status !== "active" || registered.is_bot) return res.status(403).json({ error: "بطاقة الشحن الحرة متاحة للكابتن المسجل والنشط فقط" });
+    const membership = await getCaptainOfficialGroupMembership(phone);
+    if (membership.status === "unavailable") return res.status(503).json({ error: "تعذر التحقق من عضوية القروب الرسمي؛ لم يُشحن الرصيد" });
+    if (membership.status !== "member") return res.status(403).json({ error: "لا يمكن استخدام بطاقة الشحن الحرة خارج القروب الرسمي" });
+  }
   const result = db.transaction(() => {
     const card = db.prepare("SELECT * FROM topup_cards WHERE code_hash=? AND status='issued'").get(hashCode(code));
     if (!card) throw new Error("Invalid or already used card");
@@ -24452,13 +24576,16 @@ app.post("/api/captain/withdrawal-requests", requireCaptain, adminMutationLimite
   audit("captain.withdrawal_request.created", "captain_withdrawal_request", requestCode, { captainId: captain.id, amountCents, balanceSnapshotCents: Number(captain.wallet_cents || 0) }, captain.id);
   res.status(201).json({ success: true, requestId: result.lastInsertRowid, requestCode, status: "pending", balance: wallet.balance, balanceCents: wallet.balanceCents, reserve: wallet.reserve, reserveCents: wallet.reserveCents, spendable: wallet.spendable, spendableCents: wallet.spendableCents, withdrawalEligible: true, withdrawable: money(withdrawal.withdrawableCents), withdrawableCents: withdrawal.withdrawableCents, fixedBalance: money(withdrawal.fixedBalanceCents), fixedBalanceCents: withdrawal.fixedBalanceCents, withdrawalMinimumBalance: money(withdrawal.minimumBalanceCents), withdrawalMinimumBalanceCents: withdrawal.minimumBalanceCents, message: "تم إرسال طلب السحب إلى المالك دون خصم من الرصيد" });
 });
-app.post("/api/captain/redeem-card", requireCaptain, (req, res) => {
+app.post("/api/captain/redeem-card", requireCaptain, async (req, res) => {
   const captain = db.prepare("SELECT id,name,phone,wallet_cents,active,account_status FROM users WHERE id=? AND role='captain' LIMIT 1").get(req.captainSession.userId);
   const code = String(req.body?.code || "").trim().toUpperCase();
   const redemptionIdempotencyKey = String(req.body?.idempotencyKey || "").trim();
   if (!captain || !captain.active || captain.account_status !== "active") return res.status(403).json({ error: "Captain account is inactive" });
   if (!code || redemptionIdempotencyKey.length < 16 || redemptionIdempotencyKey.length > 100) return res.status(400).json({ error: "رمز البطاقة ومفتاح منع التكرار مطلوبان" });
   if (isBlockedPhone(captain.phone)) return res.status(403).json({ error: "هذا الحساب غير مسموح له باسترداد البطاقة" });
+  const membership = await getCaptainOfficialGroupMembership(captain.phone);
+  if (membership.status === "unavailable") return res.status(503).json({ error: "تعذر التحقق من عضوية القروب الرسمي؛ لم يُشحن الرصيد" });
+  if (membership.status !== "member") return res.status(403).json({ error: "لا يمكن استخدام بطاقة الشحن إلا من كابتن عضو في القروب الرسمي" });
   try {
     const result = db.transaction(() => {
       const existing = db.prepare("SELECT id,value_cents,redeemed_by FROM topup_cards WHERE redemption_idempotency_key=? LIMIT 1").get(redemptionIdempotencyKey);
@@ -24467,10 +24594,12 @@ app.post("/api/captain/redeem-card", requireCaptain, (req, res) => {
         const current = db.prepare("SELECT wallet_cents FROM users WHERE id=?").get(captain.id);
         return { alreadyRedeemed: true, balanceCents: Number(current?.wallet_cents || 0), valueCents: Number(existing.value_cents || 0), cardId: existing.id };
       }
-      const card = db.prepare("SELECT id,value_cents,status,assigned_captain_id FROM topup_cards WHERE code_hash=? LIMIT 1").get(hashCode(code));
+      const card = db.prepare("SELECT id,value_cents,status,assigned_captain_id,card_scope FROM topup_cards WHERE code_hash=? LIMIT 1").get(hashCode(code));
       if (!card || card.status !== "issued") throw new Error("رمز البطاقة غير صحيح أو مستخدم سابقًا");
-      if (Number(card.assigned_captain_id) !== Number(captain.id)) throw new Error("هذه البطاقة مخصصة لكابتن آخر");
-      const newBalance = Number(captain.wallet_cents || 0) + Number(card.value_cents || 0);
+      if (card.card_scope !== "free" && Number(card.assigned_captain_id) !== Number(captain.id)) throw new Error("هذه البطاقة مخصصة لكابتن آخر");
+      const currentCaptain = db.prepare("SELECT wallet_cents FROM users WHERE id=? AND role='captain' AND active=1 AND account_status='active'").get(captain.id);
+      if (!currentCaptain) throw new Error("حساب الكابتن غير نشط");
+      const newBalance = Number(currentCaptain.wallet_cents || 0) + Number(card.value_cents || 0);
       const stamp = now();
       const update = db.prepare("UPDATE topup_cards SET status='redeemed',redeemed_by=?,redeemed_at=?,redemption_idempotency_key=? WHERE id=? AND status='issued'").run(captain.id, stamp, redemptionIdempotencyKey, card.id);
       if (!update.changes) throw new Error("تم استخدام البطاقة مسبقًا");
