@@ -24001,6 +24001,44 @@ app.post("/api/admin/free-cards/:id/send-text", requireAdmin, async (req, res) =
   } catch (_) { audit("topup_card.free_delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey }); res.status(502).json({ error: "تعذر إرسال بطاقة الشحن الحرة عبر WhatsApp" }); }
   finally { cardDeliveryInFlight.delete(cardId); }
 });
+app.post("/api/admin/free-cards/bulk/void-sent-42", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  const confirmation = String(req.body?.confirmation || "");
+  const runKey = String(req.body?.runKey || "").trim();
+  const expectedRunKey = "FREE50-MXZ9LMOQ-XIWGW0HLBR";
+  if (confirmation !== "VOID_SENT_FREE50_42" || runKey !== expectedRunKey) return res.status(400).json({ success: false, error: "تأكيد الإبطال أو مفتاح الدفعة غير صحيح", mutation: "none" });
+  if (!client || !isReady) return res.status(503).json({ success: false, error: "WhatsApp غير جاهز حاليًا", mutation: "none" });
+  const groupId = configuredRuntimeGroupId();
+  if (!groupId || !isConfiguredGroup(groupId) || !isOfficialGroupTarget(groupId)) return res.status(409).json({ success: false, error: "القروب الرسمي المكوّن غير مطابق", mutation: "none" });
+  const cards = db.prepare("SELECT id,status,sent_at,code_ciphertext,issue_idempotency_key FROM topup_cards WHERE card_scope='free' AND issue_idempotency_key LIKE ? AND sent_at IS NOT NULL ORDER BY id ASC").all(`${runKey}-CARD-%`);
+  if (cards.length !== 42) return res.status(409).json({ success: false, error: `لم يتم العثور على 42 بطاقة مرسلة مطابقة؛ الموجود ${cards.length}`, mutation: "none", cardIds: cards.map(card => card.id) });
+  const redeemed = cards.filter(card => String(card.status) === "redeemed");
+  if (redeemed.length) return res.status(409).json({ success: false, error: "توجد بطاقات مستخدمة؛ لم يتم إبطال أي بطاقة حفاظًا على سلامة الأرصدة", mutation: "none", redeemedCardIds: redeemed.map(card => card.id) });
+  const history = await fetchGroupHistory(groupId, 500, { includeOutgoing: true, earlierLoadLimit: 20 });
+  if (!history?.chat) return res.status(504).json({ success: false, error: "تعذر قراءة سجل القروب؛ لم يتم الإبطال", mutation: "none" });
+  const auditedIds = new Set();
+  for (const card of cards) {
+    const rows = db.prepare("SELECT details FROM audit_logs WHERE action='topup_card.free_bulk_sent' AND entity_type='topup_card' AND entity_id=? ORDER BY id DESC LIMIT 3").all(String(card.id));
+    for (const row of rows) { try { const details = JSON.parse(row.details || "{}"); for (const key of ["imageMessageId", "textMessageId"]) if (details[key]) auditedIds.add(String(details[key])); } catch (_) {} }
+  }
+  const codes = new Map(cards.map(card => [Number(card.id), decryptCardCode(card.code_ciphertext)]));
+  const matches = (history.messages || []).filter(message => {
+    if (message?.fromMe !== true || resolveGroupChatId(message) !== groupId) return false;
+    const id = serializedMessageId(message);
+    if (auditedIds.has(id)) return true;
+    const body = String(message?.body || "");
+    return cards.some(card => body.includes(codes.get(Number(card.id))) || body.includes(`#${card.id}`));
+  });
+  const deleted = [], failed = [];
+  for (const message of matches) {
+    const messageId = serializedMessageId(message);
+    try { const result = await deleteWhatsAppMessageForEveryone(messageId, { message, messageIdCandidates: messageIdCandidates(message), reason: "owner_confirmed_free_card_batch_void", groupId }); if (result?.ok) deleted.push(messageId); else failed.push({ messageId, reason: result?.reason || "delete_not_confirmed" }); }
+    catch (error) { failed.push({ messageId, reason: String(error?.message || error).slice(0, 180) }); }
+  }
+  const stamp = now();
+  const voided = db.transaction(() => { const ids = []; for (const card of cards) { const result = db.prepare("UPDATE topup_cards SET status='void',void_idempotency_key=? WHERE id=? AND card_scope='free' AND status='issued' AND sent_at IS NOT NULL").run(`VOID_SENT_FREE50_42-${runKey}-${card.id}`, card.id); if (result.changes) ids.push(card.id); } return ids; })();
+  audit("topup_card.free_bulk_voided", "topup_card", runKey, { runKey, groupId, cardIds: cards.map(card => card.id), voided, matchedMessages: matches.map(message => serializedMessageId(message)), deleted, failed, financialMutation: "cards_voided_no_redeemed_cards" });
+  res.json({ success: failed.length === 0, mutation: "cards_voided_and_messages_deleted", financialMutation: "voided_no_redeemed_cards", runKey, cardIds: cards.map(card => card.id), voided, matchedMessages: matches.length, deleted, failed, completedAt: stamp });
+});
 app.post("/api/admin/free-cards/bulk", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
   const confirmation = String(req.body?.confirmation || "");
   const runKey = String(req.body?.runKey || "").trim();
