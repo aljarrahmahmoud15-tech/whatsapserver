@@ -23995,6 +23995,90 @@ app.post("/api/admin/free-cards/:id/send-text", requireAdmin, async (req, res) =
   } catch (_) { audit("topup_card.free_delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey }); res.status(502).json({ error: "تعذر إرسال بطاقة الشحن الحرة عبر WhatsApp" }); }
   finally { cardDeliveryInFlight.delete(cardId); }
 });
+app.post("/api/admin/free-cards/bulk", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
+  const confirmation = String(req.body?.confirmation || "");
+  const runKey = String(req.body?.runKey || "").trim();
+  const requestedGroup = String(req.body?.groupId || "").trim();
+  const groupId = configuredRuntimeGroupId();
+  const expectedConfirmation = "ISSUE_50_FREE_CARDS_10_JOD_OFFICIAL_GROUP";
+  if (confirmation !== expectedConfirmation || !/^FREE50-[A-Z0-9-]{12,80}$/.test(runKey)) {
+    return res.status(400).json({ success: false, error: "تأكيد الدفعة ومفتاح التشغيل المطلوبان" });
+  }
+  if (Number(req.body?.count || 50) !== 50 || Number(req.body?.value || 10) !== 10) {
+    return res.status(400).json({ success: false, error: "هذه العملية ثابتة على 50 بطاقة بقيمة 10.00 د.أ" });
+  }
+  if (!groupId || !isConfiguredGroup(groupId) || !isOfficialGroupTarget(groupId) || (requestedGroup && requestedGroup !== groupId)) {
+    return res.status(409).json({ success: false, error: "القروب الرسمي المكوّن غير مطابق أو غير متاح" });
+  }
+  if (!cardEncryptionKey) return res.status(503).json({ success: false, error: "تشفير بطاقات الشحن غير مهيأ" });
+  if (!client || !isReady) return res.status(503).json({ success: false, error: "WhatsApp غير جاهز حاليًا؛ لم تُصدر أو تُرسل البطاقات" });
+  const existingRun = bulkTopupRuns.get(runKey);
+  if (existingRun) return res.json({ success: true, alreadyStarted: true, ...existingRun });
+  const run = { runKey, status: "issuing", groupId, total: 50, valueCents: 1000, issued: 0, reused: 0, sent: 0, failed: 0, startedAt: now(), completedAt: null, cardIds: [] };
+  bulkTopupRuns.set(runKey, run);
+  try {
+    const createdCards = db.transaction(() => {
+      const cards = [];
+      for (let index = 1; index <= 50; index += 1) {
+        const issueKey = `${runKey}-CARD-${String(index).padStart(2, "0")}`;
+        let card = db.prepare("SELECT * FROM topup_cards WHERE issue_idempotency_key=? LIMIT 1").get(issueKey);
+        if (card) {
+          if (card.card_scope !== "free" || Number(card.value_cents) !== 1000) throw new Error("مفتاح دفعة مستخدم ببيانات مختلفة");
+          run.reused += 1;
+        } else {
+          let code = randomCode();
+          while (db.prepare("SELECT id FROM topup_cards WHERE code_hash=?").get(hashCode(code))) code = randomCode();
+          const created = db.prepare("INSERT INTO topup_cards(code_hash,code_last4,value_cents,status,card_scope,assigned_captain_id,issue_idempotency_key,code_ciphertext,created_at) VALUES(?,?,1000,'issued','free',NULL,?,?,?)").run(hashCode(code), code.slice(-4), issueKey, encryptCardCode(code), now());
+          card = db.prepare("SELECT * FROM topup_cards WHERE id=?").get(created.lastInsertRowid);
+          run.issued += 1;
+          audit("topup_card.free_bulk_issued", "topup_card", card.id, { valueCents: 1000, scope: "free", runKey, issueIdempotencyKey: issueKey });
+        }
+        cards.push(card);
+        run.cardIds.push(Number(card.id));
+      }
+      return cards;
+    })();
+    run.status = "sending";
+    void (async () => {
+      try {
+        for (const card of createdCards) {
+          try {
+            if (card.sent_at) { run.sent += 1; continue; }
+            if (card.status !== "issued") { run.failed += 1; continue; }
+            const code = decryptCardCode(card.code_ciphertext);
+            const media = await renderTopupCardMedia({ cardId: card.id, code, valueCents: 1000, captainName: "لأي كابتن مؤهل", appUrl: captainAppUrl(captainInviteBaseUrl(req)) });
+            const imageResult = await sendWhatsAppAtMostOnce(groupId, media, { caption: "بطاقة شحن رسمية · صالحة لأي كابتن مؤهل داخل القروب" }, 30000);
+            if (!imageResult || !["sent", "uncertain"].includes(imageResult.status)) throw new Error("group_media_delivery_failed");
+            const text = `🪪 بطاقة شحن رسمية\nالقيمة: 10.00 د.أ\nرمز البطاقة: ${code}\nتُستخدم مرة واحدة فقط لأي كابتن نشط وعضو في القروب الرسمي.`;
+            const textResult = await sendWhatsAppAtMostOnce(groupId, text, undefined, 30000);
+            if (!textResult || !["sent", "uncertain"].includes(textResult.status)) throw new Error("group_code_delivery_failed");
+            const updated = db.prepare("UPDATE topup_cards SET sent_at=?,sent_to_phone=?,sent_to_recipient_id=?,delivery_idempotency_key=? WHERE id=? AND card_scope='free' AND status='issued' AND sent_at IS NULL").run(now(), groupId, groupId, `BULK-FREE50-${runKey}-${card.id}`, card.id);
+            if (updated.changes || card.sent_at) run.sent += 1;
+            else run.failed += 1;
+            audit("topup_card.free_bulk_sent", "topup_card", card.id, { runKey, groupId, delivery: "official_group_only", imageMessageId: imageResult.message?.id?._serialized || null, textMessageId: textResult.message?.id?._serialized || null });
+          } catch (error) {
+            run.failed += 1;
+            audit("topup_card.free_bulk_delivery_failed", "topup_card", card.id, { runKey, groupId, error: String(error?.message || error).slice(0, 180) });
+          }
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        }
+      } finally {
+        run.status = run.failed ? "completed_with_errors" : "completed";
+        run.completedAt = now();
+      }
+    })();
+    return res.status(202).json({ success: true, started: true, ...run });
+  } catch (error) {
+    bulkTopupRuns.delete(runKey);
+    audit("topup_card.free_bulk_issue_failed", "topup_card", runKey, { error: String(error?.message || error).slice(0, 180), financialMutation: false });
+    return res.status(500).json({ success: false, error: "تعذر إنشاء دفعة البطاقات؛ لم يبدأ الإرسال" });
+  }
+});
+app.get("/api/admin/free-cards/bulk/:runKey", requireOwnerAdmin, (req, res) => {
+  const run = bulkTopupRuns.get(String(req.params.runKey || ""));
+  if (!run) return res.status(404).json({ success: false, error: "عملية الدفعة غير موجودة في ذاكرة الخدمة الحالية" });
+  return res.json({ success: true, ...run });
+});
 app.post("/api/admin/cards/:id/send", requireAdmin, async (req, res) => handleStoredTopupCardDelivery(req, res, "media"));
 app.post("/api/admin/cards/:id/send-text", requireAdmin, async (req, res) => handleStoredTopupCardDelivery(req, res, "text"));
 app.post("/api/admin/bulk-topup/zero-balance-5", requireAdmin, async (req, res) => {
