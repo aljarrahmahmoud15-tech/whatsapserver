@@ -197,6 +197,8 @@ const CAPTAIN_ACCESS_APPROVAL_TTL_MS = 10 * 60 * 1000;
 // Owner-only approval by default: no captain (including official-group members) gets a session
 // until the owner approves. Set CAPTAIN_GROUP_AUTO_LOGIN=true only to re-enable direct member login.
 const CAPTAIN_GROUP_AUTO_LOGIN_ENABLED = ["true", "1", "yes", "on"].includes(String(process.env.CAPTAIN_GROUP_AUTO_LOGIN || "").trim().toLowerCase());
+// Owner emergency switch: captain portal login is disabled for all captains, while owner/admin access remains available.
+const CAPTAIN_PORTAL_LOGIN_ENABLED = false;
 function captainAccessCardEnabled() {
   return readBooleanSetting(CAPTAIN_ACCESS_CARD_SETTING_KEY, CAPTAIN_ACCESS_CARD_DEFAULT);
 }
@@ -15448,6 +15450,7 @@ function getCaptainSession(req) {
   } catch { return null; }
 }
 async function validateCaptainSessionGroupAccess(session) {
+  if (!CAPTAIN_PORTAL_LOGIN_ENABLED) return { status: "captain_login_disabled" };
   if (!session || !Number(session.userId)) return { status: "invalid_session" };
   const user = db.prepare("SELECT id,phone,role,active,account_status,approved_at,captain_whatsapp_verified_at FROM users WHERE id=? LIMIT 1").get(Number(session.userId));
   if (!user || user.role !== "captain" || !user.active || user.account_status !== "active") return { status: "inactive" };
@@ -15469,6 +15472,7 @@ async function requireCaptain(req, res, next) {
     if (access.status === "not_member") { clearCaptainSessionCookie(res); return res.status(403).json({ code: "captain_official_group_membership_required", error: "تم قفل الوصول لأن الحساب غير موجود حاليًا في القروب الرسمي. انضم إلى القروب ثم سجّل الدخول مجددًا." }); }
     if (access.status === "unverified") { clearCaptainSessionCookie(res); return res.status(401).json({ code: "captain_group_verification_required", error: "يلزم إعادة تسجيل الدخول والتحقق من عضوية القروب الرسمي." }); }
     if (access.status === "owner_approval_required") { clearCaptainSessionCookie(res); return res.status(403).json({ code: "captain_owner_approval_required", error: "لا يمكن دخول بوابة الكابتن قبل موافقة المالك من لوحة الإدارة." }); }
+    if (access.status === "captain_login_disabled") { clearCaptainSessionCookie(res); return res.status(403).json({ code: "captain_login_disabled", error: "دخول الكباتن إلى الحسابات موقوف حاليًا بقرار المالك." }); }
     if (access.status !== "member") { clearCaptainSessionCookie(res); return res.status(403).json({ code: "captain_account_inactive", error: "حساب الكابتن غير مفعل" }); }
     req.captainSession = session;
     return next();
@@ -16072,6 +16076,7 @@ app.get("/api/customer/bookings", requireCustomer, (req, res) => {
   res.json({ success: true, bookings, pagination: { limit, offset, total, hasMore: offset + bookings.length < total } });
 });
 app.post("/api/captain/login", async (req, res) => {
+  if (!CAPTAIN_PORTAL_LOGIN_ENABLED) return res.status(403).json({ success: false, code: "captain_login_disabled", error: "دخول الكباتن إلى الحسابات موقوف حاليًا بقرار المالك." });
   const rawPhone = String(req.body?.phone || "").replace(/[^0-9]/g, "");
   if (!rawPhone) return res.status(400).json({ error: "رقم هاتف الكابتن مطلوب" });
   if (!/^07\d{8}$/.test(rawPhone)) return res.status(400).json({ error: "أدخل رقم الهاتف المحلي الذي يبدأ بـ07" });
@@ -16151,6 +16156,7 @@ app.post("/api/captain/pin-recovery/reset", (req, res) => {
   return res.status(403).json({ success: false, code: "captain_pin_owner_only", error: "استعادة رمز الدخول متاحة للمالك فقط" });
 });
 app.post("/api/captain/login-link/exchange", async (req, res) => {
+  if (!CAPTAIN_PORTAL_LOGIN_ENABLED) return res.status(403).json({ success: false, code: "captain_login_disabled", error: "دخول الكباتن إلى الحسابات موقوف حاليًا بقرار المالك." });
   const token = String(req.body?.token || "").trim();
   const accessRequestToken = String(req.body?.accessRequestToken || "").trim();
   if (token.length < 32 || token.length > 160) return res.status(400).json({ error: "رابط الدخول غير صالح" });
