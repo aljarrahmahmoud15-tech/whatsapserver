@@ -243,6 +243,7 @@ const CAPTAIN_DAILY_CHARGE_CENTS = 10;
 const CAPTAIN_DAILY_CHARGE_INTERVAL_MS = 60 * 60 * 1000;
 const TOPUP_CARD_ARCHIVE_AFTER_MS = 60 * 60 * 1000;
 const TOPUP_CARD_ARCHIVE_INTERVAL_MS = Math.max(60 * 1000, Number(process.env.TOPUP_CARD_ARCHIVE_INTERVAL_MS || 5 * 60 * 1000));
+const TOPUP_CARD_LATEST_VAULT_MIN_ID = Math.max(1, Number(process.env.TOPUP_CARD_LATEST_VAULT_MIN_ID || 118));
 const ORDER_ARCHIVE_AFTER_MS = 24 * 60 * 60 * 1000;
 const ORDER_ARCHIVE_INTERVAL_MS = Math.max(60 * 60 * 1000, Number(process.env.ORDER_ARCHIVE_INTERVAL_MS || 24 * 60 * 60 * 1000));
 // Preserve terminal order history during the owner-reviewed Captain queue archive workflow.
@@ -23804,10 +23805,11 @@ app.get("/api/admin/cards", requireAdmin, (req, res) => {
   res.json({ success: true, cards: cards.map((card) => {
     const supportTicketMatch = String(card.issue_idempotency_key || "").match(/^SUPPORT-TICKET-(\d+)$/);
     const { issue_idempotency_key, ...safeCard } = card;
-    return { ...safeCard, supportTicketId: supportTicketMatch ? Number(supportTicketMatch[1]) : null, scope: card.card_scope || "captain", value: money(card.value_cents), deliveryStatus: card.sent_at ? "sent" : "pending" };
+    return { ...safeCard, supportTicketId: supportTicketMatch ? Number(supportTicketMatch[1]) : null, scope: card.card_scope || "captain", value: money(card.value_cents), deliveryStatus: card.sent_at ? "sent" : "pending", codeAvailable: card.card_scope !== "free" && Number(card.id) >= TOPUP_CARD_LATEST_VAULT_MIN_ID && ["issued", "sent"].includes(String(card.status)) };
   }) });
 });
 app.post("/api/admin/cards/owner-five-jod", requireOwnerAdmin, adminMutationLimiter, (req, res) => {
+  return res.status(410).json({ error: "تم إيقاف إصدار البطاقات القديمة؛ استخدم مسار البطاقة الحديثة فقط" });
   if (String(req.body?.confirmation || "") !== "CREATE_OWNER_UNASSIGNED_FIVE_JOD_CARD") return res.status(400).json({ error: "تأكيد المالك لإنشاء بطاقة 5 د.أ مطلوب" });
   const issueIdempotencyKey = String(req.body?.idempotencyKey || "").trim();
   if (issueIdempotencyKey.length < 16 || issueIdempotencyKey.length > 100) return res.status(400).json({ error: "مفتاح منع التكرار مطلوب" });
@@ -23908,6 +23910,7 @@ app.post("/api/admin/cards", requireAdmin, (req, res) => {
   res.status(201).json({ id: result.lastInsertRowid, code, value: money(amountCents), phone, captainName: captain.name, status: "issued", reused: false });
 });
 app.post("/api/admin/free-cards", requireAdmin, (req, res) => {
+  return res.status(410).json({ error: "تم إيقاف إصدار البطاقات الحرة القديمة؛ استخدم مسار البطاقة الحديثة فقط" });
   if (!cardEncryptionKey) return res.status(503).json({ error: "تشفير بطاقات الشحن غير مهيأ" });
   if (!consumeRateLimit(adminActionRate, clientAddress(req), 30)) return res.status(429).json({ error: "محاولات إصدار كثيرة؛ حاول لاحقًا" });
   const value = Number(req.body?.value);
@@ -23974,6 +23977,7 @@ async function handleStoredTopupCardDelivery(req, res, deliveryMode = "media") {
   finally { cardDeliveryInFlight.delete(cardId); }
 }
 app.get("/api/admin/free-cards/:id/code", requireOwnerAdmin, (req, res) => {
+  return res.status(410).json({ error: "تم إيقاف كشف أكواد الإصدارات القديمة؛ الكود متاح لآخر تحديث فقط" });
   const cardId = Number(req.params.id);
   if (!Number.isInteger(cardId) || cardId < 1) return res.status(400).json({ error: "معرف البطاقة غير صالح" });
   const card = db.prepare("SELECT id,value_cents,status,card_scope,code_ciphertext FROM topup_cards WHERE id=? AND card_scope='free' LIMIT 1").get(cardId);
@@ -23987,6 +23991,7 @@ app.get("/api/admin/free-cards/:id/code", requireOwnerAdmin, (req, res) => {
 app.get("/api/admin/cards/:id/code", requireOwnerAdmin, (req, res) => {
   const cardId = Number(req.params.id);
   if (!Number.isInteger(cardId) || cardId < 1) return res.status(400).json({ error: "معرف البطاقة غير صالح" });
+  if (cardId < TOPUP_CARD_LATEST_VAULT_MIN_ID) return res.status(410).json({ error: "تم إيقاف كشف كود هذه البطاقة القديمة؛ الكود متاح لآخر تحديث فقط" });
   const card = db.prepare("SELECT id,value_cents,status,card_scope,code_ciphertext FROM topup_cards WHERE id=? LIMIT 1").get(cardId);
   if (!card) return res.status(404).json({ error: "البطاقة غير موجودة" });
   if (!card.code_ciphertext || ["redeemed", "void"].includes(String(card.status))) return res.status(409).json({ error: "كود البطاقة لم يعد متاحًا" });
