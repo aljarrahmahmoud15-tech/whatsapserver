@@ -9756,31 +9756,38 @@ function escapeXml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[char]));
 }
 async function renderTopupCardMedia({ cardId, code, valueCents, captainName, appUrl }) {
-  const logoPath = path.join(__dirname, "public", "waslni-logo-mark-card.png");
-  let logoData = "";
-  try { logoData = fs.readFileSync(logoPath).toString("base64"); } catch (_) {}
-  const safeName = escapeXml(captainName || `كابتن شبكة ${COMPANY_BRAND_NAME}`);
   const safeCode = escapeXml(code);
-  const safeValue = escapeXml(`${money(valueCents)} JOD`);
-  const safeUrl = escapeXml(appUrl || `${PUBLIC_APP_URL}/join.html`);
-  const logoFrame = `<circle cx="142" cy="138" r="86" fill="#48d9d1" opacity=".12"/><circle cx="142" cy="138" r="76" fill="none" stroke="#f6c84c" stroke-opacity=".55" stroke-width="2"/><circle cx="142" cy="138" r="68" fill="none" stroke="#48d9d1" stroke-opacity=".45" stroke-width="2"/><circle cx="142" cy="50" r="7" fill="#48d9d1"/><circle cx="142" cy="50" r="15" fill="none" stroke="#48d9d1" stroke-opacity=".3" stroke-width="2"/>`;
-  const logo = logoData ? `<image href="data:image/png;base64,${logoData}" x="76" y="72" width="132" height="132" preserveAspectRatio="xMidYMid meet"/>` : `<circle cx="142" cy="138" r="62" fill="#0b1523" stroke="#f6c84c" stroke-width="4"/><text x="142" y="153" text-anchor="middle" fill="#f6c84c" font-size="54" font-weight="700">ج</text>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="680" viewBox="0 0 1080 680">
-    <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#101b2a"/><stop offset=".55" stop-color="#172c40"/><stop offset="1" stop-color="#08111d"/></linearGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe493"/><stop offset=".52" stop-color="#f3bf3b"/><stop offset="1" stop-color="#b57914"/></linearGradient><filter id="shadow"><feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#000" flood-opacity=".42"/></filter></defs>
-    <rect x="18" y="18" width="1044" height="644" rx="42" fill="url(#bg)" stroke="url(#gold)" stroke-width="5" filter="url(#shadow)"/>
-    <path d="M30 470 C260 335 390 590 650 430 S900 350 1050 250 L1050 650 L30 650 Z" fill="#f6c84c" opacity=".08"/>
-    <path d="M35 125 H1045 M35 548 H1045" stroke="#f6c84c" stroke-opacity=".3" stroke-width="2"/>
-    ${logoFrame}${logo}
-    <text x="245" y="101" fill="#f6c84c" font-size="28" font-family="Arial, sans-serif" font-weight="700">${COMPANY_BRAND_ENGLISH} LOGISTICS</text>
-    <text x="245" y="139" fill="#ffffff" font-size="23" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif" font-weight="700">${COMPANY_BRAND_NAME} للنقل والخدمات اللوجستية</text>
-    <text x="245" y="202" fill="#8fe9df" font-size="22" font-family="Arial, sans-serif" letter-spacing="3">OFFICIAL OPERATIONS CARD</text>
-    <text x="76" y="270" fill="#9fb2c6" font-size="20" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">بطاقة شحن تشغيلية</text>
-    <text x="76" y="335" fill="#ffffff" font-size="38" font-family="Arial, sans-serif" font-weight="700">${safeValue}</text>
-    <text x="76" y="402" fill="#9fb2c6" font-size="20" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">المستفيد</text>
-    <text x="76" y="440" fill="#ffffff" font-size="25" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif" font-weight="700">${safeName}</text>
-    <rect x="650" y="235" width="335" height="145" rx="22" fill="#07111f" stroke="#f6c84c" stroke-opacity=".7" stroke-width="2"/>
-    <text x="680" y="278" fill="#9fb2c6" font-size="18" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">رمز التفعيل</text>
-    <text x="680" y="337" fill="#ffe493" font-size="34" font-family="Arial, sans-serif" font-weight="700" letter-spacing="2">${safeCode}</text>
+  const safeValue = escapeXml(`${money(valueCents)} د.أ`);
+  const safeCardId = escapeXml(String(cardId));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="1094" viewBox="0 0 1040 1094">
+    <defs>
+      <linearGradient id="card-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#071b2a"/><stop offset=".56" stop-color="#102d43"/><stop offset="1" stop-color="#061421"/></linearGradient>
+      <linearGradient id="mint" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7af0ca"/><stop offset="1" stop-color="#16c79a"/></linearGradient>
+      <filter id="soft-shadow"><feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity=".38"/></filter>
+    </defs>
+    <rect width="1040" height="1094" fill="#061421"/>
+    <rect x="16" y="16" width="1008" height="1062" rx="46" fill="url(#card-bg)" stroke="#4bd9c6" stroke-opacity=".62" stroke-width="3" filter="url(#soft-shadow)"/>
+    <path d="M18 178 H1022" stroke="#89b8bd" stroke-opacity=".25" stroke-width="2"/>
+    <rect x="55" y="66" width="150" height="58" rx="29" fill="#0c5f63" fill-opacity=".48" stroke="#23cbb2" stroke-opacity=".6" stroke-width="2"/>
+    <text x="130" y="104" text-anchor="middle" fill="#86efd1" font-size="23" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">بطاقة آمنة</text>
+    <rect x="896" y="50" width="90" height="90" rx="29" fill="url(#mint)"/>
+    <text x="941" y="112" text-anchor="middle" fill="#06212b" font-size="52" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif" font-weight="700">و</text>
+    <text x="866" y="82" text-anchor="end" fill="#ffffff" font-size="42" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif" font-weight="700">${escapeXml(COMPANY_BRAND_NAME)}</text>
+    <text x="866" y="129" text-anchor="end" fill="#b8cbd4" font-size="24" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">بطاقة شحن رصيد الكابتن</text>
+    <text x="970" y="280" text-anchor="end" fill="#ffffff" font-size="54" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif" font-weight="700">تم إصدار بطاقة شحن</text>
+    <text x="970" y="332" text-anchor="end" fill="#b9cbd4" font-size="28" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">استخدم الرقم التالي لإضافة الرصيد إلى حسابك</text>
+    <rect x="54" y="392" width="932" height="132" rx="29" fill="#1a3048" fill-opacity=".82"/>
+    <text x="910" y="463" text-anchor="end" fill="#d0dce2" font-size="27" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">قيمة البطاقة</text>
+    <text x="90" y="475" fill="#77edc7" font-size="48" font-family="Arial, sans-serif" font-weight="700">${safeValue}</text>
+    <text x="970" y="590" text-anchor="end" fill="#c0d0d8" font-size="27" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">رقم بطاقة الشحن</text>
+    <rect x="54" y="610" width="932" height="134" rx="33" fill="#06111d" stroke="#62e7ca" stroke-dasharray="9 6" stroke-width="2"/>
+    <text x="520" y="695" text-anchor="middle" fill="#ffffff" font-size="39" font-family="Arial, sans-serif" font-weight="700" letter-spacing="4">${safeCode}</text>
+    <text x="520" y="805" text-anchor="middle" fill="#78e6ca" font-size="23" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">اضغط مطولًا على الرقم لنسخه بسهولة</text>
+    <rect x="702" y="778" width="38" height="38" rx="5" fill="none" stroke="#78e6ca" stroke-width="5"/><rect x="718" y="794" width="38" height="38" rx="5" fill="#061421" stroke="#78e6ca" stroke-width="5"/>
+    <path d="M54 854 H986" stroke="#8ab1bb" stroke-opacity=".28" stroke-width="2"/>
+    <text x="970" y="920" text-anchor="end" fill="#c3d0d8" font-size="24" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">هذه البطاقة صالحة للاستخدام مرة واحدة فقط.</text>
+    <text x="970" y="962" text-anchor="end" fill="#c3d0d8" font-size="24" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">للدعم والاستفسار تواصل مع إدارة <tspan fill="#ffd45f" font-weight="700">${escapeXml(COMPANY_BRAND_NAME)}</tspan> الآن.</text>
+    <text x="520" y="1034" text-anchor="middle" fill="#99aab4" font-size="18" font-family="Noto Sans Arabic, Noto Naskh Arabic, Arial, sans-serif">بطاقة رقم #${safeCardId} — للاستخدام داخل بوابة الشحن الرسمية</text>
   </svg>`;
   const png = await sharp(Buffer.from(svg)).png().toBuffer();
   return new MessageMedia("image/png", png.toString("base64"), `waslni-topup-card-${cardId}.png`);
