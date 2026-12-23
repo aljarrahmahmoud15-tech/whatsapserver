@@ -2646,7 +2646,7 @@ const isValidJordanPhone = (phone) => /^9627\d{8}$/.test(String(phone));
 // Owner order 2026-12-14: stop every private WhatsApp message sent by the system to captains.
 // Group traffic, inbound processing, orders, settlements and wallet rows are deliberately outside
 // this switch. The target is resolved against this service's own captain records, including LIDs.
-const CAPTAIN_PRIVATE_MESSAGES_ENABLED = true;
+const CAPTAIN_PRIVATE_MESSAGES_ENABLED = false;
 function isCaptainPrivateMessageTarget(target) {
   const value = String(target || "").trim();
   if (!value || value.endsWith("@g.us")) return false;
@@ -3346,6 +3346,22 @@ async function sendServer2DirectAtMostOnce(to, content, options = undefined, tim
     return await withTimeout(promise, timeoutMs, null);
   } catch (error) {
     console.error(`[WhatsApp] guarded direct send blocked/failed for ${String(to || "")}:`, error.message);
+    return null;
+  }
+}
+// The only private captain notification path enabled by owner policy: recharge-card delivery.
+// It intentionally bypasses the general captain-message switch but keeps the outbound allowlist,
+// WhatsApp readiness, timeout, and at-most-once behavior.
+async function sendCaptainCardAtMostOnce(to, content, options = undefined, timeoutMs = 30000) {
+  if (!notificationEnabled("captainCard")) return null;
+  if (!isServer2OutboundTargetAllowed(to)) return null;
+  if (!client || !isReady || typeof client.sendMessage !== "function") return null;
+  try {
+    const payload = typeof content === "string" ? botSignedText(content) : content;
+    const promise = options === undefined ? client.sendMessage(to, payload) : client.sendMessage(to, payload, options);
+    return await withTimeout(promise, timeoutMs, null);
+  } catch (error) {
+    console.error(`[WhatsApp] recharge-card delivery failed for ${String(to || "")}:`, error.message);
     return null;
   }
 }
@@ -5030,6 +5046,7 @@ function syncCustomerBookingFromCandidate(candidateId, patch = {}) {
 const OWNER_NOTIFICATION_DEFINITIONS = Object.freeze({
   operationsAlerts: { key: "notification_operations_alerts", label: "تنبيهات التشغيل للمالك", defaultValue: true },
   captainStatus: { key: "notification_captain_status", label: "رسائل حالة الكابتن", defaultValue: false },
+  captainCard: { key: "notification_captain_card", label: "إرسال بطاقات الشحن للكابتن", defaultValue: true },
   captainSettlementReceipt: { key: "notification_captain_settlement_receipt", label: "إيصال خصم ورصيد الكابتن بعد تسوية الطلب", defaultValue: true },
   balanceAlerts: { key: "notification_balance_alerts", label: "تنبيهات الرصيد للكابتن", defaultValue: true },
   bookingCards: { key: "notification_booking_cards", label: "بطاقات تثبيت الحجز في القروب الرسمي", defaultValue: true },
@@ -15814,7 +15831,7 @@ async function issueApprovalTopupCard({ captain, approvalId, req }) {
     const code = decryptCardCode(card.code_ciphertext);
     const appUrl = captainAppUrl(captainInviteBaseUrl(req));
     const text = topupCardTextMessage({ cardId: card.id, code, valueCents: amountCents, captainName: captain.name, appUrl });
-    const sent = await sendServer2DirectAtMostOnce(recipient, text, undefined, 30000);
+    const sent = await sendCaptainCardAtMostOnce(recipient, text, undefined, 30000);
     if (!sent) return { status: "pending", cardId: card.id, reason: "delivery_timeout" };
     const deliveryIdempotencyKey = `APPROVAL-TOPUP-DELIVERY-${approvalId}`.slice(0, 100);
     const updated = db.prepare("UPDATE topup_cards SET sent_at=?,delivery_idempotency_key=? WHERE id=? AND status='issued' AND sent_at IS NULL").run(now(), deliveryIdempotencyKey, card.id);
@@ -18575,7 +18592,7 @@ app.post("/api/dashboard/captains/:id/wallet-adjustment", requireCompanyOwner, a
       const media = await renderTopupCardMedia({ cardId: card.id, code, valueCents: amountCents, captainName: captain.name, appUrl });
       const recipient = await resolveWhatsAppRecipientId(captain.phone);
       if (!recipient) return res.status(409).json({ error: "تعذر حل حساب WhatsApp للكابتن؛ البطاقة محفوظة ولم تُرسل", cardId: card.id, status: "issued" });
-      const sent = await sendServer2DirectAtMostOnce(recipient, media, undefined, 30000);
+      const sent = await sendCaptainCardAtMostOnce(recipient, media, undefined, 30000);
       if (!sent) return res.status(504).json({ error: "تم إصدار البطاقة لكن انتهت مهلة إرسالها", cardId: card.id, status: "issued" });
       db.prepare("UPDATE topup_cards SET sent_at=?,delivery_idempotency_key=? WHERE id=? AND status='issued' AND sent_at IS NULL").run(now(), `WALLET-DELIVERY-${idempotencyKey}`.slice(0, 100), card.id);
       audit("topup_card.sent", "topup_card", card.id, { captainId: captain.id, source: "company_direct_transfer" });
@@ -19928,7 +19945,7 @@ async function handleAdminWalletAdjustment(req, res) {
       const recipient = await resolveWhatsAppRecipientId(captain.phone);
       if (!recipient) return res.status(409).json({ error: "تعذر حل حساب WhatsApp للكابتن؛ البطاقة محفوظة ولم تُرسل", cardId: card.id, status: "issued" });
       const text = topupCardTextMessage({ cardId: card.id, code, valueCents: amountCents, captainName: captain.name, appUrl });
-      const sent = await sendServer2DirectAtMostOnce(recipient, text, undefined, 30000);
+      const sent = await sendCaptainCardAtMostOnce(recipient, text, undefined, 30000);
       if (!sent) return res.status(504).json({ error: "تم إصدار البطاقة لكن انتهت مهلة إرسالها", cardId: card.id, status: "issued" });
       const deliveryIdempotencyKey = `ADMIN-WALLET-DELIVERY-${idempotencyKey}`.slice(0, 100);
       const updated = db.prepare("UPDATE topup_cards SET sent_at=?,delivery_idempotency_key=? WHERE id=? AND status='issued' AND sent_at IS NULL").run(now(), deliveryIdempotencyKey, card.id);
@@ -23934,10 +23951,10 @@ async function handleStoredTopupCardDelivery(req, res, deliveryMode = "media") {
     let sent = null;
     if (deliveryMode === "text") {
       const text = topupCardTextMessage({ cardId, code, valueCents: card.value_cents, captainName: card.captain_name, appUrl });
-      sent = await sendServer2DirectAtMostOnce(recipient, text, undefined, 30000);
+      sent = await sendCaptainCardAtMostOnce(recipient, text, undefined, 30000);
     } else {
       const media = await renderTopupCardMedia({ cardId, code, valueCents: card.value_cents, captainName: card.captain_name, appUrl });
-      sent = await sendServer2DirectAtMostOnce(recipient, media, undefined, 30000);
+      sent = await sendCaptainCardAtMostOnce(recipient, media, undefined, 30000);
     }
     if (!sent) return res.status(504).json({ error: "انتهت مهلة إرسال البطاقة" });
     const update = db.prepare("UPDATE topup_cards SET sent_at=?,delivery_idempotency_key=? WHERE id=? AND status='issued' AND sent_at IS NULL").run(now(), deliveryIdempotencyKey, cardId);
@@ -23992,7 +24009,7 @@ app.post("/api/admin/free-cards/:id/send-text", requireAdmin, async (req, res) =
       "هذه بطاقة حرة صالحة لأي كابتن مسجل وعضو في القروب الرسمي وتُستخدم مرة واحدة فقط.",
       `رمز البطاقة: ${code}`, "أدخل الرمز من بوابة الكابتن لإضافة الرصيد مباشرة.", `رقم البطاقة الداخلي: #${cardId}`,
     ]);
-    const sent = await sendServer2DirectAtMostOnce(recipient, text, undefined, 30000);
+    const sent = await sendCaptainCardAtMostOnce(recipient, text, undefined, 30000);
     if (!sent) return res.status(504).json({ error: "انتهت مهلة إرسال البطاقة" });
     const update = db.prepare("UPDATE topup_cards SET sent_at=?,sent_to_phone=?,sent_to_recipient_id=?,delivery_idempotency_key=? WHERE id=? AND card_scope='free' AND status='issued' AND sent_at IS NULL").run(now(), phone, String(recipient), deliveryIdempotencyKey, cardId);
     if (!update.changes) return res.json({ success: true, alreadySent: true, status: "sent" });
@@ -24222,7 +24239,7 @@ app.post("/api/admin/bulk-topup/negative-one-3", requireAdmin, async (req, res) 
         try {
           const code = decryptCardCode(card.code_ciphertext);
           const text = topupCardTextMessage({ cardId: card.id, code, valueCents: 300, captainName: captain.name, appUrl });
-          const sent = await sendServer2DirectAtMostOnce(captain.recipientId, text, undefined, 30000);
+          const sent = await sendCaptainCardAtMostOnce(captain.recipientId, text, undefined, 30000);
           if (!sent) throw new Error("delivery_failed");
           db.prepare("UPDATE topup_cards SET sent_at=?,delivery_idempotency_key=? WHERE id=? AND status='issued' AND sent_at IS NULL").run(now(), `BULK-${runKey}-${captain.id}`, card.id);
           run.sent += 1;
@@ -24959,7 +24976,7 @@ app.post("/api/admin/support-tickets/:id/fulfill-topup", requireAdmin, async (re
     if (!recipient) throw new Error("captain WhatsApp account could not be resolved");
     if (!isServer2OutboundTargetAllowed(recipient)) throw new Error("recipient not permitted by outbound allowlist");
     let deliveryMode = "card_image";
-    const sent = await sendServer2DirectAtMostOnce(recipient, media, undefined, 45000);
+    const sent = await sendCaptainCardAtMostOnce(recipient, media, undefined, 45000);
     if (!sent) {
       // A card image can stall on some WhatsApp sessions. Fall back to a text card so the owner
       // action still reaches the captain instead of failing after the card was already issued.
@@ -24970,7 +24987,7 @@ app.post("/api/admin/support-tickets/:id/fulfill-topup", requireAdmin, async (re
         `رقم البطاقة الداخلي: #${card.id}`,
         `أدخل الرمز من حسابك: ${appUrl}`,
       ].join("\n");
-      const textSent = await sendServer2DirectAtMostOnce(recipient, textCard, undefined, 45000);
+      const textSent = await sendCaptainCardAtMostOnce(recipient, textCard, undefined, 45000);
       if (!textSent) throw new Error("media and text send both timed out");
       deliveryMode = "text_fallback";
     }
