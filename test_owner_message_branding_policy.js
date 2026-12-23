@@ -44,7 +44,7 @@ test("final booking confirmation remains a text-only official-group path", () =>
   assert.match(confirmation, /client\.sendMessage\(groupId, message\)/);
   assert.doesNotMatch(confirmation, /renderOperationsMessageMedia|MessageMedia|brandedMessage/);
   const builder = between("function finalBookingConfirmationText", "function finalBookingConfirmationOrderNo");
-  assert.match(builder, /تم تثبيت الحجز/);
+  assert.match(builder, /تم تثبيت الرحلة بنجاح/);
   assert.match(builder, /رقم الرحلة/);
 });
 

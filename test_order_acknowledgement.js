@@ -4,7 +4,7 @@ const fs = require("fs");
 const source = fs.readFileSync("./server.js", "utf8");
 assert(source.includes("function finalBookingConfirmationText"), "يوجد مسار مستقل لتأكيد التثبيت النصي");
 assert(source.includes("async function sendFinalBookingConfirmation"), "إرسال التأكيد النصي بمهلة آمنة");
-assert(source.includes("تم تثبيت الحجز"), "التأكيد يبدأ بالعبارة المحددة");
+assert(source.includes("تم تثبيت الرحلة بنجاح"), "التأكيد يبدأ بالعبارة المحددة");
 assert(source.includes("اسم المنفذ: ${String(executorName || \"غير مسجل\")}"), "التأكيد يعرض اسم المنفذ");
 assert(source.includes("رقم الرحلة: ${normalizedOrderNo}"), "التأكيد يعرض رقم الرحلة");
 assert(source.includes("text.match(/رقم الرحلة:\\s*#?(\\d+)/)"), "محلل التأكيد يقبل الرقم مع # أو دونها");

@@ -29,7 +29,7 @@ const message = sandbox.api.finalBookingConfirmationText({
   destination: "مكان ب",
   tripTime: "وقت تجريبي",
 });
-assert.equal(message, "✅ تم تثبيت الحجز\n👤 اسم المنفذ: منفذ تجريبي\n🚕 رقم الرحلة: 4");
+assert.equal(message, "✅ تم تثبيت الرحلة بنجاح\nرقم الرحلة: 4\nاسم المنفذ: منفذ تجريبي\n🤍🌹🕸️");
 assert.equal(sandbox.api.finalBookingConfirmationOrderNo(message), 4);
 assert.equal(sandbox.api.finalBookingConfirmationOrderNo("🟢 تثبيت الطلب #17"), 17, "الصيغة السابقة تبقى قابلة للتعرف");
 assert.equal(sandbox.api.finalBookingConfirmationOrderNo("رقم الرحلة: #23"), 23, "الصيغة القديمة ذات # تبقى قابلة للتعرف");

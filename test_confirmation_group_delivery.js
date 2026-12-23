@@ -18,8 +18,8 @@ const textStart = server.indexOf("function finalBookingConfirmationText(");
 const textEnd = server.indexOf("function finalBookingConfirmationOrderNo(", textStart);
 assert.ok(textStart > 0 && textEnd > textStart, "confirmation text builder exists");
 const text = server.slice(textStart, textEnd);
-assert.match(text, /"✅ تم تثبيت الحجز"/, "the card carries a clear header");
-assert.match(text, /`👤 اسم المنفذ: \$\{String\(executorName \|\| "غير مسجل"\)\}`/, "the card carries the executing captain");
-assert.match(text, /`🚕 رقم الرحلة: \$\{normalizedOrderNo\}`/, "the card carries the trip number");
+assert.match(text, /"✅ تم تثبيت الرحلة بنجاح"/, "the card carries a clear header");
+assert.match(text, /`اسم المنفذ: \$\{String\(executorName \|\| "غير مسجل"\)\}`/, "the card carries the executing captain");
+assert.match(text, /`رقم الرحلة: \$\{normalizedOrderNo\}`/, "the card carries the trip number");
 
 console.log("booking confirmation is delivered to the official group");

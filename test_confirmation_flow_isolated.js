@@ -243,7 +243,7 @@ assert.strictEqual(acceptanceInsertCount, 1, "تُسجل الموافقة فقط
   assert.strictEqual(users[2].wallet_cents, 240, "تضاف 12% لمحفظة كابتن تنزيل الطلب");
   assert.strictEqual(users[1].wallet_cents, 60, "تضاف 3% لمحفظة الشركة");
   assert.strictEqual(messages.length, 1, "ترسل رسالة تأكيد واحدة بعد التثبيت");
-  assert.strictEqual(messages[0].text, "✅ تم تثبيت الحجز\n👤 اسم المنفذ: الكابتن\n🚕 رقم الرحلة: 7");
+  assert.strictEqual(messages[0].text, "✅ تم تثبيت الرحلة بنجاح\nرقم الرحلة: 7\nاسم المنفذ: الكابتن\n🤍🌹🕸️");
   assert.strictEqual(context.finalBookingConfirmationOrderNo(messages[0].text), 7, "رقم الرحلة الظاهر يظل قابلًا للربط بالحجز الداخلي");
   console.log("isolated hidden-candidate confirmation flow verified");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

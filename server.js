@@ -9965,24 +9965,12 @@ async function notifyOfficialGroupWalletCredit({ captain, amountCents, ledgerId,
 }
 function finalBookingConfirmationText({ orderNo, executorName, orderId = null, settlementState = null, priceCents = null } = {}) {
   const normalizedOrderNo = String(orderNo || "غير محدد");
-  let state = settlementState;
-  let price = Number(priceCents || 0);
-  if (orderId) {
-    const row = db.prepare("SELECT settlement_state, price_cents FROM orders WHERE id=?").get(Number(orderId));
-    if (row) {
-      state = state || row.settlement_state;
-      if (!price) price = Number(row.price_cents || 0);
-    }
-  }
   const lines = [
-    "✅ تم تثبيت الحجز",
-    `👤 اسم المنفذ: ${String(executorName || "غير مسجل")}`,
-    `🚕 رقم الرحلة: ${normalizedOrderNo}`,
+    "✅ تم تثبيت الرحلة بنجاح",
+    `رقم الرحلة: ${normalizedOrderNo}`,
+    `اسم المنفذ: ${String(executorName || "غير مسجل")}`,
+    "🤍🌹🕸️",
   ];
-  if (state === ORDER_SETTLEMENT_EXEMPT_STATE) {
-    lines.push(`💰 ${money(price)} JOD — أقل من حد التسوية ${money(orderMinSettlementCents())} JOD`);
-    lines.push("ℹ️ لا تُحسب عمولة ولا خصم على هذا الطلب.");
-  }
   return lines.join("\n");
 }
 function finalBookingConfirmationOrderNo(body) {
