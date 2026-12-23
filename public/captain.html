@@ -21,6 +21,9 @@
     @media(max-width:620px){.bar{position:static}.brand strong{font-size:14px}.head h1{font-size:24px}.head-actions{width:100%}.head-actions>*{flex:1;text-align:center}.metrics{grid-template-columns:repeat(2,1fr)}.panel{padding:14px}.topup-cards{padding:16px}.card-notification{align-items:flex-start;flex-direction:column}.card-value{align-self:flex-end}}
     .login-card{position:relative;overflow:hidden;border-color:rgba(72,217,209,.42);background:linear-gradient(145deg,rgba(22,48,69,.96),rgba(9,21,37,.97));box-shadow:0 0 0 1px rgba(72,217,209,.08),0 0 34px rgba(72,217,209,.16),0 26px 80px rgba(0,0,0,.48);transition:transform .2s ease,box-shadow .2s ease}.login-card:before{content:"";position:absolute;width:230px;height:230px;right:-95px;top:-115px;border-radius:50%;background:radial-gradient(circle,rgba(72,217,209,.36),transparent 67%);pointer-events:none}.login-card:after{content:"";position:absolute;width:180px;height:180px;left:-90px;bottom:-100px;border-radius:50%;background:radial-gradient(circle,rgba(255,183,95,.2),transparent 68%);pointer-events:none}.login-card>*{position:relative;z-index:1}.login-card:focus-within{transform:translateY(-2px);box-shadow:0 0 0 1px rgba(72,217,209,.18),0 0 46px rgba(72,217,209,.28),0 28px 90px rgba(0,0,0,.52)}.login h1{letter-spacing:-.03em;text-shadow:0 0 18px rgba(72,217,209,.18)}.login-card .primary{box-shadow:0 10px 25px rgba(72,217,209,.2);transition:transform .16s ease,filter .16s ease,box-shadow .16s ease}.login-card .primary:hover{transform:translateY(-2px);filter:brightness(1.1);box-shadow:0 14px 32px rgba(72,217,209,.32)}.login-card .input{background:rgba(5,15,27,.82);border-color:rgba(72,217,209,.34)}
   </style>
+  <style>
+    .card-code-copy{position:relative;z-index:3;display:inline-flex;align-items:center;justify-content:center;margin-top:9px;padding:8px 11px;border:1px solid rgba(72,217,209,.62);border-radius:10px;background:rgba(5,18,30,.92);color:#8ff1df;font-size:10px;font-weight:800;cursor:pointer;pointer-events:auto;user-select:text}.card-code-copy:hover{background:rgba(72,217,209,.16);color:#fff}.card-code-copy.revealed{font-family:monospace;direction:ltr;letter-spacing:.08em;font-size:12px}.card-code-copy:disabled{cursor:wait;opacity:.72}.card-copy-note{display:block;margin-top:6px;color:var(--muted);font-size:9px}
+  </style>
 <style>
 .order-format-guide{display:grid;grid-template-columns:auto 1fr;gap:1.1rem;align-items:start;margin:1rem 0;padding:1.25rem;border:1px solid rgba(72,217,209,.32);border-radius:22px;background:linear-gradient(135deg,rgba(22,61,82,.8),rgba(9,21,36,.95));box-shadow:0 18px 50px rgba(0,0,0,.2)}
 .order-format-guide .guide-badge{padding:.55rem .8rem;border-radius:999px;background:rgba(72,217,209,.14);color:#67e5dc;font-weight:800;white-space:nowrap}.order-format-guide h2{margin:.1rem 0 .45rem}.order-format-guide p{margin:.35rem 0;color:rgba(235,244,248,.78);line-height:1.7}.format-example{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin:.8rem 0}.format-example code,.format-example strong{padding:.65rem .85rem;border-radius:12px;background:rgba(0,0,0,.25);color:#fff}.format-example code{direction:rtl;font-size:1.05rem;color:#8ff1e8}.guide-steps{display:grid;gap:.45rem;margin:.7rem 0}.guide-steps span{color:#eaf7f6}.guide-steps b{display:inline-grid;place-items:center;width:1.5rem;height:1.5rem;margin-left:.35rem;border-radius:50%;background:#48d9d1;color:#06202b}.guide-note{font-size:.9rem!important;color:#ffd58a!important}@media(max-width:700px){.order-format-guide{grid-template-columns:1fr}.order-format-guide .guide-badge{justify-self:start}}
@@ -333,11 +336,34 @@
       showSection('group-lock');
     }
     function topupCardStatus(value) { return ({issued:'جاهزة للتفعيل',redeemed:'تمت إضافتها إلى الرصيد',void:'ملغاة'})[value] || value || 'غير محدد'; }
+    async function revealAndCopyTopupCode(button) {
+      if (!button || button.disabled) return;
+      const cardId = Number(button.dataset.cardId || 0);
+      if (!cardId) return;
+      button.disabled = true;
+      try {
+        let code = button.dataset.code || '';
+        if (!code) {
+          button.textContent = 'جارٍ جلب الرمز…';
+          const data = await api('/api/captain/topup-cards/' + encodeURIComponent(cardId) + '/code');
+          code = String(data.code || '');
+          if (!code) throw new Error('لم يصل رمز البطاقة');
+          button.dataset.code = code;
+          button.textContent = code;
+          button.classList.add('revealed');
+        }
+        try { await navigator.clipboard.writeText(code); }
+        catch (_) { window.prompt('انسخ رمز البطاقة يدويًا:', code); }
+        button.title = 'تم نسخ الرمز؛ اضغط مرة أخرى لإعادة نسخه';
+      } catch (error) { button.textContent = error.message || 'تعذر إظهار الرمز'; }
+      finally { button.disabled = false; }
+    }
     function renderTopupCards(cards) {
       const box = $('#topup-card-notifications');
       if (!box) return;
       const rows = Array.isArray(cards) ? cards : [];
-      box.innerHTML = rows.length ? rows.map((card) => `<article class="card-notification"><div><span class="card-title">بطاقة رسمية · CARD-${escapeHtml(card.id)}</span><span class="card-note ${card.status === 'redeemed' ? 'card-status-redeemed' : card.status === 'void' ? 'card-status-void' : 'card-status-issued'}">${escapeHtml(topupCardStatus(card.status))} · ${escapeHtml(card.createdAt || '')}</span></div><strong class="card-value">${escapeHtml(card.value)} JOD</strong></article>`).join('') : '<div class="empty"><strong>لا توجد بطاقة جديدة</strong>ستظهر البطاقة هنا بعد إصدارها وإرسالها من الشركة.</div>';
+      box.innerHTML = rows.length ? rows.map((card) => `<article class="card-notification"><div><span class="card-title">بطاقة رسمية · CARD-${escapeHtml(card.id)}</span><span class="card-note ${card.status === 'redeemed' ? 'card-status-redeemed' : card.status === 'void' ? 'card-status-void' : 'card-status-issued'}">${escapeHtml(topupCardStatus(card.status))} · ${escapeHtml(card.createdAt || '')}</span>${card.status === 'issued' && card.sentAt ? `<button class="card-code-copy" type="button" data-card-id="${escapeHtml(card.id)}">إظهار الرمز ونسخه</button><span class="card-copy-note">الرمز لا يُكشف إلا لحساب مالك البطاقة، ولا يظهر بعد استخدامها.</span>` : card.status === 'issued' ? '<span class="card-copy-note">سيظهر خيار الرمز بعد إرسال البطاقة.</span>' : ''}</div><strong class="card-value">${escapeHtml(card.value)} JOD</strong></article>`).join('') : '<div class="empty"><strong>لا توجد بطاقة جديدة</strong>ستظهر البطاقة هنا بعد إصدارها وإرسالها من الشركة.</div>';
+      box.querySelectorAll('[data-card-id]').forEach((button) => button.addEventListener('click', () => revealAndCopyTopupCode(button)));
     }
     function withdrawalStatusLabel(value) { return ({pending:'قيد مراجعة المالك', approved:'تمت الموافقة والخصم الداخلي', rejected:'مرفوض', cancelled:'ملغى'})[value] || value || 'غير محدد'; }
     function renderWithdrawalRequests(rows) { const box=$('#withdrawal-request-list'); if(!box)return; const items=Array.isArray(rows)?rows:[]; box.innerHTML=items.length?items.map(r=>`<article class="row"><div class="row-top"><span class="row-title">${escapeHtml(withdrawalStatusLabel(r.status))}</span><span class="row-date">${escapeHtml(r.createdAt||'')}</span></div><div class="ledger-note">طلب ${escapeHtml(r.requestCode||'—')} · المبلغ ${escapeHtml(r.amount||'0.00')} JOD</div><div class="ledger-date">${escapeHtml(r.ownerNote||r.note||'بانتظار قرار المالك')}</div></article>`).join(''):'<div class="empty"><strong>لا توجد طلبات سحب</strong>يمكنك إنشاء طلب جديد ليظهر هنا.</div>'; }
