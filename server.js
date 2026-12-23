@@ -16325,18 +16325,7 @@ app.post("/api/captain/direct-rides/:id/cancel", requireCaptain, adminMutationLi
   if (!result.ok) return res.status(result.status || 409).json({ success: false, error: result.error });
   res.json({ success: true, ride: directRideService.getRide(id), walletChanged: false });
 });
-app.get("/api/captain/topup-cards/:id/code", requireCaptain, captainReadLimiter, (req, res) => {
-  const cardId = Number(req.params.id);
-  if (!Number.isSafeInteger(cardId) || cardId < 1) return res.status(400).json({ error: "معرف البطاقة غير صالح" });
-  const card = db.prepare("SELECT id,value_cents,status,sent_at,code_ciphertext FROM topup_cards WHERE id=? AND assigned_captain_id=? LIMIT 1").get(cardId, req.captainSession.userId);
-  if (!card) return res.status(404).json({ error: "البطاقة غير موجودة لهذا الحساب" });
-  if (card.status !== "issued" || !card.sent_at) return res.status(409).json({ error: "رمز البطاقة غير متاح؛ البطاقة مستخدمة أو غير مرسلة" });
-  if (!cardEncryptionKey || !card.code_ciphertext) return res.status(503).json({ error: "خدمة رمز البطاقة غير مهيأة" });
-  const code = decryptCardCode(card.code_ciphertext);
-  audit("topup_card.code_viewed_by_captain", "topup_card", card.id, { userId: req.captainSession.userId, valueCents: card.value_cents });
-  res.setHeader("Cache-Control", "no-store");
-  res.json({ success: true, id: card.id, value: money(card.value_cents), code });
-});
+app.get("/api/captain/topup-cards/:id/code", requireCaptain, (req, res) => res.status(410).json({ error: "كشف الرمز محصور بخزنة الإدارة" }));
 app.get("/api/captain/overview", requireCaptain, captainReadLimiter, (req, res) => {
   const user = db.prepare("SELECT id,phone,name,vehicle_type,vehicle_model,role,wallet_cents,active,account_status,captain_auth_method,captain_last_login_at,updated_at FROM users WHERE id=? AND role='captain' LIMIT 1").get(req.captainSession.userId);
   if (!user || !user.active || user.account_status !== "active") return res.status(403).json({ error: "Captain account is inactive" });
@@ -23964,38 +23953,23 @@ async function handleStoredTopupCardDelivery(req, res, deliveryMode = "media") {
   cardDeliveryInFlight.add(cardId);
   try {
     const code = decryptCardCode(card.code_ciphertext);
-    const appUrl = captainAppUrl(captainInviteBaseUrl(req));
     const recipient = await resolveWhatsAppRecipientId(card.captain_phone);
     if (!recipient) return res.status(409).json({ error: "تعذر حل حساب WhatsApp للكابتن؛ البطاقة محفوظة ولم تُرسل" });
-    let sent = null;
-    let mediaSent = null;
-    let textSent = null;
-    if (deliveryMode === "text") {
-      const text = topupCardTextMessage({ cardId, code, valueCents: card.value_cents, captainName: card.captain_name, appUrl });
-      sent = await sendCaptainCardAtMostOnce(recipient, text, undefined, 30000);
-    } else {
-      const media = await renderTopupCardMedia({ cardId, code, valueCents: card.value_cents, captainName: card.captain_name, appUrl });
-      mediaSent = await sendCaptainCardAtMostOnce(recipient, media, undefined, 30000);
-      if (mediaSent) {
-        const copyText = topupCardTextMessage({ cardId, code, valueCents: card.value_cents, captainName: card.captain_name, appUrl });
-        textSent = await sendCaptainCardAtMostOnce(recipient, copyText, undefined, 30000);
-      }
-      sent = textSent || mediaSent;
-    }
+    const media = await renderTopupCardMedia({ cardId, code, valueCents: card.value_cents, captainName: card.captain_name });
+    const sent = await sendCaptainCardAtMostOnce(recipient, media, undefined, 30000);
     if (!sent) return res.status(504).json({ error: "انتهت مهلة إرسال البطاقة" });
-    if (deliveryMode === "media" && (!mediaSent || !textSent)) return res.status(502).json({ error: "تم إرسال الصورة جزئيًا وتعذر إرسال رمز النسخ النصي؛ البطاقة ما زالت معلقة" });
     const update = db.prepare("UPDATE topup_cards SET sent_at=?,delivery_idempotency_key=? WHERE id=? AND status='issued' AND sent_at IS NULL").run(now(), deliveryIdempotencyKey, cardId);
     if (!update.changes) return res.json({ success: true, alreadySent: true, status: "sent" });
-    const event = deliveryMode === "text" ? "topup_card.sent_text_fallback" : "topup_card.sent";
-    audit(event, "topup_card", cardId, { captainId: card.assigned_captain_id, messageId: sent.id?._serialized || null, mediaMessageId: mediaSent?.id?._serialized || null, textMessageId: textSent?.id?._serialized || null, deliveryIdempotencyKey, deliveryMode: deliveryMode === "media" ? "media+text" : deliveryMode });
+    const event = "topup_card.sent";
+    audit(event, "topup_card", cardId, { captainId: card.assigned_captain_id, messageId: sent.id?._serialized || null, deliveryIdempotencyKey, deliveryMode: "media" });
     const supportTicketMatch = String(card.issue_idempotency_key || "").match(/^SUPPORT-TICKET-(\d+)$/);
     if (supportTicketMatch) {
       const supportTicketId = Number(supportTicketMatch[1]);
       const completed = db.prepare("UPDATE support_tickets SET status='resolved',admin_reply=?,updated_at=? WHERE id=? AND category='topup_card' AND status IN ('new','in_progress')").run(`تم إرسال البطاقة #${cardId} يدويًا عبر WhatsApp.`, now(), supportTicketId);
       if (completed.changes) audit("support.topup_request.fulfilled_manually", "support_ticket", supportTicketId, { cardId, captainId: card.assigned_captain_id, deliveryMode });
     }
-    void notifyOperations({ event, title: "تأكيد إرسال بطاقة شحن", lines: [`الكابتن: ${card.captain_name}`, `القيمة: ${money(card.value_cents)} JOD`, `رقم البطاقة الداخلي: #${cardId}`, deliveryMode === "text" ? "تم إرسال البطاقة نصيًا إلى الكابتن عبر المسار الاحتياطي." : "تم إرسال البطاقة المصوّرة ثم رمزها في رسالة نصية قابلة للنسخ.", "يُضاف الرصيد عند إدخال الرمز من بوابة التشغيل."], ownersOnly: true });
-    res.json({ success: true, status: "sent", deliveryMode: deliveryMode === "media" ? "media+text" : deliveryMode });
+    void notifyOperations({ event, title: "تأكيد إرسال بطاقة شحن", lines: [`الكابتن: ${card.captain_name}`, `القيمة: ${money(card.value_cents)} JOD`, `رقم البطاقة الداخلي: #${cardId}`, "تم إرسال صورة البطاقة الحديثة فقط عبر WhatsApp.", "يُضاف الرصيد عند إدخال الرمز من بوابة التشغيل."], ownersOnly: true });
+    res.json({ success: true, status: "sent", deliveryMode: "media" });
   } catch (_) { audit("topup_card.delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey, deliveryMode }); res.status(502).json({ error: "تعذر إرسال بطاقة الرصيد عبر WhatsApp" }); }
   finally { cardDeliveryInFlight.delete(cardId); }
 }
@@ -24010,7 +23984,18 @@ app.get("/api/admin/free-cards/:id/code", requireOwnerAdmin, (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ success: true, id: card.id, value: money(card.value_cents), status: card.status, code });
 });
-app.post("/api/admin/free-cards/:id/send-text", requireAdmin, async (req, res) => {
+app.get("/api/admin/cards/:id/code", requireOwnerAdmin, (req, res) => {
+  const cardId = Number(req.params.id);
+  if (!Number.isInteger(cardId) || cardId < 1) return res.status(400).json({ error: "معرف البطاقة غير صالح" });
+  const card = db.prepare("SELECT id,value_cents,status,card_scope,code_ciphertext FROM topup_cards WHERE id=? LIMIT 1").get(cardId);
+  if (!card) return res.status(404).json({ error: "البطاقة غير موجودة" });
+  if (!card.code_ciphertext || ["redeemed", "void"].includes(String(card.status))) return res.status(409).json({ error: "كود البطاقة لم يعد متاحًا" });
+  const code = decryptCardCode(card.code_ciphertext);
+  audit("topup_card.code_viewed_by_owner", "topup_card", cardId, { status: card.status, scope: card.card_scope || "captain", ownerOnly: true }, req.ownerSession?.staffId || null);
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ success: true, id: card.id, value: money(card.value_cents), status: card.status, scope: card.card_scope || "captain", code });
+});
+app.post("/api/admin/free-cards/:id/send", requireAdmin, async (req, res) => {
   const cardId = Number(req.params.id);
   const phone = phoneWithCountry(String(req.body?.phone || "").replace(/[^0-9]/g, ""));
   const deliveryIdempotencyKey = String(req.body?.idempotencyKey || "").trim();
@@ -24031,20 +24016,18 @@ app.post("/api/admin/free-cards/:id/send-text", requireAdmin, async (req, res) =
     const recipient = await resolveWhatsAppRecipientId(phone);
     if (!recipient) return res.status(409).json({ error: "تعذر حل حساب WhatsApp للكابتن؛ البطاقة محفوظة ولم تُرسل" });
     const code = decryptCardCode(card.code_ciphertext);
-    const text = brandedMessage("بطاقة شحن حُرّة", [
-      `الكابتن: ${captain.name || "حسابك"}`, `القيمة: ${money(card.value_cents)} JOD`,
-      "هذه بطاقة حرة صالحة لأي كابتن مسجل وعضو في القروب الرسمي وتُستخدم مرة واحدة فقط.",
-      `رمز البطاقة: ${code}`, "أدخل الرمز من بوابة الكابتن لإضافة الرصيد مباشرة.", `رقم البطاقة الداخلي: #${cardId}`,
-    ]);
-    const sent = await sendCaptainCardAtMostOnce(recipient, text, undefined, 30000);
+    const media = await renderTopupCardMedia({ cardId, code, valueCents: card.value_cents, captainName: captain.name });
+    const sent = await sendCaptainCardAtMostOnce(recipient, media, undefined, 30000);
     if (!sent) return res.status(504).json({ error: "انتهت مهلة إرسال البطاقة" });
     const update = db.prepare("UPDATE topup_cards SET sent_at=?,sent_to_phone=?,sent_to_recipient_id=?,delivery_idempotency_key=? WHERE id=? AND card_scope='free' AND status='issued' AND sent_at IS NULL").run(now(), phone, String(recipient), deliveryIdempotencyKey, cardId);
     if (!update.changes) return res.json({ success: true, alreadySent: true, status: "sent" });
     audit("topup_card.free_sent", "topup_card", cardId, { captainId: captain.id, phoneLast4: phone.slice(-4), deliveryIdempotencyKey, messageId: sent.id?._serialized || null });
-    res.json({ success: true, status: "sent", phone: `${phone.slice(0, 5)}****${phone.slice(-2)}` });
+    res.json({ success: true, status: "sent", deliveryMode: "media", phone: `${phone.slice(0, 5)}****${phone.slice(-2)}` });
   } catch (_) { audit("topup_card.free_delivery_failed", "topup_card", cardId, { deliveryIdempotencyKey }); res.status(502).json({ error: "تعذر إرسال بطاقة الشحن الحرة عبر WhatsApp" }); }
   finally { cardDeliveryInFlight.delete(cardId); }
 });
+app.post("/api/admin/cards/:id/send-text", requireAdmin, (req, res) => res.status(410).json({ error: "تم إيقاف إرسال النص؛ المسار المعتمد هو صورة البطاقة فقط" }));
+app.post("/api/admin/free-cards/:id/send-text", requireAdmin, (req, res) => res.status(410).json({ error: "تم إيقاف إرسال النص؛ المسار المعتمد هو صورة البطاقة فقط" }));
 app.post("/api/admin/free-cards/bulk/void-sent-42", requireOwnerAdmin, adminMutationLimiter, async (req, res) => {
   const confirmation = String(req.body?.confirmation || "");
   const runKey = String(req.body?.runKey || "").trim();
@@ -24168,7 +24151,6 @@ app.get("/api/admin/free-cards/bulk/:runKey", requireOwnerAdmin, (req, res) => {
   return res.json({ success: true, ...run });
 });
 app.post("/api/admin/cards/:id/send", requireAdmin, async (req, res) => handleStoredTopupCardDelivery(req, res, "media"));
-app.post("/api/admin/cards/:id/send-text", requireAdmin, async (req, res) => handleStoredTopupCardDelivery(req, res, "text"));
 app.post("/api/admin/bulk-topup/zero-balance-5", requireAdmin, async (req, res) => {
   const confirmation = String(req.body?.confirmation || "");
   const runKey = String(req.body?.runKey || "").trim();
