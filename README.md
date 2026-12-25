@@ -1,52 +1,36 @@
-# Self-Hosted WhatsApp Contact Form Server (whatsapp-web.js + Docker)
+# Self-Hosted WhatsApp Contact Form Server (Baileys + Docker)
 
-Sends you a WhatsApp message whenever someone submits your portfolio's contact form — fully self-owned, no CallMeBot, no Meta developer account.
+Sends you a WhatsApp message whenever someone submits your portfolio's contact form — lightweight, self-hosted, and designed to run comfortably within Render's 512 MB Free Tier (no Chromium / Puppeteer required).
 
-## Why Docker
+## Why Baileys
 
-Earlier attempts to deploy this directly on Render/Railway without Docker repeatedly failed because Puppeteer's Chromium download step is flaky in cloud build environments (corrupted downloads, silent skips, cache issues). This version uses Docker with the **official Puppeteer image**, which already has Chrome pre-installed — eliminating the download step (and its failures) entirely.
+Earlier versions used `whatsapp-web.js` + `puppeteer`, which launches a full Chromium browser and exceeds Render's 512 MB memory limit (causing continuous OOM restarts). This version uses **`@whiskeysockets/baileys`**, connecting directly to WhatsApp Web over WebSockets with ~100–130 MB RAM total.
 
 ## Files
-- `server.js` — the Express + whatsapp-web.js server
-- `package.json` — dependencies
-- `Dockerfile` — builds a container with Chrome pre-installed
-- `index.html` — a ready-to-open test page with the contact form wired up
-- `frontend-example.html` / `portfolio-contact-script.html` — snippets to copy into your real site
-- `.gitignore` — excludes `node_modules/`, `session/` (your WhatsApp login — never commit this), and `.env`
+- `server.js` — Express + `@whiskeysockets/baileys` server
+- `package.json` / `package-lock.json` — lightweight Node.js dependencies
+- `Dockerfile` — minimal `node:22-slim` image
+- `index.html` — ready-to-open test page with the contact form wired up
+- `frontend-example.html` / `portfolio-contact-script.html` — snippets to copy into your site
 
-## 1. Test locally (optional — Docker required for this step)
+## Environment Variables
+- `NOTIFY_NUMBER` — WhatsApp recipient phone number in international format without `+` (e.g. `9627XXXXXXXX`).
+- `SESSION_PATH` — Directory for WhatsApp auth state (default: `/app/session`).
+- `API_SECRET` *(optional)* — If set, protects `GET /qr` and `POST /send-whatsapp` via `x-api-key` header, `Authorization: Bearer <secret>`, or `?key=<secret>`.
+- `ALLOWED_ORIGINS` *(optional)* — Comma-separated list of allowed CORS origins.
+- `PORT` — HTTP port (set automatically by Render, default `3000`).
 
-If you have Docker Desktop installed:
-```bash
-docker build -t whatsapp-server .
-docker run -p 3000:3000 -e NOTIFY_NUMBER=923139401824 whatsapp-server
-```
-Watch the terminal for the QR code, scan it with WhatsApp (Linked Devices → Link a Device), wait for `WhatsApp client is ready.`
+## Endpoints
+- `GET /` — Service status & memory info
+- `GET /health` — Health check (`ready`, `status`, `hasQr`, `memoryMB`)
+- `GET /qr` — Scannable WhatsApp QR code page (also printed in container logs)
+- `POST /send-whatsapp` — Send a contact form message (`{ name, email, subject, message, to? }`)
 
-If you don't have Docker locally, that's fine — skip straight to deploying, since Railway/Render build the Docker image for you in the cloud.
+## Pairing WhatsApp
+1. Deploy the service on Render.
+2. Open `https://<your-service>.onrender.com/qr` (or check the application logs).
+3. Scan the QR code from WhatsApp (**Linked Devices → Link a Device**).
+4. Verify `GET /health` returns `"ready": true`.
 
-## 2. Deploy on Railway (recommended)
-
-1. Push this whole folder to a GitHub repo (make sure `.gitignore` is committed **before** your first `git add .`, so `node_modules/` and `session/` never get tracked).
-2. Go to railway.app → **New Project → Deploy from GitHub repo** → select your repo.
-3. Railway auto-detects the `Dockerfile` and builds from it — no build/start command configuration needed.
-4. Add an environment variable:
-   ```
-   NOTIFY_NUMBER=923139401824
-   ```
-5. Deploy, then open the **Deploy Logs** — the QR code prints there. Scan it with your phone.
-6. Wait for `WhatsApp client is ready.` in the logs.
-7. Copy your public URL (something like `https://your-app.up.railway.app`).
-
-## 3. Connect your live portfolio
-
-In your portfolio's contact form script, set:
-```js
-const ENDPOINT = 'https://your-app.up.railway.app/send-whatsapp';
-```
-Redeploy your portfolio with that change.
-
-## Notes / limitations
-- This is unofficial automation of WhatsApp Web, not Meta's official API — fine for a low-traffic contact form, but don't use it for bulk/marketing messages.
-- Check whether your host gives persistent disk storage for the `session/` folder — without it, a redeploy wipes your login and you'll need to rescan the QR code.
-- Free tiers on most hosts spin down after inactivity, causing the first request after idle time to be slow.
+## Notes
+- On Render's Free Tier, the filesystem is ephemeral and the service spins down after inactivity; redeploying or restarting clears `/app/session` and requires re-scanning the QR code unless a Persistent Disk is attached.

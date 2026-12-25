@@ -1,19 +1,21 @@
 {
   "name": "whatsapp-own-server",
-  "version": "1.0.0",
-  "description": "Self-hosted WhatsApp sender for portfolio contact form using whatsapp-web.js",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Self-hosted lightweight WhatsApp sender using Baileys (no Chromium)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
+    "@whiskeysockets/baileys": "^7.3.0",
     "cors": "^2.8.5",
     "express": "^4.19.2",
-    "puppeteer": "^23.0.0",
-    "qrcode-terminal": "^0.12.0",
-    "whatsapp-web.js": "^1.26.0"
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   }
 }

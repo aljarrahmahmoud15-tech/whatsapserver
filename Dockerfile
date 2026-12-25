@@ -1,19 +1,17 @@
-FROM ghcr.io/puppeteer/puppeteer:24.38.0
-
-USER root
+FROM node:22-slim
 
 WORKDIR /app
 
-ENV PUPPETEER_SKIP_DOWNLOAD=true
+ENV NODE_ENV=production \
+    NODE_OPTIONS="--max-old-space-size=384"
 
 COPY package*.json ./
-RUN npm install
+RUN npm ci --omit=dev --no-audit --no-fund
 
 COPY . .
 
-RUN mkdir -p /app/session
+RUN mkdir -p /app/session && chown -R node:node /app
 
 EXPOSE 3000
 
-# Stay as root at container start, fix permissions, then drop to pptruser to actually run the app
-CMD ["sh", "-c", "chown -R pptruser:pptruser /app/session && su -s /bin/sh pptruser -c 'node server.js'"]
+CMD ["sh", "-c", "mkdir -p \"${SESSION_PATH:-/app/session}\" && chown -R node:node \"${SESSION_PATH:-/app/session}\" && su -s /bin/sh node -c 'node server.js'"]
